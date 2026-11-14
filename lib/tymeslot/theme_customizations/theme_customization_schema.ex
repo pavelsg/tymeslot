@@ -91,11 +91,7 @@ defmodule Tymeslot.ThemeCustomizations.ThemeCustomizationSchema do
   # whole, holding only the keys the spec declares and leaving out the empty
   # ones.
   defp put_settings(changeset, spec, attrs) do
-    types = Specs.setting_types(spec)
-    current = Specs.settings(spec, get_field(changeset, :settings) || %{})
-    stored = Map.new(types, fn {key, _type} -> {key, Map.get(current, Atom.to_string(key))} end)
-
-    settings = spec.changeset(Changeset.change({stored, types}), attrs)
+    settings = settings_changeset(spec, get_field(changeset, :settings), attrs)
 
     changeset =
       Enum.reduce(settings.errors, changeset, fn {key, {message, opts}}, acc ->
@@ -112,5 +108,17 @@ defmodule Tymeslot.ThemeCustomizations.ThemeCustomizationSchema do
         do: {Atom.to_string(key), value}
       )
     )
+  end
+
+  @doc """
+  Validates settings against a theme's stored choices or its native defaults.
+  This form also works before the profile has an ID.
+  """
+  @spec settings_changeset(module(), map() | nil, map()) :: Changeset.t()
+  def settings_changeset(spec, current_settings, attrs) do
+    types = Specs.setting_types(spec)
+    current = Specs.settings(spec, current_settings || %{})
+    stored = Map.new(types, fn {key, _type} -> {key, Map.get(current, Atom.to_string(key))} end)
+    spec.changeset(Changeset.change({stored, types}), attrs)
   end
 end

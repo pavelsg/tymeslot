@@ -25,6 +25,14 @@ defmodule Tymeslot.EmailSending.Settings do
     credentials_configured: false
   ]
 
+  @doc "Derives the allowed SMTP port from the declared wire security mode."
+  @spec with_security_port(map()) :: map()
+  def with_security_port(%{"security" => "implicit_tls"} = attrs),
+    do: Map.put(attrs, "port", "465")
+
+  def with_security_port(%{"security" => "starttls"} = attrs), do: Map.put(attrs, "port", "587")
+  def with_security_port(attrs) when is_map(attrs), do: Map.delete(attrs, "port")
+
   @doc "Builds the public settings view from an internal persistence record."
   @spec from_schema(UserSmtpSettingsSchema.t()) :: t()
   def from_schema(%UserSmtpSettingsSchema{} = settings) do

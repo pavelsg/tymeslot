@@ -127,6 +127,19 @@ defmodule Tymeslot.Auth.UserSchema do
     )
   end
 
+  @doc "Casts the two editable account settings in a provisioning declaration."
+  @spec provisioning_settings_changeset(t(), map()) :: Ecto.Changeset.t()
+  def provisioning_settings_changeset(user, attrs) do
+    # Ecto also retains the input in changeset.params. Keep the creation
+    # credential out of a changeset intended only for account settings.
+    settings = Map.take(attrs, ~w(name locale))
+
+    user
+    |> locale_changeset(settings)
+    |> cast(settings, [:name])
+    |> validate_length(:name, max: 255, count: :codepoints)
+  end
+
   @spec registration_changeset(t(), map()) :: Ecto.Changeset.t()
   def registration_changeset(user, attrs) do
     user

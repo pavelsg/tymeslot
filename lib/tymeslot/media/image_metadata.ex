@@ -33,6 +33,7 @@ defmodule Tymeslot.Media.ImageMetadata do
 
   alias Tymeslot.Integrations.Shared.Lock
   alias Vix.Vips.Image, as: VipsImage
+  alias Vix.Vips.Operation
 
   # Bounds the memory a decompression bomb can claim: a few kilobytes of PNG
   # or WebP can declare a canvas of billions of pixels, and decoding costs
@@ -96,8 +97,10 @@ defmodule Tymeslot.Media.ImageMetadata do
   """
   @spec strip(Path.t(), Path.t(), String.t()) :: :ok | {:error, error()}
   def strip(source_path, dest_path, extension) when is_binary(extension) do
-    run = fn -> do_strip(source_path, dest_path, String.downcase(extension)) end
+    with_decode_lock(fn -> do_strip(source_path, dest_path, String.downcase(extension)) end)
+  end
 
+  defp with_decode_lock(run) do
     case Lock.with_lock(@lock_key, run, mode: :blocking, timeout: @lock_wait_ms) do
       {:error, :lock_timeout} -> {:error, :busy}
       # Outside a running application (the sweep's Mix task, a release
@@ -123,11 +126,54 @@ defmodule Tymeslot.Media.ImageMetadata do
   """
   @spec extension(Path.t()) :: {:ok, String.t()} | {:error, :invalid_image_format}
   def extension(path) do
-    with {:ok, header} <- read_header(path),
-         {:ok, extension} <- Map.fetch(@extensions, ExImageInfo.seems?(header)) do
+    with {:ok, header} <- read_header(path), do: detected_extension(header)
+  end
+
+  @doc """
+  Checks an in-memory upload against its allowed formats and the native
+  all-frame pixel limit. Forces a complete decode under the same memory
+  lock as an upload, without re-encoding or writing the source.
+  """
+  @spec validate_bytes(binary(), [String.t()]) :: {:ok, String.t()} | {:error, error()}
+  def validate_bytes(bytes, allowed_extensions)
+      when is_binary(bytes) and is_list(allowed_extensions) do
+    with {:ok, extension} <- detected_extension(bytes),
+         true <- extension in allowed_extensions and complete_container?(extension, bytes) do
+      with_decode_lock(fn -> decode_bytes(bytes, extension) end)
+    else
+      _invalid -> {:error, :invalid_image_format}
+    end
+  end
+
+  defp detected_extension(bytes) do
+    case Map.fetch(@extensions, ExImageInfo.seems?(bytes)) do
+      {:ok, extension} -> {:ok, extension}
+      :error -> {:error, :invalid_image_format}
+    end
+  end
+
+  # Decoders can finish every scanline without reading the container trailer,
+  # e.g. libpng accepts an image whose entire IEND chunk is missing.
+  defp complete_container?(".png", bytes),
+    do: String.ends_with?(bytes, <<0::32, "IEND", 0xAE426082::32>>)
+
+  defp complete_container?(".jpg", bytes), do: String.ends_with?(bytes, <<0xFF, 0xD9>>)
+  defp complete_container?(".gif", bytes), do: String.ends_with?(bytes, <<0x3B>>)
+
+  defp complete_container?(".webp", <<"RIFF", size::little-32, data::binary>>),
+    do: byte_size(data) == size
+
+  defp complete_container?(_extension, _bytes), do: false
+
+  defp decode_bytes(bytes, extension) do
+    # The image header alone leaves pixels unevaluated. avg/1 walks each
+    # pixel without allocating a second image-sized output buffer.
+    with {:ok, image} <- open_binary(bytes, extension, fail_on: :error),
+         {:ok, _mean} <- Operation.avg(image) do
       {:ok, extension}
     else
-      _unrecognised -> {:error, :invalid_image_format}
+      {:error, {:image_too_large, _size}} = oversized -> oversized
+      _invalid -> {:error, :invalid_image_format}
     end
   end
 
@@ -172,8 +218,8 @@ defmodule Tymeslot.Media.ImageMetadata do
     with {:ok, binary} <- read(path), do: open_binary(binary, extension)
   end
 
-  defp open_binary(binary, extension) do
-    case Image.open(binary, pages: :all) do
+  defp open_binary(binary, extension, opts \\ []) do
+    case Image.from_binary(binary, [{:pages, :all} | opts]) do
       {:ok, image} -> check_size(image, max_pixels(binary, extension))
       {:error, _reason} -> {:error, :invalid_image_format}
     end

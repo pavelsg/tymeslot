@@ -138,7 +138,7 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     profile
     |> cast(attrs, [:user_id, :full_name])
     |> validate_required([:user_id])
-    |> validate_length(:full_name, max: 255)
+    |> validate_length(:full_name, max: 255, count: :codepoints)
     |> unique_constraint(:user_id)
     |> foreign_key_constraint(:user_id)
   end
@@ -153,7 +153,7 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     profile
     |> cast(attrs, [:full_name, :timezone])
     # The column is a varchar(255); a longer name must fail here, not at insert.
-    |> validate_length(:full_name, max: 255)
+    |> validate_length(:full_name, max: 255, count: :codepoints)
     |> validate_timezone()
   end
 
@@ -181,7 +181,7 @@ defmodule Tymeslot.Profiles.ProfileSchema do
   def identity_changeset(profile, attrs) do
     profile
     |> cast(attrs, [:full_name, :avatar])
-    |> validate_length(:full_name, max: 255)
+    |> validate_length(:full_name, max: 255, count: :codepoints)
   end
 
   @doc "The booking page theme and whether it carries a customisation."

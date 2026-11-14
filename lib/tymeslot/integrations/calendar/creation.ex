@@ -287,19 +287,18 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
     username = params["username"]
     calendar_paths = params["calendar_paths"]
 
-    if is_binary(url) and url != "" and is_binary(username) and username != "" and
-         is_binary(provider) do
-      # Derive account_id using the same normalization as prepare_attrs
-      {base_url, _paths} = parse_calendar_configuration(provider, url, calendar_paths)
-      account_id = "#{base_url}||#{username}"
-
+    with true <-
+           is_binary(provider) and is_binary(url) and url != "" and
+             is_binary(username) and username != "",
+         {base_url, _paths} <- parse_calendar_configuration(provider, url, calendar_paths),
+         account_id when is_binary(account_id) <- caldav_account_id(base_url, username) do
       # Check both active and inactive integrations to prevent duplicate rows
       case CalendarIntegrationQueries.get_any_by_account_for_user(user_id, provider, account_id) do
         {:ok, _existing} -> {:error, :duplicate_integration}
         {:error, :not_found} -> :ok
       end
     else
-      :ok
+      _incomplete -> :ok
     end
   end
 
@@ -354,12 +353,6 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
 
     {base_url, calendar_paths_list} = parse_calendar_configuration(provider, url, calendar_paths)
 
-    # Derive provider_account_id for CalDAV-family dedup: base_url||username
-    provider_account_id =
-      if is_binary(base_url) and base_url != "" and is_binary(username) and username != "",
-        do: "#{base_url}||#{username}",
-        else: nil
-
     attrs = %{
       user_id: user_id,
       name: name,
@@ -368,7 +361,7 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
       username: username,
       password: password,
       calendar_paths: calendar_paths_list,
-      provider_account_id: provider_account_id,
+      provider_account_id: caldav_account_id(base_url, username),
       is_active: true
     }
 
@@ -377,6 +370,18 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
     |> ensure_calendar_list(calendar_paths_list)
     |> then(&{:ok, &1})
   end
+
+  @doc """
+  Derives the CalDAV account identity from the validated server URL and username.
+  Existing rows use the URL from creation, before the changeset normalizes its
+  stored base URL. Duplicate checks must preserve that distinction.
+  """
+  @spec caldav_account_id(String.t() | nil, String.t() | nil) :: String.t() | nil
+  def caldav_account_id(base_url, username)
+      when is_binary(base_url) and base_url != "" and is_binary(username) and username != "",
+      do: "#{base_url}||#{username}"
+
+  def caldav_account_id(_base_url, _username), do: nil
 
   defp maybe_add_calendar_list(attrs, nil), do: attrs
 
