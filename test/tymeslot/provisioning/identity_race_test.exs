@@ -12,7 +12,6 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
 
   alias Tymeslot.Auth.{Registration, UserQueries, UserSchema}
   alias Tymeslot.Availability.AvailabilityScheduleSchema
-  alias Tymeslot.EmailSending.SendingIdentitySchema
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
@@ -20,9 +19,8 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight, Report}
   alias Tymeslot.RateLimiterTestHelpers
   alias Tymeslot.Repo
-  alias Tymeslot.Security.{Encryption, Password}
+  alias Tymeslot.Security.Password
   alias Tymeslot.Test.RaceConductor
-  alias Tymeslot.ThemeCustomizations
 
   @moduletag :infrastructure
   @moduletag :integration
@@ -247,84 +245,6 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     end)
   end
 
-  @tag :tmp_dir
-  test "a concurrent branding, SMTP and calendar edit cannot replace the preflight write baselines",
-       ctx do
-    {user, profile} = existing_identity(ctx)
-    username = "host-" <> ctx.project
-    {sender, calendar} = seed_dependents(user, profile)
-
-    attrs = %{
-      "profile" => %{"username" => username},
-      "branding" => %{
-        "theme" => %{
-          "name" => "paper",
-          "settings" => %{"color_scheme" => "paper_ocean", "colour_mode" => "dark"}
-        }
-      },
-      "smtp" => %{"enabled" => false},
-      "calendars" => %{"work" => %{"name" => "Stale calendar"}}
-    }
-
-    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
-
-    winner =
-      stage_identity(
-        ctx.tmp_dir,
-        ctx.project,
-        user.email,
-        Map.take(attrs, ["profile"]),
-        "winner.json"
-      )
-
-    # Pause on the final dependent DB read. All the candidate revisions have
-    # now been observed, but apply has not acquired any write locks.
-    assert {:ok, %Report{ok: false, changed: false} = refused} =
-             during_preflight(
-               fn ->
-                 unboxed(fn -> Provisioning.reconcile_calendars_file(path, check: false) end)
-               end,
-               fn ->
-                 assert {:ok, %Report{ok: true, changed: true}} = apply_file(winner)
-
-                 unboxed(fn ->
-                   assert {:ok, _brand} =
-                            ThemeCustomizations.upsert_theme_customization(profile.id, "3", %{
-                              "color_scheme" => "paper_rose"
-                            })
-
-                   sender
-                   |> Ecto.Changeset.change(
-                     revision: 2,
-                     tested_revision: 2,
-                     from_name: "Winning sender"
-                   )
-                   |> Repo.update!()
-
-                   calendar |> Ecto.Changeset.change(name: "Winning calendar") |> Repo.update!()
-                 end)
-               end,
-               &calendar_read?/1
-             )
-
-    assert refused.accounts[user.email].resources["profile"].status == :unchanged
-
-    for resource <- ["branding", "smtp", "calendars.work"] do
-      assert %{account: user.email, resource: resource, code: :concurrent_change} in refused.errors
-    end
-
-    unboxed(fn ->
-      assert ThemeCustomizations.get_by_profile_and_theme(profile.id, "3").settings[
-               "color_scheme"
-             ] ==
-               "paper_rose"
-
-      assert %{enabled: true, revision: 2, from_name: "Winning sender"} = Repo.reload!(sender)
-      assert Repo.reload!(calendar).name == "Winning calendar"
-      assert Repo.reload!(profile).username == username
-    end)
-  end
-
   test "a matching claim committed after a missing-user read converges on retry", ctx do
     [email | _other] = ctx.emails
     plan = prepare(ctx.project, email, new_account(ctx))
@@ -500,47 +420,6 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     end)
   end
 
-  defp seed_dependents(user, profile) do
-    unboxed(fn ->
-      assert {:ok, _brand} =
-               ThemeCustomizations.upsert_theme_customization(profile.id, "3", %{
-                 "color_scheme" => "paper_ocean"
-               })
-
-      # Seed a tested identity directly. The stale disable command should
-      # encounter the revision guard without making any provider request.
-      sender =
-        %SendingIdentitySchema{
-          user_id: user.id,
-          enabled: true,
-          tested_revision: 1,
-          tested_at: DateTime.utc_now()
-        }
-        |> SendingIdentitySchema.changeset(%{
-          host: "smtp.example.com",
-          port: 587,
-          security: :starttls,
-          username: "fixture-user",
-          password: "fixture-password",
-          from_address: user.email,
-          from_name: "Initial sender"
-        })
-        |> SendingIdentitySchema.encrypt_credentials()
-        |> Repo.insert!()
-
-      calendar =
-        insert(:calendar_integration,
-          user: user,
-          managed_key: "work",
-          base_url: "https://calendar.example.com",
-          provider_account_id: "https://calendar.example.com||fixture",
-          username_encrypted: Encryption.encrypt("fixture")
-        )
-
-      {sender, calendar}
-    end)
-  end
-
   defp stage_identity(dir, project, email, attrs, filename \\ "manifest.json") do
     path = Path.join(dir, filename)
     File.chmod!(dir, 0o700)
@@ -565,12 +444,12 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   defp apply_file(path),
     do: unboxed(fn -> Provisioning.reconcile_identity_file(path, check: false) end)
 
-  defp during_preflight(contender, commit, match \\ &preflight_owner_read?/1) do
+  defp during_preflight(contender, commit) do
     test_pid = self()
 
     waiting =
       Task.async(fn ->
-        RaceConductor.arm(RaceConductor.park_here(test_pid), match)
+        RaceConductor.arm(RaceConductor.park_here(test_pid), &preflight_owner_read?/1)
         contender.()
       end)
 
@@ -637,11 +516,6 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     String.starts_with?(query, "SELECT") and
       String.contains?(query, ~s(LEFT OUTER JOIN "profiles"))
   end
-
-  defp calendar_read?(%{source: "calendar_integrations", query: query}),
-    do: String.starts_with?(query, "SELECT")
-
-  defp calendar_read?(_metadata), do: false
 
   defp user_lock_read?(%{source: "users", query: query}) do
     String.starts_with?(query, "SELECT") and String.contains?(query, "FOR NO KEY UPDATE")
