@@ -775,4 +775,4 @@ msgstr "«Usa per le prenotazioni» rende un altro calendario quello predefinito
 #: lib/tymeslot/integrations/calendar/reconnection.ex
 #, elixir-autogen, elixir-format
 msgid "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
-msgstr ""
+msgstr "Impossibile cambiare l’account CalDAV. Verifica se è in uso da un’altra connessione. Prima di riprovare, metti in pausa il calendario gestito e gestisci le prenotazioni collegate o le sincronizzazioni in sospeso."

@@ -778,4 +778,4 @@ msgstr "Tlačítkem „Použít pro rezervace“ nastavíte pro jejich budoucí 
 #: lib/tymeslot/integrations/calendar/reconnection.ex
 #, elixir-autogen, elixir-format
 msgid "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
-msgstr ""
+msgstr "Účet CalDAV se nepodařilo změnit. Zkontrolujte, zda ho nepoužívá jiné připojení. Před dalším pokusem pozastavte spravovaný kalendář a vyřešte případné související rezervace nebo čekající synchronizaci."

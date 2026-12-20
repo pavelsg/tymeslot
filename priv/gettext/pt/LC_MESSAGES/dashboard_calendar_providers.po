@@ -775,4 +775,4 @@ msgstr "“Usar para agendamentos” torna outro calendário o padrão para os p
 #: lib/tymeslot/integrations/calendar/reconnection.ex
 #, elixir-autogen, elixir-format
 msgid "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
-msgstr ""
+msgstr "Não foi possível alterar a conta CalDAV. Verifique se outra conexão está usando essa conta. Antes de tentar novamente, pause o calendário gerenciado e resolva as reservas vinculadas ou as sincronizações pendentes."

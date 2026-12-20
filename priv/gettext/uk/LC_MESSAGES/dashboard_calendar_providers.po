@@ -778,4 +778,4 @@ msgstr "Кнопка «Використовувати для бронювань�
 #: lib/tymeslot/integrations/calendar/reconnection.ex
 #, elixir-autogen, elixir-format
 msgid "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
-msgstr ""
+msgstr "Не вдалося змінити обліковий запис CalDAV. Перевірте, чи не використовує його інше підключення. Перед повторною спробою призупиніть керований календар і опрацюйте пов’язані бронювання або незавершену синхронізацію."
