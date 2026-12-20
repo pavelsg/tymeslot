@@ -11,7 +11,6 @@ defmodule Tymeslot.Provisioning.BrandingLifecycle do
 
   alias Tymeslot.Provisioning.{
     Branding,
-    ClaimQueries,
     Identity,
     PreflightQueries,
     Report,
@@ -29,17 +28,33 @@ defmodule Tymeslot.Provisioning.BrandingLifecycle do
 
   def reconcile(project, email, user_id, plan, path, :apply) do
     with :ok <- require_top_level(),
-         %{} = profile <- Profiles.get_profile(user_id),
-         :ok <- profile_matches(plan, profile),
+         {:ok, profile} <- read_profile(user_id, plan),
          {:ok, upload} <- prepare_upload(plan, profile.id, path) do
       scope = %{profile_id: profile.id, theme_id: plan.theme_id}
 
       outcome = run_transaction(project, email, user_id, plan, scope, upload)
       settle(outcome, plan, scope, upload)
     else
-      nil -> {:failed, :concurrent_change}
       {:error, code} -> {:failed, code}
     end
+  end
+
+  defp read_profile(user_id, plan) do
+    with %{} = profile <- Profiles.get_profile(user_id),
+         :ok <- profile_matches(plan, profile) do
+      {:ok, profile}
+    else
+      nil -> {:error, :concurrent_change}
+      {:error, code} -> {:error, code}
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      Logger.warning("Could not read provisioned branding profile",
+        user_id: user_id,
+        error_type: error.__struct__
+      )
+
+      {:error, :dependency_failed}
   end
 
   defp require_top_level do
@@ -73,7 +88,8 @@ defmodule Tymeslot.Provisioning.BrandingLifecycle do
   end
 
   defp write_brand(project, email, user_id, plan, scope, upload) do
-    with :ok <- verify_owner(project, email, user_id),
+    with :ok <-
+           Identity.verify_bound_owner(project, email, user_id, PreflightQueries.lock_user(email)),
          {:ok, profile, row} <- lock_brand(user_id, plan, scope),
          {:ok, saved} <- persist_customization(row, plan, scope, upload),
          :ok <- select_theme(profile, plan) do
@@ -92,22 +108,6 @@ defmodule Tymeslot.Provisioning.BrandingLifecycle do
 
       Repo.rollback(:dependency_failed)
   end
-
-  defp verify_owner(project, email, user_id) do
-    case PreflightQueries.lock_user(email) do
-      %{id: ^user_id, deletion_scheduled_at: nil} = user ->
-        claims = ClaimQueries.lookup([email], [user_id], lock: true)
-        verify_claim(project, email, user, claims)
-
-      _changed ->
-        {:error, :concurrent_change}
-    end
-  end
-
-  defp verify_claim(project, email, user, [_binding] = claims),
-    do: Identity.ownership(project, email, user, claims)
-
-  defp verify_claim(_project, _email, _user, _claims), do: {:error, :account_claim_conflict}
 
   defp lock_brand(user_id, plan, scope) do
     with %{id: id} = profile when id == scope.profile_id <- PreflightQueries.lock_profile(user_id),

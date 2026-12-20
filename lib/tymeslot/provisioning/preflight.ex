@@ -4,6 +4,8 @@ defmodule Tymeslot.Provisioning.Preflight do
   apply. Neither mode writes. Failure on any account refuses the invocation.
   """
 
+  require Logger
+
   alias Tymeslot.EmailSending.ProvisioningCandidate
 
   alias Tymeslot.Provisioning.{
@@ -48,6 +50,10 @@ defmodule Tymeslot.Provisioning.Preflight do
     {accounts, errors} = inspect_accounts(manifest, owners, claims, logos, usernames)
 
     verdict(manifest, mode, Map.new(accounts), errors, logos)
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      Logger.warning("Could not read project provisioning state", error_type: error.__struct__)
+      {:error, Report.manifest_error(manifest.project_id, mode, :dependency_failed)}
   end
 
   defp inspect_accounts(manifest, owners, claims, logos, usernames) do

@@ -7,6 +7,8 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
   failure cannot hide an earlier successful account.
   """
 
+  require Logger
+
   alias Ecto.Changeset
   alias Tymeslot.Auth.{UserQueries, UserSchema}
 
@@ -45,27 +47,41 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
   end
 
   def reconcile_with_owner(project, email, declaration, snapshot, :apply) do
-    transaction =
-      Repo.transaction(fn ->
-        user = PreflightQueries.lock_user(email)
-        claims = ClaimQueries.lookup([email], user_ids(user), lock: true)
-        profile = user && PreflightQueries.lock_profile(user.id)
-        current = %{user: user, claims: claims, profile: profile}
-
-        case apply_locked(
-               project,
-               email,
-               declaration,
-               state(snapshot.user, snapshot.claims),
-               current
-             ) do
-          {:ok, applied} -> applied
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
-
+    previous = state(snapshot.user, snapshot.claims)
+    transaction = transact(project, email, declaration, previous)
     settle(transaction, project, email, declaration, snapshot)
   end
+
+  defp transact(project, email, declaration, previous) do
+    Repo.transaction(fn -> reconcile_locked(project, email, declaration, previous) end)
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      # The callback returned successfully or could not start. If COMMIT
+      # lost its reply, a matching row cannot distinguish us from a retry.
+      log_failure("Provisioned identity commit could not be confirmed", error)
+      {:error, {"account", :outcome_unknown}}
+  end
+
+  defp reconcile_locked(project, email, declaration, previous) do
+    user = PreflightQueries.lock_user(email)
+    claims = ClaimQueries.lookup([email], user_ids(user), lock: true)
+    profile = user && PreflightQueries.lock_profile(user.id)
+    current = %{user: user, claims: claims, profile: profile}
+
+    case apply_locked(project, email, declaration, previous, current) do
+      {:ok, {user_id, account, profile, invalidate?}} ->
+        {user_id, account, profile, invalidate?, PreflightQueries.page_published?(user_id)}
+
+      {:error, reason} ->
+        Repo.rollback(reason)
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Ecto.ConstraintError, Postgrex.Error] ->
+      log_failure("Provisioned identity transaction rolled back", error)
+      Repo.rollback({"account", :dependency_failed})
+  end
+
+  defp log_failure(message, error), do: Logger.warning(message, error_type: error.__struct__)
 
   defp state(user, claims), do: %{user: user, claims: claims, profile: user && user.profile}
   defp user_ids(nil), do: []
@@ -235,14 +251,14 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
   defp applied_status(:unchanged), do: :unchanged
 
   defp settle(
-         {:ok, {user_id, account, profile, invalidate?}},
+         {:ok, {user_id, account, profile, invalidate?, published}},
          _project,
          _email,
          _declaration,
          _snapshot
        ) do
     Profile.after_commit(user_id, invalidate?)
-    {result(account, profile, PreflightQueries.page_published?(user_id)), user_id}
+    {result(account, profile, published), user_id}
   end
 
   defp settle({:error, :account_race}, project, email, declaration, snapshot) do
@@ -261,13 +277,28 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
       _drift ->
         {result({:failed, :concurrent_change}, :blocked, publication(user)), nil}
     end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      log_failure("Could not reread a raced provisioning claim", error)
+      {result({:failed, :dependency_failed}, :blocked, snapshot.page_published), nil}
   end
 
-  defp settle({:error, {"account", code}}, _project, email, _declaration, _snapshot),
-    do: {result({:failed, code}, :blocked, publication(latest_user(email))), nil}
+  defp settle({:error, {"account", code}}, _project, email, _declaration, snapshot),
+    do: {result({:failed, code}, :blocked, current_publication(email, snapshot)), nil}
 
-  defp settle({:error, {"profile", code}}, _project, email, _declaration, _snapshot),
-    do: {result(:blocked, {:failed, code}, publication(latest_user(email))), nil}
+  defp settle({:error, {"profile", code}}, _project, email, _declaration, snapshot),
+    do: {result(:blocked, {:failed, code}, current_publication(email, snapshot)), nil}
+
+  defp settle({:error, :rollback}, project, email, declaration, snapshot),
+    do: settle({:error, {"account", :dependency_failed}}, project, email, declaration, snapshot)
+
+  defp current_publication(email, snapshot) do
+    publication(latest_user(email))
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      log_failure("Could not reread provisioning publication state", error)
+      snapshot.page_published
+  end
 
   defp latest_user(email), do: Map.get(PreflightQueries.users_by_email([email]), email)
   defp publication(nil), do: nil

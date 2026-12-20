@@ -13,6 +13,8 @@ defmodule Tymeslot.Release do
   and production (`bin/tymeslot rpc 'Tymeslot.Release.promote_admin("…")'`).
   """
 
+  require Logger
+
   alias Ecto.Migrator
   alias Tymeslot.AppSettings
   alias Tymeslot.AppSettings.AppSettingsSchema
@@ -27,6 +29,8 @@ defmodule Tymeslot.Release do
   alias Tymeslot.MeetingPayments.RefundQueries
   alias Tymeslot.MeetingPayments.Refunds
   alias Tymeslot.MeetingPayments.RefundSchema
+  alias Tymeslot.Provisioning
+  alias Tymeslot.Provisioning.Report
   alias Tymeslot.Repo
 
   @doc """
@@ -52,6 +56,58 @@ defmodule Tymeslot.Release do
     end
 
     :ok
+  end
+
+  @doc """
+  Provisions one project from an operator-staged manifest on the running node.
+
+      bin/tymeslot rpc 'Tymeslot.Release.provision_users_file("/run/tymeslot/provision/run/manifest.json", check: true)'
+
+  Pass an explicit boolean. Both check and apply print one newline-terminated
+  JSON report for a handled outcome and return `:ok`. Read the report for the
+  provisioning result. An invalid invocation or unexpected interruption has
+  no completion report.
+  """
+  @spec provision_users_file(Path.t(), check: boolean()) :: :ok
+  def provision_users_file(path, check: check) when is_boolean(check) do
+    ensure_running!()
+    IO.write(provisioning_report(path, check))
+  end
+
+  def provision_users_file(_path, _options) do
+    raise ArgumentError, "provision_users_file requires exactly one boolean check option"
+  end
+
+  defp provisioning_report(path, check) do
+    caller_io = Process.group_leader()
+
+    {:group_leader, application_io} =
+      Process.info(Process.whereis(Tymeslot.TaskSupervisor), :group_leader)
+
+    # OTP forwards log events with a remote group leader to the RPC client.
+    # Use the running application's group leader until the report is ready.
+    Process.group_leader(self(), application_io)
+
+    try do
+      encode_provisioning_report(path, check)
+    after
+      Process.group_leader(self(), caller_io)
+    end
+  end
+
+  defp encode_provisioning_report(path, check) do
+    {_status, report} = Provisioning.reconcile_calendars_file(path, check: check)
+    Report.encode(report)
+  rescue
+    error ->
+      # Exception messages, arguments and stack frames may carry the manifest
+      # or provider credentials. Leave an unknown invocation outcome instead.
+      Logger.error("Project provisioning RPC interrupted", error_type: error.__struct__)
+      raise "Project provisioning RPC interrupted before a completion report"
+  catch
+    kind, _reason ->
+      Logger.error("Project provisioning RPC terminated", termination_kind: kind)
+      raise "Project provisioning RPC terminated before a completion report"
   end
 
   @doc """

@@ -259,6 +259,8 @@ docker exec -it tymeslot bin/tymeslot rpc 'Tymeslot.Release.promote_admin("you@e
 
 See [`docs/ADMIN.md`](docs/ADMIN.md) for the full guide (demote, list, recovery paths).
 
+For deployment automation that declares an entire project's accounts, see the [project provisioning RPC guide](docs/PROJECT_PROVISIONING.md).
+
 ---
 
 ## Understanding the Deployment Scripts
