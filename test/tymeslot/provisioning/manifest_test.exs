@@ -170,7 +170,20 @@ defmodule Tymeslot.Provisioning.ManifestTest do
   end
 
   test "requires stable nonempty calendar slugs" do
-    for key <- ["", "Work", " work ", "work.2", "../work", "-work", "work--2", "work-", "work\n"] do
+    assert Manifest.valid_calendar_key?(String.duplicate("x", 255))
+
+    for key <- [
+          "",
+          "Work",
+          " work ",
+          "work.2",
+          "../work",
+          "-work",
+          "work--2",
+          "work-",
+          "work\n",
+          String.duplicate("x", 256)
+        ] do
       refute Manifest.valid_calendar_key?(key)
 
       assert {:error, @project, :invalid_manifest} =

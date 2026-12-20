@@ -87,12 +87,11 @@ defmodule Tymeslot.Integrations.Calendar do
   written to (see `Tymeslot.Integrations.Calendar.BookingEligibility`).
   """
   @spec has_bookable_integration?(user_id()) :: boolean()
-  def has_bookable_integration?(user_id) when is_integer(user_id),
-    do:
-      CalendarIntegrationQueries.active_exists_except?(
-        user_id,
-        BookingEligibility.unbookable_providers()
-      )
+  def has_bookable_integration?(user_id) when is_integer(user_id) do
+    user_id
+    |> CalendarIntegrationQueries.active_booking_entries()
+    |> Enum.any?(&BookingEligibility.bookable?/1)
+  end
 
   @doc """
   Whether the user has any calendar integration, whether or not it is active

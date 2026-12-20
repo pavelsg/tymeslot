@@ -142,8 +142,8 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
     existing = CalendarIntegrationQueries.list_all_for_user_encrypted(owner.id)
 
     declarations = %{"work" => %{@calendar | "username" => " cafe\u0301 "}}
-    assert [{"calendars.work", :calendar_conflict}] = Integrations.calendars(owner, declarations)
-    assert [] = Integrations.calendars(insert(:user), declarations)
+    assert [{"calendars.work", :calendar_conflict}] = calendar_errors(owner, declarations)
+    assert [] = calendar_errors(insert(:user), declarations)
     assert CalendarIntegrationQueries.list_all_for_user_encrypted(owner.id) == existing
   end
 
@@ -159,17 +159,28 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
     invalid = %{@calendar | "password" => ""}
     bad = {"calendars.bad", :invalid_manifest}
 
-    assert Enum.sort(
-             Integrations.calendars(nil, %{"a" => valid, "b" => duplicate, "bad" => invalid})
-           ) ==
+    assert Enum.sort(calendar_errors(nil, %{"a" => valid, "b" => duplicate, "bad" => invalid})) ==
              [{"calendars.a", :calendar_conflict}, {"calendars.b", :calendar_conflict}, bad]
 
-    assert [^bad] = Integrations.calendars(nil, %{"a" => valid, "bad" => invalid})
+    assert [^bad] = calendar_errors(nil, %{"a" => valid, "bad" => invalid})
+  end
+
+  test "the native account total includes paused rows and all declared creates", %{owner: owner} do
+    with_config(:tymeslot, account_totals: [calendar_integrations: 2])
+    insert(:calendar_integration, user: owner, is_active: false)
+    assert [] = calendar_errors(owner, %{"a" => @calendar})
+
+    other = Map.put(@calendar, "username", "another-user")
+
+    assert [
+             {"calendars.a", :dependency_failed},
+             {"calendars.b", :dependency_failed}
+           ] = Enum.sort(calendar_errors(owner, %{"a" => @calendar, "b" => other}))
   end
 
   test "CalDAV checks the provider flag, HTTPS and native private-address policy" do
     with_config(:tymeslot, allow_private_ips_for_calendar: false)
-    assert [] = Integrations.calendars(nil, %{"work" => @calendar})
+    assert [] = calendar_errors(nil, %{"work" => @calendar})
 
     for url <- [
           "dav.example.com",
@@ -179,26 +190,26 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
           "https://dav.example.com:65536"
         ] do
       assert [{"calendars.work", :invalid_manifest}] =
-               Integrations.calendars(nil, %{"work" => %{@calendar | "base_url" => url}})
+               calendar_errors(nil, %{"work" => %{@calendar | "base_url" => url}})
     end
 
     with_config(:tymeslot, allow_private_ips_for_calendar: true)
 
     assert [] =
-             Integrations.calendars(nil, %{
+             calendar_errors(nil, %{
                "work" => %{@calendar | "base_url" => "https://internal-dav"}
              })
 
     with_config(:tymeslot, calendar_providers: %{caldav: %{enabled: false}})
 
     assert [{"calendars.work", :invalid_manifest}] =
-             Integrations.calendars(nil, %{"work" => @calendar})
+             calendar_errors(nil, %{"work" => @calendar})
   end
 
   test "rejects incomplete declarations, malformed selections and an oversized persisted account key" do
     for key <- Map.keys(@calendar) do
       assert [{"calendars.work", :invalid_manifest}] =
-               Integrations.calendars(nil, %{"work" => Map.delete(@calendar, key)})
+               calendar_errors(nil, %{"work" => Map.delete(@calendar, key)})
     end
 
     for paths <- [
@@ -209,15 +220,16 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
           ["//other.example.com/dav"]
         ] do
       assert [{"calendars.work", :invalid_manifest}] =
-               Integrations.calendars(nil, %{
+               calendar_errors(nil, %{
                  "work" => Map.put(@calendar, "calendar_paths", paths)
                })
     end
 
-    assert [] = Integrations.calendars(nil, %{"work" => Map.put(@calendar, "calendar_paths", [])})
+    assert [{"calendars.work", :invalid_manifest}] =
+             calendar_errors(nil, %{"work" => Map.put(@calendar, "calendar_paths", [])})
 
     assert [{"calendars.work", :invalid_manifest}] =
-             Integrations.calendars(nil, %{
+             calendar_errors(nil, %{
                "work" => %{@calendar | "username" => String.duplicate("x", 250)}
              })
   end
@@ -235,7 +247,7 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
               {"calendar_paths", ["/" <> oversized]}
             ] do
           assert [{"calendars.work", :invalid_manifest}] =
-                   Integrations.calendars(nil, %{"work" => Map.put(@calendar, field, value)})
+                   calendar_errors(nil, %{"work" => Map.put(@calendar, field, value)})
         end
       end)
 
@@ -250,16 +262,21 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
                  Integrations.smtp(nil, %{@smtp | "host" => "bad host"})
 
         assert [{"calendars.work", :invalid_manifest}] =
-                 Integrations.calendars(nil, %{
+                 calendar_errors(nil, %{
                    "work" => %{@calendar | "provider" => "RAW-PROVIDER-CANARY"}
                  })
 
         assert [{"calendars.work", :invalid_manifest}] =
-                 Integrations.calendars(nil, %{
+                 calendar_errors(nil, %{
                    "work" => %{@calendar | "name" => "<RAW-NAME-CANARY>"}
                  })
       end)
 
     refute logs =~ "CANARY"
+  end
+
+  defp calendar_errors(user, declarations) do
+    for {key, {:error, code}} <- Integrations.calendars(user, declarations),
+        do: {"calendars." <> key, code}
   end
 end

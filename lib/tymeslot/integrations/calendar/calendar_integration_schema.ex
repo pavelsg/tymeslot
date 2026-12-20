@@ -34,6 +34,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
   # The partial unique index allowing one active integration per user,
   # provider and account key.
   @account_index :unique_active_calendar_account_per_user
+  @managed_key_index :unique_managed_calendar_key_per_user
 
   @type t :: %__MODULE__{
           id: integer() | nil,
@@ -60,6 +61,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
           needs_reauth: boolean(),
           reauth_flagged_at: DateTime.t() | nil,
           provider_account_id: String.t() | nil,
+          managed_key: String.t() | nil,
           provider_account_email: String.t() | nil,
           provider_tenant_id: String.t() | nil,
           sync_error: String.t() | nil,
@@ -130,6 +132,8 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
     # hour still counts towards the rate `HealthCheck.Alerting` watches.
     field(:reauth_flagged_at, :utc_datetime)
     field(:provider_account_id, :string)
+    # This binding belongs to project provisioning. Ordinary forms never cast it.
+    field(:managed_key, :string)
     field(:provider_account_email, :string)
     # The Microsoft tenant of an Outlook account (the id token's `tid`); nil
     # for every other provider, and for an Outlook integration not connected
@@ -217,6 +221,18 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
   """
   @spec account_index() :: String.t()
   def account_index, do: Atom.to_string(@account_index)
+
+  @doc "Builds a new operator-managed CalDAV row using native calendar validations."
+  @spec provisioned_changeset(map(), String.t()) :: Ecto.Changeset.t()
+  def provisioned_changeset(attrs, key) do
+    %__MODULE__{}
+    |> changeset(Map.put(attrs, :provider, "caldav"))
+    |> put_change(:managed_key, key)
+    |> validate_required([:managed_key])
+    |> validate_length(:managed_key, max: 255, count: :bytes)
+    |> validate_format(:managed_key, ~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/)
+    |> unique_constraint(:managed_key, name: @managed_key_index)
+  end
 
   @doc """
   Answers whether `attrs` would build a valid row, without writing one.

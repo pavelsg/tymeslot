@@ -5,7 +5,7 @@ defmodule Tymeslot.Provisioning.Identity do
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
-  alias Tymeslot.Provisioning.{ClaimSchema, Profile}
+  alias Tymeslot.Provisioning.{ClaimQueries, ClaimSchema, PreflightQueries, Profile}
   alias Tymeslot.Security.Password
 
   @doc "Allows a new claim or an existing claim for the same project, address and user."
@@ -19,6 +19,33 @@ defmodule Tymeslot.Provisioning.Identity do
       do: :ok
 
   def ownership(_project, _email, _user, _claims), do: {:error, :account_claim_conflict}
+
+  @doc "Requires the exact committed project binding for dependent reconciliation."
+  @spec verify_bound_owner(String.t(), String.t(), pos_integer(), UserSchema.t() | nil) ::
+          :ok | {:error, :account_claim_conflict | :concurrent_change}
+  def verify_bound_owner(
+        project,
+        email,
+        id,
+        %UserSchema{
+          id: id,
+          email: current_email,
+          deletion_scheduled_at: nil
+        } = owner
+      ) do
+    if String.downcase(current_email) == email do
+      claims = ClaimQueries.lookup([email], [id], lock: PreflightQueries.in_transaction?())
+
+      case claims do
+        [_binding] -> ownership(project, email, owner, claims)
+        _missing_or_changed -> {:error, :account_claim_conflict}
+      end
+    else
+      {:error, :concurrent_change}
+    end
+  end
+
+  def verify_bound_owner(_project, _email, _id, _owner), do: {:error, :concurrent_change}
 
   @doc "Checks create-only credentials and the editable account fields."
   @spec account(UserSchema.t() | nil, map()) :: :ok | {:error, atom()}

@@ -113,6 +113,7 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
   - `config` - Configuration map with base_url, username, password
   - `opts` - Options:
     - `:force_refresh` - bypass the cache
+    - `:cache` - set to false for an isolated, metered verification of a candidate
     - `:actor` - required. Charged only on a real cache miss (i.e. only
       when discovery actually reaches the network), never on a cache hit.
     - `:skip_breaker` - reach the server even while its host breaker is
@@ -146,16 +147,15 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
   def discover_calendars(provider_atom, config, opts) do
     case Keyword.fetch(opts, :actor) do
       {:ok, actor} ->
-        cache_key = DiscoveryService.build_cache_key(provider_atom, config, actor)
-        force_refresh = Keyword.get(opts, :force_refresh, false)
-
-        probe_and_cache(cache_key, actor, force_refresh, fn ->
+        compute = fn ->
           ErrorHandler.with_classified_error_handling(
             provider_atom,
             fn -> dispatch_discovery(provider_atom, with_breaker_opt(config, opts)) end,
             %{operation: "calendar_discovery"}
           )
-        end)
+        end
+
+        discover_with_cache(provider_atom, config, actor, opts, compute)
 
       :error ->
         Logger.error("Calendar discovery attempted without a resolved actor",
@@ -205,6 +205,7 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
                (case discover_calendars(provider_atom, client_config,
                        force_refresh: force_refresh,
                        actor: Keyword.fetch!(opts, :actor),
+                       cache: Keyword.get(opts, :cache, true),
                        skip_breaker: Keyword.get(opts, :skip_breaker, false)
                      ) do
                   {:ok, cals} -> {:ok, cals}
@@ -418,6 +419,17 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
         %{operation: "calendar_discovery"}
       )
     end)
+  end
+
+  # Provisioning verifies uncommitted settings without evicting or filling
+  # the cache of the owner's saved integration.
+  defp discover_with_cache(provider, config, actor, opts, compute) do
+    if Keyword.get(opts, :cache, true) do
+      cache_key = DiscoveryService.build_cache_key(provider, config, actor)
+      probe_and_cache(cache_key, actor, Keyword.get(opts, :force_refresh, false), compute)
+    else
+      run_probe(actor, compute)
+    end
   end
 
   # Shared cache/invalidate plumbing for both `discover_calendars/3` (raw

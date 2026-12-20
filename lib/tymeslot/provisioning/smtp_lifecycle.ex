@@ -9,10 +9,9 @@ defmodule Tymeslot.Provisioning.SmtpLifecycle do
 
   require Logger
 
-  alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailSending
   alias Tymeslot.EmailSending.{IdentityLifecycle, ProvisioningCandidate, Settings}
-  alias Tymeslot.Provisioning.{ClaimQueries, Identity, PreflightQueries, Report}
+  alias Tymeslot.Provisioning.{Identity, PreflightQueries, Report}
 
   @doc "Predicts or applies the SMTP changes prepared during preflight."
   @spec reconcile(
@@ -38,7 +37,7 @@ defmodule Tymeslot.Provisioning.SmtpLifecycle do
   def reconcile(_project, _email, nil, %ProvisioningCandidate{}, :apply), do: :blocked
 
   def reconcile(project, email, user_id, %ProvisioningCandidate{} = plan, :apply) do
-    guard_owner = fn owner -> verify_owner(project, email, user_id, owner) end
+    guard_owner = &Identity.verify_bound_owner(project, email, user_id, &1)
 
     cond do
       plan.test? -> test_and_apply(user_id, plan, guard_owner)
@@ -49,30 +48,6 @@ defmodule Tymeslot.Provisioning.SmtpLifecycle do
 
   defp prediction(%{expected_version: :new}), do: :would_create
   defp prediction(_plan), do: :would_update
-
-  defp verify_owner(
-         project,
-         email,
-         user_id,
-         %UserSchema{
-           id: user_id,
-           email: current_email,
-           deletion_scheduled_at: nil
-         } = owner
-       ) do
-    if String.downcase(current_email) == email do
-      claims = ClaimQueries.lookup([email], [user_id], lock: PreflightQueries.in_transaction?())
-
-      case claims do
-        [_binding] -> Identity.ownership(project, email, owner, claims)
-        _changed -> {:error, :account_claim_conflict}
-      end
-    else
-      {:error, :concurrent_change}
-    end
-  end
-
-  defp verify_owner(_project, _email, _user_id, _owner), do: {:error, :concurrent_change}
 
   defp test_and_apply(user_id, plan, verify_owner) do
     case EmailSending.provision_test_and_save(

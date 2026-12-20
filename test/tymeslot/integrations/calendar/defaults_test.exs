@@ -305,6 +305,26 @@ defmodule Tymeslot.Integrations.Calendar.DefaultsTest do
     end
   end
 
+  test "a discovered CalDAV list cannot derive a default from a read-only path or unselected calendar" do
+    calendars = [
+      entry(%{id: "/dav/shared/", selected: true, read_only: true}),
+      entry(%{id: "/dav/own/", primary: true})
+    ]
+
+    discovered = integration(calendar_list: calendars, calendar_paths: ["/dav/shared/"])
+    assert Defaults.resolve_default_calendar_id(discovered) == nil
+
+    [shared, own] = calendars
+
+    selected = %{
+      discovered
+      | calendar_list: [shared, %{own | selected: true}],
+        calendar_paths: ["/dav/shared/", "/dav/own/"]
+    }
+
+    assert Defaults.resolve_default_calendar_id(selected) == "/dav/own/"
+  end
+
   describe "booking_calendar_id/1" do
     test "is the stored booking calendar" do
       assert Defaults.booking_calendar_id(integration(default_booking_calendar_id: "work@x")) ==

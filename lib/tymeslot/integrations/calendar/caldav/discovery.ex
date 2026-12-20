@@ -32,6 +32,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
   alias Tymeslot.Integrations.Calendar.CalDAV.{Base, Http, ProxyDiscovery, UrlBuilder, XmlHandler}
   alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Calendar.Shared.HttpLogging
   alias Tymeslot.Integrations.Shared.ProviderBreakers
   alias Tymeslot.Security.SsrfGuard
   alias Tymeslot.Security.UrlValidation
@@ -126,7 +127,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
             Logger.debug(
               "CalDAV discovery path unavailable; verifying via full RFC 4791 discovery",
               reason: reason,
-              base_url: client.base_url
+              origin: HttpLogging.loggable_url(client.base_url)
             )
 
             # Run the complete principal → calendar-home-set → calendar-list
@@ -187,7 +188,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
             Logger.debug(
               "CalDAV discovery path not found; falling back to RFC 4791 principal discovery",
               reason: reason,
-              base_url: client.base_url
+              origin: HttpLogging.loggable_url(client.base_url)
             )
 
             with {:ok, principal_href} <- probe_current_user_principal(client),
@@ -302,7 +303,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
       {:error, reason} when reason in @wrong_url_errors ->
         Logger.debug("CalDAV principal probe found nothing; trying the next candidate",
           reason: reason,
-          probe_url: display_url(url)
+          origin: HttpLogging.loggable_url(url)
         )
 
         probe_principal_candidates(rest, client, first_error || reason, http_opts)

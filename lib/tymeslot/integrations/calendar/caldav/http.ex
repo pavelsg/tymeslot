@@ -346,10 +346,19 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Http do
     end
   end
 
-  # The server's own explanation is the only thing that makes an unmodelled
-  # status diagnosable: a bare 415 covers a dozen causes, and the body says
-  # which one. Without the excerpt the failure reaches the operator as a status
-  # code and nothing else.
+  # A connection probe uses fresh credentials against an operator-supplied
+  # endpoint. Its response body and request path can echo those credentials.
+  defp unexpected_status(%Req.Response{status: status}, :propfind, url) do
+    Logger.warning("CalDAV request returned an unhandled status",
+      method: :propfind,
+      url: HttpLogging.loggable_url(url),
+      status: status
+    )
+
+    {:unexpected_status, status}
+  end
+
+  # Keep the existing diagnostics for event operations.
   defp unexpected_status(%Req.Response{status: status, body: body}, method, url) do
     Logger.warning("CalDAV request returned an unhandled status",
       method: method,
@@ -401,15 +410,13 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Http do
       :none ->
         {:ok, response}
 
-      # The server does want Digest, but named something this client cannot
-      # compute. The account owner will see the generic credentials message, so
-      # the specific cause has to reach the operator here or nowhere.
-      {:unsupported, detail} ->
+      # The challenge fields are server-supplied and may echo credentials
+      # from the rejected Basic request.
+      {:unsupported, _detail} ->
         Logger.warning(
           "CalDAV server requires a Digest challenge Tymeslot cannot answer",
           method: http_method,
-          url: HttpLogging.loggable_url(url, include_path: true),
-          detail: detail
+          url: HttpLogging.loggable_url(url)
         )
 
         {:ok, response}
@@ -493,6 +500,11 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Http do
   # failure: the server answered, and would answer the same way again.
   defp handle_read_transport_error(%ResponseTooLargeError{}, _method),
     do: {:error, :response_too_large}
+
+  defp handle_read_transport_error(_reason, "PROPFIND") do
+    Logger.debug("CalDAV read network error", method: :propfind)
+    {:error, :network_error}
+  end
 
   defp handle_read_transport_error(reason, method) do
     Logger.debug("CalDAV read network error", method: method, reason: LogFormat.reason(reason))

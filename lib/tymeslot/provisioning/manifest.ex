@@ -76,9 +76,9 @@ defmodule Tymeslot.Provisioning.Manifest do
   def valid_project_id?(id) when is_binary(id), do: Regex.match?(~r/\A[a-z][a-z0-9-]{0,19}\z/, id)
   def valid_project_id?(_other), do: false
 
-  @doc "Whether the managed key is a nonempty lowercase slug within an account."
+  @doc "Whether the managed key is a lowercase slug that fits the indexed column."
   @spec valid_calendar_key?(term()) :: boolean()
-  def valid_calendar_key?(key) when is_binary(key),
+  def valid_calendar_key?(key) when is_binary(key) and byte_size(key) <= 255,
     do: Regex.match?(~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/, key)
 
   def valid_calendar_key?(_other), do: false

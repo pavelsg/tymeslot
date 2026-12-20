@@ -4,24 +4,13 @@ defmodule Tymeslot.Provisioning.Integrations do
   Connection tests, discovery and test budgets belong to the apply path.
   """
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailSending
   alias Tymeslot.EmailSending.ProvisioningCandidate
 
-  alias Tymeslot.Integrations.Calendar.{
-    CalendarIntegrationQueries,
-    Creation,
-    CredentialFields,
-    ProviderConfig
-  }
-
-  alias Tymeslot.Integrations.Calendar.CalDAV.Provider
-  alias Tymeslot.Integrations.Shared.IntegrationNameValidator
-  alias Tymeslot.Security.InputProcessor
-
-  # The native plain-text sanitizer emits a security event above this byte
-  # ceiling. Refuse operator input before reaching that webhook-enabled path.
-  @max_native_input_bytes 1_000_000
+  alias Tymeslot.Integrations.Calendar.{CalendarIntegrationQueries, ManagedAccount}
+  alias Tymeslot.Provisioning.CalendarPlan
 
   @doc """
   Prepares the SMTP plan using the supplied fields, retained credentials
@@ -44,107 +33,55 @@ defmodule Tymeslot.Provisioning.Integrations do
   end
 
   @doc """
-  Validates calendar declarations against the native provider constraints and
-  the owner's occupied provider accounts, including paused UI integrations.
-  All existing integrations are unmanaged until the managed-key migration.
+  Plans the owner's managed CalDAV changes and checks both active and paused
+  rows for conflicts. An unmanaged integration can occupy a provider account
+  but cannot satisfy a managed key.
   """
-  @spec calendars(UserSchema.t() | nil, map()) :: [{String.t(), atom()}]
-  def calendars(_user, calendars) when map_size(calendars) == 0, do: []
+  @spec calendars(UserSchema.t() | nil, map()) ::
+          %{String.t() => {:ok, CalendarPlan.t()} | {:error, atom()}}
+  def calendars(_user, calendars) when map_size(calendars) == 0, do: %{}
 
   def calendars(user, calendars) do
+    rows = if user, do: CalendarIntegrationQueries.list_all_for_user_encrypted(user.id), else: []
+    managed = for row <- rows, is_binary(row.managed_key), into: %{}, do: {row.managed_key, row}
+
     candidates =
-      Enum.map(calendars, fn {key, attrs} -> {"calendars." <> key, calendar_id(attrs)} end)
+      Map.new(calendars, fn {key, attrs} -> {key, CalendarPlan.prepare(managed[key], attrs)} end)
 
-    declared = Enum.frequencies(for {_key, {:ok, id}} <- candidates, do: id)
-    occupied = occupied_ids(user)
+    declared =
+      candidates
+      |> Enum.flat_map(fn
+        {_key, {:ok, plan}} -> [ManagedAccount.identity(plan.account_id)]
+        {_key, {:error, _code}} -> []
+      end)
+      |> Enum.frequencies()
 
-    for {name, candidate} <- candidates,
-        code = calendar_error(candidate, declared, occupied),
-        code != nil,
-        do: {name, code}
+    candidates
+    |> Map.new(fn {key, candidate} ->
+      {key, allow_calendar(candidate, rows, declared)}
+    end)
+    |> enforce_calendar_total(length(rows))
   end
 
-  defp occupied_ids(nil), do: MapSet.new()
+  defp allow_calendar({:ok, plan} = candidate, rows, declared) do
+    id = plan.stored && plan.stored.id
 
-  defp occupied_ids(user) do
-    for %{provider: "caldav", provider_account_id: id} <-
-          CalendarIntegrationQueries.list_all_for_user_encrypted(user.id),
-        into: MapSet.new(),
-        do: id
+    if declared[ManagedAccount.identity(plan.account_id)] > 1 or
+         ManagedAccount.conflict?(rows, plan.account_id, id),
+       do: {:error, :calendar_conflict},
+       else: candidate
   end
 
-  defp calendar_error(:invalid, _declared, _occupied), do: :invalid_manifest
+  defp allow_calendar({:error, _code} = error, _rows, _declared), do: error
 
-  defp calendar_error({:ok, id}, declared, occupied) do
-    if declared[id] > 1 or MapSet.member?(occupied, id), do: :calendar_conflict
-  end
+  defp enforce_calendar_total(candidates, current_total) do
+    limit = AccountTotals.maximum(:calendar_integrations)
+    creates = for {key, {:ok, %CalendarPlan{stored: nil}}} <- candidates, do: key
 
-  defp calendar_id(%{"provider" => "caldav", "base_url" => url} = attrs) do
-    paths = Map.get(attrs, "calendar_paths", [])
-
-    with true <- ProviderConfig.provider_enabled?(:caldav),
-         {:ok, server} <- https_server(url),
-         {:ok, _name} <-
-           InputProcessor.validate_field(attrs["name"], IntegrationNameValidator,
-             universal_opts: [log_events: false]
-           ),
-         true <- bounded_text?(attrs["username"]),
-         {:ok, username} <- CredentialFields.username(attrs["username"], %{}),
-         {:ok, password} <- CredentialFields.password(attrs["password"], %{}),
-         :ok <-
-           Provider.validate_config(%{base_url: server, username: username, password: password}),
-         true <- valid_paths?(paths, URI.parse(server)),
-         id = Creation.caldav_account_id(server, username),
-         true <- length(String.to_charlist(id)) <= 255 do
-      {:ok, id}
+    if limit && current_total + length(creates) > limit do
+      Enum.reduce(creates, candidates, &Map.put(&2, &1, {:error, :dependency_failed}))
     else
-      _invalid -> :invalid
+      candidates
     end
   end
-
-  defp calendar_id(_incomplete), do: :invalid
-
-  defp https_server(url) when is_binary(url) and byte_size(url) <= @max_native_input_bytes do
-    case URI.new(String.trim(url)) do
-      {:ok, %URI{scheme: "https", port: port}} when port in 1..65_535 ->
-        CredentialFields.server_url(url, %{})
-
-      _invalid ->
-        :invalid
-    end
-  end
-
-  defp https_server(_url), do: :invalid
-
-  # These are individual selections for discovery. Do not pass them to the
-  # creation form, where a collection URL can replace the supplied server.
-  defp valid_paths?(paths, server) when is_list(paths) do
-    with true <- Enum.all?(paths, &is_binary/1),
-         joined = Enum.join(paths, ","),
-         true <- bounded_text?(joined),
-         {:ok, _value} <- CredentialFields.calendar_paths(joined, %{}) do
-      Enum.all?(paths, &collection_path?(&1, server))
-    else
-      _invalid -> false
-    end
-  end
-
-  defp valid_paths?(_paths, _server), do: false
-
-  defp collection_path?(path, server) when is_binary(path) do
-    case URI.new(String.trim(path)) do
-      {:ok, %URI{scheme: nil, host: nil, path: "/" <> _path}} ->
-        true
-
-      {:ok, %URI{scheme: "https", host: host, port: port, userinfo: nil}} when is_binary(host) ->
-        String.downcase(host) == String.downcase(server.host) and port == server.port
-
-      _invalid ->
-        false
-    end
-  end
-
-  defp collection_path?(_path, _server), do: false
-
-  defp bounded_text?(text), do: is_binary(text) and byte_size(text) <= @max_native_input_bytes
 end

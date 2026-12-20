@@ -15,6 +15,8 @@ defmodule Tymeslot.Integrations.Calendar.Defaults do
   alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
+  alias Tymeslot.Integrations.Calendar.ProviderConfig
+  alias Tymeslot.Integrations.Calendar.Selection
   alias Tymeslot.Utils.UriUtils
   require Logger
 
@@ -38,15 +40,19 @@ defmodule Tymeslot.Integrations.Calendar.Defaults do
     `default_booking_calendar/2`, whose read ladder this mirrors so the id
     persisted here is never one the read path would then refuse to honour
   - Else provider fallback: google => "primary", outlook => "default"
-  - Else first calendar_paths entry
+  - Else first calendar_paths entry, for legacy CalDAV without a discovered list
+
+  A discovered CalDAV list must supply a selected writable collection.
+  Stored paths in such a list may be for availability alone.
   """
   @spec resolve_default_calendar_id(CalendarIntegrationSchema.t()) :: String.t() | nil
   def resolve_default_calendar_id(%CalendarIntegrationSchema{} = integration) do
     calendars = integration.calendar_list || []
 
-    case pick_from_list(calendars) do
-      nil -> provider_default(integration) || first_path(integration)
-      id -> id
+    if calendars != [] and ProviderConfig.caldav_based?(integration.provider) do
+      calendars |> Selection.writable_calendars() |> pick_from_list()
+    else
+      pick_from_list(calendars) || provider_default(integration) || first_path(integration)
     end
   end
 

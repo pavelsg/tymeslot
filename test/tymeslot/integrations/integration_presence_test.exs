@@ -47,6 +47,21 @@ defmodule Tymeslot.Integrations.IntegrationPresenceTest do
 
       refute Calendar.has_bookable_integration?(user.id)
     end
+
+    test "a selected read-only CalDAV collection can be active without providing a booking target" do
+      user = insert(:user)
+
+      insert(:calendar_integration,
+        user: user,
+        provider: "caldav",
+        calendar_paths: ["/dav/shared/"],
+        calendar_list: [%{id: "/dav/shared/", selected: true, read_only: true}]
+      )
+
+      assert Calendar.has_any_integration?(user.id)
+      refute Calendar.has_bookable_integration?(user.id)
+      assert Calendar.booking_page_health(user.id) == :no_calendar
+    end
   end
 
   describe "Calendar.booking_page_health/1" do

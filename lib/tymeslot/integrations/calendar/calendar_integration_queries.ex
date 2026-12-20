@@ -28,15 +28,20 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   end
 
   @doc """
-  Whether the user has an active calendar integration whose provider is not
-  one of `excluded_providers`.
+  Reads the provider and discovered collections for each active integration
+  without loading or decrypting credentials.
   """
-  @spec active_exists_except?(integer(), [String.t()]) :: boolean()
-  def active_exists_except?(user_id, excluded_providers) do
+  @spec active_booking_entries(integer()) :: [
+          %{
+            provider: String.t(),
+            calendar_list: [Tymeslot.Integrations.Calendar.CalendarEntry.t()]
+          }
+        ]
+  def active_booking_entries(user_id) do
     CalendarIntegrationSchema
     |> where([c], c.user_id == ^user_id and c.is_active == true)
-    |> where([c], c.provider not in ^excluded_providers)
-    |> Repo.exists?()
+    |> select([c], %{provider: c.provider, calendar_list: c.calendar_list})
+    |> Repo.all()
   end
 
   @doc "Whether the user has any calendar integration at all, active or not."
@@ -165,6 +170,22 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   def get(id) do
     CalendarIntegrationSchema
     |> Repo.get(id)
+    |> fetch_decrypted()
+  end
+
+  @doc "Reads an executing CalDAV job's configuration behind a concurrent account replacement."
+  @spec get_for_caldav_sync(integer()) ::
+          {:ok, CalendarIntegrationSchema.t()}
+          | {:error, :not_found}
+          | {:error, :requires_reencryption, CalendarIntegrationSchema.t()}
+  def get_for_caldav_sync(id) do
+    # The job reaches the row lock only after Oban marked it executing.
+    # Either the replacement sees the running job or this read waits and
+    # opens the replacement credentials when the write commits.
+    CalendarIntegrationSchema
+    |> where([row], row.id == ^id)
+    |> lock("FOR KEY SHARE")
+    |> Repo.one()
     |> fetch_decrypted()
   end
 

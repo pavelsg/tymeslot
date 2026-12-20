@@ -214,6 +214,14 @@ defmodule Tymeslot.Integrations.Calendar.CalendarEntry do
   @spec own?(t() | map()) :: boolean()
   def own?(calendar), do: owner_label(calendar) == nil
 
+  @doc "Whether the owner selected this collection and it permits event writes."
+  @spec selected_writable?(t() | map()) :: boolean()
+  def selected_writable?(%__MODULE__{} = entry),
+    do: entry.selected and not entry.read_only and not entry.free_busy_only
+
+  def selected_writable?(entry) when is_non_struct_map(entry),
+    do: entry |> normalize() |> selected_writable?()
+
   @doc """
   Fills the fallbacks callers repeatedly re-derive by hand: `path` falls
   back to `id` (CalDAV discovery emits only `id`), `id` falls back to the

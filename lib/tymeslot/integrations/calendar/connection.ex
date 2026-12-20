@@ -171,17 +171,13 @@ defmodule Tymeslot.Integrations.Calendar.Connection do
   Deliberately does NOT call `validate_config/1`. That callback validates
   user-supplied *input*, not persisted state: it requires a complete config
   and, for OAuth providers, checks the stored `oauth_scope` against a
-  provider-specific format. This function's one call path is the creation
-  pre-check, where the config really is untrusted input and structural
-  validation runs ahead of it (`Calendar.Creation.prevalidate_config/1`).
+  provider-specific format. Creation and provisioning both validate their
+  input before calling this function.
 
   Returns `ConnectionProbe`'s refusal tagged, never flattened to text —
   building copy for it is the caller's job (see the moduledoc on
   `Tymeslot.Integrations.Shared.ConnectionProbe`); `Calendar.Creation`
   passes it straight up to its own caller.
-
-  `Calendar.Creation.prevalidate_config/1` (via its private `test_config/3`)
-  is the only caller.
   """
   @spec probe(atom(), Provider.config(), ConnectionProbe.actor() | nil) ::
           {:ok, String.t()} | {:error, term()}

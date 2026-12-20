@@ -8,6 +8,7 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   alias Tymeslot.Provisioning.{
     Branding,
+    CalendarPlan,
     ClaimQueries,
     Identity,
     Integrations,
@@ -20,6 +21,7 @@ defmodule Tymeslot.Provisioning.Preflight do
   @type snapshot :: %{
           required(:brand) => map() | nil,
           required(:smtp) => ProvisioningCandidate.t() | nil,
+          required(:calendars) => %{String.t() => CalendarPlan.t()},
           required(:user) => Tymeslot.Auth.UserSchema.t() | nil,
           required(:claims) => [Tymeslot.Provisioning.ClaimSchema.t()],
           required(:resources) => [String.t()],
@@ -69,7 +71,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     brand = Branding.effective(manifest.branding, declaration["branding"], profile)
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
 
-    {brand_plan, smtp_plan, results} =
+    {brand_plan, smtp_plan, calendar_plans, results} =
       checks(declaration, user, profile, brand, logos, usernames, ownership)
 
     booking = user && not is_nil(profile && profile.booking_page_published_at)
@@ -78,6 +80,7 @@ defmodule Tymeslot.Provisioning.Preflight do
       user: user,
       brand: brand_plan,
       smtp: smtp_plan,
+      calendars: calendar_plans,
       claims: claims,
       resources: Map.keys(results),
       page_published: booking,
@@ -140,15 +143,20 @@ defmodule Tymeslot.Provisioning.Preflight do
     {brand_plan, resources} = check_brand(resources, brand, profile, logos)
     {smtp_plan, resources} = check_smtp(resources, user, declaration["smtp"])
 
-    calendars = Map.get(declaration, "calendars", %{})
-    resources = Enum.reduce(Map.keys(calendars), resources, &Map.put(&2, "calendars." <> &1, :ok))
+    {calendar_plans, results} =
+      check_calendars(resources, user, Map.get(declaration, "calendars", %{}))
 
-    results =
-      Enum.reduce(Integrations.calendars(user, calendars), resources, fn {name, code}, acc ->
-        Map.put(acc, name, {:error, code})
-      end)
+    {brand_plan, smtp_plan, calendar_plans, results}
+  end
 
-    {brand_plan, smtp_plan, results}
+  defp check_calendars(resources, user, calendars) do
+    Enum.reduce(Integrations.calendars(user, calendars), {%{}, resources}, fn
+      {key, {:ok, plan}}, {plans, results} ->
+        {Map.put(plans, key, plan), Map.put(results, "calendars." <> key, :ok)}
+
+      {key, {:error, code}}, {plans, results} ->
+        {plans, Map.put(results, "calendars." <> key, {:error, code})}
+    end)
   end
 
   defp check_smtp(resources, _user, nil), do: {nil, resources}

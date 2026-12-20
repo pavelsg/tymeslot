@@ -605,12 +605,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.HttpTest do
       assert :counters.get(call_count, 1) == 1
     end
 
-    test "logs the unanswerable parameter when the challenge names one it cannot compute" do
+    test "logs an unanswerable challenge without quoting its parameters" do
       ReqTest.stub(:tymeslot_http, fn conn ->
         conn
         |> Conn.put_resp_header(
           "www-authenticate",
-          ~s(Digest realm="CalDAV", qop="auth-int", nonce="abc123")
+          ~s(Digest realm="CalDAV", qop="auth-int,echoed-password-canary", nonce="abc123")
         )
         |> Conn.send_resp(401, "")
       end)
@@ -625,11 +625,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.HttpTest do
                  max_attempts: 1
                )
 
-      # The account owner only ever sees the generic credentials message, so
-      # the parameter the server insisted on has to reach the operator here.
-      assert_receive {:captured_log, %{level: :warning, meta: %{detail: detail}} = event}
-      assert detail == "qop=auth-int"
-      assert event.meta.method == "PROPFIND"
+      assert_receive {:captured_log,
+                      %{level: :warning, msg: msg, meta: %{method: "PROPFIND"} = meta}}
+
+      assert LogCapture.message_text(msg) =~ "Digest challenge Tymeslot cannot answer"
+      refute Map.has_key?(meta, :detail)
+      assert meta.url == "https://caldav.example.com"
     end
   end
 end
