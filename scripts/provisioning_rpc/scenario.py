@@ -516,6 +516,18 @@ def local_refusals(release: Release) -> None:
 
     item = manifest(OWNER, {"branding": {"theme": {"name": "paper", "settings": {"color_scheme": "invalid-fixture"}}}})
     expect_error(release.apply(item, expected="refused"), "branding", "unsupported_theme_option")
+    overridden_brand = account("invalid-project-brand") | {
+        "branding": paper(), "smtp": smtp(), "calendars": {"work": calendar()},
+    }
+    item = manifest("invalid-brand@example.net", overridden_brand) | {
+        "branding": {"theme": {"name": "quill", "settings": {"font": "inter"}}},
+    }
+    for mode in ("check", "apply"):
+        result = release.apply(item, mode, "refused", assets={"logo.png": LOGO})
+        expect_error(result, "manifest", "unsupported_theme_option", None)
+        require(result["accounts"] == {}, "invalid project settings reached account planning")
+        require(release.observe() == before, "invalid project settings triggered writes, probes, or uploads")
+
     item = manifest("another@example.net", account(USERNAME))
     expect_error(release.apply(item, expected="refused"), "profile", "username_conflict", "another@example.net")
     item = manifest("another@example.net", {})

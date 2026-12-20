@@ -202,25 +202,60 @@ defmodule Tymeslot.Provisioning.PreflightTest do
         ] do
       stage(path, %{@email => %{}}, %{"theme" => %{"name" => theme, "settings" => settings}})
       assert {:error, report} = Provisioning.preflight_file(path, check: true)
-      assert problem?(report, @email, "branding", :unsupported_theme_option)
+      assert problem?(report, nil, "manifest", :unsupported_theme_option)
     end
   end
 
-  test "still validates a project logo or theme that all accounts override", %{path: path} do
+  test "still validates a project logo that all accounts override", %{path: path} do
     insert(:user, email: @email)
     png = MediaFixtures.read!("gps.png")
     File.write!(Path.join(Path.dirname(path), "logo.png"), png)
     logo = %{"file" => "logo.png", "sha256" => Base.encode16(:crypto.hash(:sha256, png))}
     accounts = %{@email => %{"branding" => %{"logo" => logo, "theme" => %{"name" => "paper"}}}}
 
-    for {brand, code} <- [
-          {%{"logo" => Map.put(logo, "file", "absent.png")}, :invalid_logo},
-          {%{"theme" => %{"name" => "missing"}}, :unsupported_theme_option}
-        ] do
-      stage(path, accounts, brand)
-      assert {:error, report} = Provisioning.preflight_file(path, check: false)
+    stage(path, accounts, %{"logo" => Map.put(logo, "file", "absent.png")})
+    assert {:error, report} = Provisioning.preflight_file(path, check: false)
+    assert report.accounts == %{}
+    assert problem?(report, nil, "manifest", :invalid_logo)
+  end
+
+  test "validates the declared project theme before resolving account overrides", %{path: path} do
+    insert(:user, email: @email)
+
+    paper = %{"name" => "paper", "settings" => %{"font" => "inter"}}
+
+    accounts = %{
+      @email => %{"branding" => %{"theme" => paper}},
+      @other => %{
+        "account" => %{"password_hash" => build(:user).password_hash},
+        "branding" => %{"theme" => paper}
+      }
+    }
+
+    for theme <- [
+          %{"name" => "missing"},
+          %{"name" => "quill", "settings" => %{"font" => "inter"}},
+          %{"name" => "paper", "settings" => %{"font" => "unsupported"}}
+        ],
+        check <- [true, false] do
+      stage(path, accounts, %{"theme" => theme})
+
+      assert {:error, report} = Provisioning.preflight_file(path, check: check)
       assert report.accounts == %{}
-      assert problem?(report, nil, "manifest", code)
+
+      assert report.errors == [
+               %{account: nil, resource: "manifest", code: :unsupported_theme_option}
+             ]
+
+      refute report.ok or report.changed or report.changes_may_have_occurred
+    end
+
+    for theme <- [
+          %{"name" => "quill", "settings" => %{"background_value" => "gradient_2"}},
+          %{"name" => "paper", "settings" => %{"font" => "plex"}}
+        ] do
+      stage(path, accounts, %{"theme" => theme})
+      assert {:ok, _manifest} = Provisioning.preflight_file(path, check: true)
     end
   end
 

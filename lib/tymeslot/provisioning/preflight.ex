@@ -37,10 +37,25 @@ defmodule Tymeslot.Provisioning.Preflight do
     with {:ok, _accounts} <- prepare(manifest, path, mode), do: {:ok, manifest}
   end
 
-  @doc "Validates the whole project and captures account state for lifecycle reconciliation."
+  @doc """
+  Validates independently declared project settings before resolving account
+  overrides, then captures account state for lifecycle reconciliation.
+  """
   @spec prepare(Manifest.t(), Path.t(), Report.mode()) ::
           {:ok, %{String.t() => snapshot()}} | {:error, Report.t()}
   def prepare(%Manifest{} = manifest, path, mode) do
+    if Branding.valid_project_theme?(manifest.branding) do
+      prepare_accounts(manifest, path, mode)
+    else
+      {:error, Report.manifest_error(manifest.project_id, mode, :unsupported_theme_option)}
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      Logger.warning("Could not read project provisioning state", error_type: error.__struct__)
+      {:error, Report.manifest_error(manifest.project_id, mode, :dependency_failed)}
+  end
+
+  defp prepare_accounts(manifest, path, mode) do
     logos = check_logos(manifest, path)
     emails = Map.keys(manifest.accounts)
     owners = PreflightQueries.users_by_email(emails)
@@ -50,10 +65,6 @@ defmodule Tymeslot.Provisioning.Preflight do
     {accounts, errors} = inspect_accounts(manifest, owners, claims, logos, usernames)
 
     verdict(manifest, mode, Map.new(accounts), errors, logos)
-  rescue
-    error in [DBConnection.ConnectionError, Postgrex.Error] ->
-      Logger.warning("Could not read project provisioning state", error_type: error.__struct__)
-      {:error, Report.manifest_error(manifest.project_id, mode, :dependency_failed)}
   end
 
   defp inspect_accounts(manifest, owners, claims, logos, usernames) do
@@ -103,9 +114,6 @@ defmodule Tymeslot.Provisioning.Preflight do
         # An invalid project asset is still a malformed declaration when
         # every listed account happens to override it.
         {:error, Report.manifest_error(manifest.project_id, mode, :invalid_logo)}
-
-      not Branding.valid_project_theme?(manifest.branding) ->
-        {:error, Report.manifest_error(manifest.project_id, mode, :unsupported_theme_option)}
 
       true ->
         {:ok, accounts}

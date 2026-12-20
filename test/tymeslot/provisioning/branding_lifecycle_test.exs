@@ -339,18 +339,24 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
 
     covered_by_override = put_in(accounts[@owner]["branding"], paper())
 
-    for {declarations, brand} <- [
-          {accounts, palette_brand(%{"color_scheme" => "invalid-preset"})},
-          {accounts, conflicting},
-          {covered_by_override, conflicting},
-          {covered_by_override, palette_brand(%{"color_scheme" => "invalid-preset"})},
-          {put_in(accounts[@owner]["branding"], conflicting), paper()}
+    invalid_scheme = palette_brand(%{"color_scheme" => "invalid-preset"})
+
+    for {declarations, brand, reads?} <- [
+          {accounts, invalid_scheme, false},
+          {accounts, conflicting, false},
+          {covered_by_override, conflicting, false},
+          {covered_by_override, invalid_scheme, false},
+          {put_in(accounts[@owner]["branding"], conflicting), paper(), true},
+          {put_in(accounts[@owner]["branding"], invalid_scheme), paper(), true}
         ],
         check? <- [true, false] do
       stage(path, @project, declarations, brand)
 
       assert {:error, %Report{ok: false, changed: false} = report} =
-               no_writes(fn -> Provisioning.reconcile_branding_file(path, check: check?) end)
+               no_writes(
+                 fn -> Provisioning.reconcile_branding_file(path, check: check?) end,
+                 reads?
+               )
 
       assert Enum.any?(report.errors, &(&1.code == :unsupported_theme_option))
       assert paper_brand(@owner) == {profile, seeded}
@@ -465,7 +471,7 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
   defp uploads(root), do: root |> Path.join("**/*.*") |> Path.wildcard()
   defp file_bytes(path), do: path |> UploadRoot.path() |> File.read!()
 
-  defp no_writes(fun) do
+  defp no_writes(fun, reads? \\ true) do
     ref = make_ref()
 
     :ok =
@@ -478,7 +484,7 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
 
     try do
       result = fun.()
-      assert_received {^ref, :read}
+      if reads?, do: assert_received({^ref, :read}), else: refute_received({^ref, :read})
       refute_received {^ref, :write}
       result
     after

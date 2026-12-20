@@ -47,10 +47,15 @@ defmodule Tymeslot.Provisioning.Branding do
     }
   end
 
-  @doc "Checks the project theme name and palette choice even when every account overrides them."
+  @doc """
+  Validates project settings against the declared theme's native defaults before
+  merging account overrides. Without a named theme, compatibility depends on
+  each account's effective theme, but a conflicting palette choice is invalid
+  independently of that theme.
+  """
   @spec valid_project_theme?(map() | nil) :: boolean()
   def valid_project_theme?(%{"theme" => %{"name" => name} = theme}) do
-    settings = Map.take(Map.get(theme, "settings", %{}), @palette_keys)
+    settings = Map.get(theme, "settings", %{})
 
     with {:ok, id} <- theme_id(name, nil),
          {:ok, spec} <- Catalog.customization_spec(id),
