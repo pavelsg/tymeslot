@@ -56,47 +56,35 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   defp prepare_accounts(manifest, path, mode) do
     logos = check_logos(manifest, path)
-    ownership = PreflightQueries.ownership_by_email(Map.keys(manifest.accounts))
-    usernames = username_counts(manifest.accounts)
-    {accounts, errors} = inspect_accounts(manifest, ownership, logos, usernames)
 
-    {accounts, errors} =
-      case refresh_username_conflicts(errors, ownership) do
-        ^ownership -> {accounts, errors}
-        refreshed -> inspect_accounts(manifest, refreshed, logos, usernames)
-      end
+    requested_usernames =
+      Map.new(manifest.accounts, fn {email, attrs} ->
+        {email, get_in(attrs, ["profile", "username"])}
+      end)
+
+    identity = PreflightQueries.identity_by_email(requested_usernames)
+    usernames = username_counts(Map.values(requested_usernames))
+    {accounts, errors} = inspect_accounts(manifest, identity, logos, usernames)
 
     verdict(manifest, mode, Map.new(accounts), errors, logos)
   end
 
-  # Username availability uses a later statement. If it sees a username
-  # committed after our ownership read, recheck with the current owner and
-  # claim once. Real collisions still fail validation on the refreshed data.
-  defp refresh_username_conflicts(errors, ownership) do
-    emails = for {email, "profile", :username_conflict} <- errors, do: email
-
-    case emails do
-      [] -> ownership
-      _emails -> Map.merge(ownership, PreflightQueries.ownership_by_email(emails))
-    end
-  end
-
-  defp inspect_accounts(manifest, ownership, logos, usernames) do
+  defp inspect_accounts(manifest, identity, logos, usernames) do
     Enum.map_reduce(manifest.accounts, [], fn {email, declaration}, errors ->
-      {user, claims} = Map.fetch!(ownership, email)
-      account = inspect_account(manifest, email, declaration, user, claims, logos, usernames)
+      binding = Map.fetch!(identity, email)
+      account = inspect_account(manifest, email, declaration, binding, logos, usernames)
       failed = for {name, {:error, code}} <- account.results, do: {email, name, code}
       {{email, Map.delete(account, :results)}, failed ++ errors}
     end)
   end
 
-  defp inspect_account(manifest, email, declaration, user, claims, logos, usernames) do
+  defp inspect_account(manifest, email, declaration, {user, claims, available?}, logos, usernames) do
     profile = user && user.profile
     brand = Branding.effective(manifest.branding, declaration["branding"], profile)
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
 
     {brand_plan, smtp_plan, calendar_plans, results} =
-      checks(declaration, user, profile, brand, logos, usernames, ownership)
+      checks(declaration, user, brand, logos, {usernames, available?}, ownership)
 
     booking = user && not is_nil(profile && profile.booking_page_published_at)
 
@@ -148,19 +136,21 @@ defmodule Tymeslot.Provisioning.Preflight do
     end)
   end
 
-  defp username_counts(accounts) do
-    names =
-      for {_email, attrs} <- accounts, name = get_in(attrs, ["profile", "username"]), do: name
-
-    Enum.frequencies_by(names, &String.downcase(String.trim(&1)))
+  defp username_counts(usernames) do
+    usernames
+    |> Enum.reject(&is_nil/1)
+    |> Enum.frequencies_by(&String.downcase(String.trim(&1)))
   end
 
-  defp checks(declaration, user, profile, brand, logos, usernames, ownership) do
+  defp checks(declaration, user, brand, logos, {usernames, available?}, ownership) do
+    profile_attrs = Map.get(declaration, "profile", %{})
+
     resources = %{
       "account" => account_check(ownership, user, declaration),
-      "profile" => Identity.profile(user, Map.get(declaration, "profile", %{}), usernames)
+      "profile" => Identity.profile(user, profile_attrs, usernames, available?)
     }
 
+    profile = user && user.profile
     {brand_plan, resources} = check_brand(resources, brand, profile, logos)
     {smtp_plan, resources} = check_smtp(resources, user, declaration["smtp"])
 

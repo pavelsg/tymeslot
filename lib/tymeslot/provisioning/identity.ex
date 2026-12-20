@@ -67,35 +67,47 @@ defmodule Tymeslot.Provisioning.Identity do
 
   @doc """
   Checks the native profile fields, username availability and the owner's
-  current username-change allowance without using an attempt.
+  current username-change allowance without using an attempt. Availability
+  comes from the same statement as the account and profile.
   """
-  @spec profile(UserSchema.t() | nil, map(), map()) :: :ok | {:error, Report.error_code()}
-  def profile(user, attrs, username_counts) do
-    with :ok <- username(user, attrs["username"], username_counts) do
+  @spec profile(UserSchema.t() | nil, map(), map(), boolean()) ::
+          :ok | {:error, Report.error_code()}
+  def profile(user, attrs, username_counts, available?) do
+    with :ok <- username(user, attrs["username"], username_counts, available?) do
       Profile.validate_fields(user && user.profile, attrs)
     end
   end
 
-  defp username(_user, nil, _counts), do: :ok
+  defp username(_user, nil, _counts, _available?), do: :ok
 
-  defp username(user, candidate, counts) do
+  defp username(user, candidate, counts, available?) do
     if counts[String.downcase(String.trim(candidate))] > 1 do
       {:error, :username_conflict}
     else
-      case Profiles.username_status(user && user.profile, candidate) do
+      case Usernames.status(user && user.profile, candidate, fn _candidate -> available? end) do
         :unchanged -> :ok
-        :ok -> check_username_quota(user)
+        :ok -> check_username_quota(user, String.trim(candidate))
         :taken -> {:error, :username_conflict}
         _invalid -> {:error, :invalid_manifest}
       end
     end
   end
 
-  defp check_username_quota(nil), do: :ok
+  defp check_username_quota(nil, _candidate), do: :ok
 
-  defp check_username_quota(%UserSchema{id: user_id}) do
-    if Usernames.change_quota_available?(user_id),
-      do: :ok,
-      else: {:error, :username_rate_limited}
+  defp check_username_quota(%UserSchema{id: user_id, profile: profile}, candidate) do
+    if Usernames.change_quota_available?(user_id) do
+      :ok
+    else
+      # A winner may have used the last attempt since the SQL snapshot.
+      # Verify only the rename here. All writes still use the original
+      # baseline and the native quota check on the locked profile.
+      profile_id = profile && profile.id
+
+      case Profiles.get_profile(user_id) do
+        %{id: ^profile_id, username: ^candidate} -> :ok
+        _profile -> {:error, :username_rate_limited}
+      end
+    end
   end
 end

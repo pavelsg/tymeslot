@@ -44,16 +44,39 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
     end)
   end
 
-  @doc """
-  Reads each declared address, its native user and profile, and any claims by
-  address or user ID in one statement. Starting from the addresses keeps
-  stale claims and tombstones visible even when the user row is missing.
-  """
+  @doc "Rereads an address and its claims to settle a concurrent account insert."
   @spec ownership_by_email([String.t()]) ::
           %{String.t() => {UserSchema.t() | nil, [ClaimSchema.t()]}}
   def ownership_by_email(emails) do
+    emails
+    |> bindings(List.duplicate(nil, length(emails)))
+    |> Map.new(fn {email, user, claims, _available?} -> {email, {user, claims}} end)
+  end
+
+  @doc """
+  Reads each address, profile, claims and requested username occupancy in
+  one statement. The availability check and the write baseline see the same
+  commit. Starting with the addresses keeps stale claims visible even when
+  the user row is missing.
+  """
+  @spec identity_by_email(%{String.t() => String.t() | nil}) ::
+          %{String.t() => {UserSchema.t() | nil, [ClaimSchema.t()], boolean()}}
+  def identity_by_email(usernames_by_email) do
+    {emails, usernames} = Enum.unzip(usernames_by_email)
+    usernames = Enum.map(usernames, &(&1 && String.downcase(String.trim(&1))))
+
+    emails
+    |> bindings(usernames)
+    |> Map.new(fn {email, user, claims, available?} -> {email, {user, claims, available?}} end)
+  end
+
+  defp bindings(emails, usernames) do
     from(
-      address in fragment("SELECT unnest(?::text[]) AS email", type(^emails, {:array, :string})),
+      address in fragment(
+        "SELECT * FROM unnest(?::text[], ?::text[]) AS requested(email, username)",
+        type(^emails, {:array, :string}),
+        type(^usernames, {:array, :string})
+      ),
       left_join: u in UserSchema,
       on: fragment("lower(?)", u.email) == address.email,
       left_join: p in assoc(u, :profile),
@@ -61,13 +84,16 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
       on: by_email.email == address.email,
       left_join: by_user in ClaimSchema,
       on: by_user.user_id == u.id,
+      left_join: occupant in ProfileSchema,
+      on: fragment("lower(?)", occupant.username) == address.username,
       select:
-        {address.email, struct(u, @user_fields), struct(p, @profile_fields), by_email, by_user}
+        {address.email, struct(u, @user_fields), struct(p, @profile_fields), by_email, by_user,
+         is_nil(occupant.id)}
     )
     |> Repo.all(log: false)
-    |> Map.new(fn {email, user, profile, by_email, by_user} ->
+    |> Enum.map(fn {email, user, profile, by_email, by_user, available?} ->
       claims = Enum.uniq(Enum.reject([by_email, by_user], &is_nil/1))
-      {email, {user && %{user | profile: profile}, claims}}
+      {email, user && %{user | profile: profile}, claims, available?}
     end)
   end
 

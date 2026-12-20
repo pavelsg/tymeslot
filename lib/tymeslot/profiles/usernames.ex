@@ -272,25 +272,35 @@ defmodule Tymeslot.Profiles.Usernames do
   """
   @spec status(ProfileSchema.t() | map() | nil, term()) ::
           :unchanged | :ok | {:invalid, String.t()} | :reserved | :taken
-  def status(profile, username) when is_binary(username) do
+  def status(profile, username),
+    do: status(profile, username, &ProfileQueries.username_available?/1)
+
+  @doc """
+  Applies the native username policy using a caller-supplied availability
+  check. Provisioning can supply occupancy from the same database statement
+  that read the profile. The check receives the trimmed, validated candidate.
+  """
+  @spec status(ProfileSchema.t() | map() | nil, term(), (String.t() -> boolean())) ::
+          :unchanged | :ok | {:invalid, String.t()} | :reserved | :taken
+  def status(profile, username, available?) when is_binary(username) do
     candidate = String.trim(username)
 
     if current_username?(profile, candidate),
       do: :unchanged,
-      else: new_username_status(candidate)
+      else: new_username_status(candidate, available?)
   end
 
-  def status(_profile, username), do: new_username_status(username)
+  def status(_profile, username, available?), do: new_username_status(username, available?)
 
   defp current_username?(%{username: current}, candidate) when is_binary(current),
     do: current == candidate
 
   defp current_username?(_profile, _candidate), do: false
 
-  defp new_username_status(username) do
+  defp new_username_status(username, available?) do
     with :ok <- username_format_status(username),
          :ok <- username_reserved_status(username) do
-      if ProfileQueries.username_available?(username), do: :ok, else: :taken
+      if available?.(username), do: :ok, else: :taken
     end
   end
 

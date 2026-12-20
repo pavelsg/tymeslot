@@ -10,8 +10,9 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   import Tymeslot.AuthTestHelpers, only: [isolated_request_opts: 0]
   import Tymeslot.Test.RaceConductor, only: [race: 1, unboxed: 1]
 
-  alias Tymeslot.Auth.{Registration, UserSchema}
+  alias Tymeslot.Auth.{Registration, UserQueries, UserSchema}
   alias Tymeslot.Availability.AvailabilityScheduleSchema
+  alias Tymeslot.EmailSending.SendingIdentitySchema
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
@@ -19,8 +20,9 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight, Report}
   alias Tymeslot.RateLimiterTestHelpers
   alias Tymeslot.Repo
-  alias Tymeslot.Security.Password
+  alias Tymeslot.Security.{Encryption, Password}
   alias Tymeslot.Test.RaceConductor
+  alias Tymeslot.ThemeCustomizations
 
   @moduletag :infrastructure
   @moduletag :integration
@@ -98,6 +100,229 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     end
 
     assert unboxed(fn -> Repo.get_by!(ProfileSchema, username: username).username end) == username
+  end
+
+  @tag :tmp_dir
+  test "a shared username does not let a stale apply overwrite the winning name", ctx do
+    [email | _other] = ctx.emails
+    username = "host-" <> ctx.project
+    initial = Map.put(new_account(ctx), "profile", %{"full_name" => "Before"})
+    initial_path = stage_identity(ctx.tmp_dir, ctx.project, email, initial, "initial.json")
+    assert {:ok, %Report{ok: true}} = apply_file(initial_path)
+
+    stale = %{"profile" => %{"username" => username, "full_name" => "Stale name"}}
+    winner = put_in(stale, ["profile", "full_name"], "Winning name")
+    stale_path = stage_identity(ctx.tmp_dir, ctx.project, email, stale)
+    winner_path = stage_identity(ctx.tmp_dir, ctx.project, email, winner, "winner.json")
+
+    assert {:ok, %Report{ok: false, changed: false} = refused} =
+             during_preflight(fn -> apply_file(stale_path) end, fn ->
+               assert {:ok, %Report{changed: true}} = apply_file(winner_path)
+             end)
+
+    assert refused.accounts[email].resources["profile"].status == :failed
+    assert %{account: email, resource: "profile", code: :concurrent_change} in refused.errors
+
+    assert {:ok, %Report{changed: false}} = apply_file(winner_path)
+    assert_seeded_once(email, ctx.project)
+  end
+
+  @tag :tmp_dir
+  test "identical updates to an existing account converge without another username attempt",
+       ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+    attrs = %{"profile" => %{"username" => " " <> username, "full_name" => "Winning name"}}
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+
+    assert {:ok, %Report{ok: true, changed: false, errors: []} = result} =
+             during_preflight(fn -> apply_file(path) end, fn ->
+               assert {:ok, %Report{ok: true, changed: true}} = apply_file(path)
+               RateLimiterTestHelpers.exhaust_limit!(:username_change, "user:#{user.id}")
+             end)
+
+    assert result.accounts[user.email].resources["profile"].status == :unchanged
+
+    unboxed(fn ->
+      assert %{username: ^username, full_name: "Winning name"} = Repo.reload!(profile)
+    end)
+  end
+
+  @tag :tmp_dir
+  test "a shared username does not mask another invocation's managed account edit", ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+
+    attrs = %{
+      "account" => %{"locale" => "de"},
+      "profile" => %{"username" => username}
+    }
+
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+    winner = put_in(attrs, ["account", "locale"], "en")
+    winner_path = stage_identity(ctx.tmp_dir, ctx.project, user.email, winner, "winner.json")
+
+    assert {:ok, %Report{ok: false, changed: false} = refused} =
+             during_preflight(fn -> apply_file(path) end, fn ->
+               assert {:ok, %Report{ok: true, changed: true}} = apply_file(winner_path)
+             end)
+
+    assert %{account: user.email, resource: "account", code: :concurrent_change} in refused.errors
+
+    unboxed(fn ->
+      assert Repo.reload!(user).locale == "en"
+      assert Repo.reload!(profile).username == username
+    end)
+  end
+
+  @tag :tmp_dir
+  test "an apply preserves unrelated account and profile fields edited during preflight", ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+    attrs = %{"profile" => %{"username" => username, "full_name" => "From inventory"}}
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+
+    assert {:ok, %Report{ok: true, changed: true}} =
+             during_preflight(fn -> apply_file(path) end, fn ->
+               unboxed(fn ->
+                 assert {:ok, _user} = UserQueries.update_user_locale(user, "de")
+
+                 assert {:ok, _profile} =
+                          Profiles.update_basic_details(profile, %{"timezone" => "Asia/Tokyo"})
+               end)
+             end)
+
+    unboxed(fn ->
+      assert Repo.reload!(user).locale == "de"
+
+      assert %{username: ^username, full_name: "From inventory", timezone: "Asia/Tokyo"} =
+               Repo.reload!(profile)
+    end)
+  end
+
+  @tag :tmp_dir
+  test "a dashboard username and timezone edit during preflight survives a stale apply", ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+    attrs = %{"profile" => %{"username" => username, "timezone" => "Asia/Tokyo"}}
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+
+    assert {:ok, %Report{ok: false, changed: false} = refused} =
+             during_preflight(fn -> apply_file(path) end, fn ->
+               unboxed(fn ->
+                 assert {:ok, renamed} = Profiles.change_username(profile, username)
+
+                 assert {:ok, _profile} =
+                          Profiles.update_basic_details(renamed, %{"timezone" => "Europe/Paris"})
+               end)
+             end)
+
+    assert %{account: user.email, resource: "profile", code: :concurrent_change} in refused.errors
+
+    unboxed(fn ->
+      assert %{username: ^username, timezone: "Europe/Paris"} = Repo.reload!(profile)
+      refute Repo.get_by(ClaimSchema, email: user.email)
+    end)
+  end
+
+  @tag :tmp_dir
+  test "a competing project claim made during preflight keeps its binding and profile", ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+    attrs = %{"profile" => %{"username" => username, "full_name" => "Winning name"}}
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+    winner = ctx.project <> "-other"
+    winner_path = stage_identity(ctx.tmp_dir, winner, user.email, attrs, "winner.json")
+
+    assert {:ok, %Report{ok: false, changed: false} = refused} =
+             during_preflight(fn -> apply_file(path) end, fn ->
+               assert {:ok, %Report{ok: true, changed: true}} = apply_file(winner_path)
+             end)
+
+    assert %{account: user.email, resource: "account", code: :account_claim_conflict} in refused.errors
+
+    unboxed(fn ->
+      assert %{username: ^username, full_name: "Winning name"} = Repo.reload!(profile)
+      assert %{project_id: ^winner} = Repo.get_by!(ClaimSchema, email: user.email)
+    end)
+  end
+
+  @tag :tmp_dir
+  test "a concurrent branding, SMTP and calendar edit cannot replace the preflight write baselines",
+       ctx do
+    {user, profile} = existing_identity(ctx)
+    username = "host-" <> ctx.project
+    {sender, calendar} = seed_dependents(user, profile)
+
+    attrs = %{
+      "profile" => %{"username" => username},
+      "branding" => %{
+        "theme" => %{
+          "name" => "paper",
+          "settings" => %{"color_scheme" => "paper_ocean", "colour_mode" => "dark"}
+        }
+      },
+      "smtp" => %{"enabled" => false},
+      "calendars" => %{"work" => %{"name" => "Stale calendar"}}
+    }
+
+    path = stage_identity(ctx.tmp_dir, ctx.project, user.email, attrs)
+
+    winner =
+      stage_identity(
+        ctx.tmp_dir,
+        ctx.project,
+        user.email,
+        Map.take(attrs, ["profile"]),
+        "winner.json"
+      )
+
+    # Pause on the final dependent DB read. All the candidate revisions have
+    # now been observed, but apply has not acquired any write locks.
+    assert {:ok, %Report{ok: false, changed: false} = refused} =
+             during_preflight(
+               fn ->
+                 unboxed(fn -> Provisioning.reconcile_calendars_file(path, check: false) end)
+               end,
+               fn ->
+                 assert {:ok, %Report{ok: true, changed: true}} = apply_file(winner)
+
+                 unboxed(fn ->
+                   assert {:ok, _brand} =
+                            ThemeCustomizations.upsert_theme_customization(profile.id, "3", %{
+                              "color_scheme" => "paper_rose"
+                            })
+
+                   sender
+                   |> Ecto.Changeset.change(
+                     revision: 2,
+                     tested_revision: 2,
+                     from_name: "Winning sender"
+                   )
+                   |> Repo.update!()
+
+                   calendar |> Ecto.Changeset.change(name: "Winning calendar") |> Repo.update!()
+                 end)
+               end,
+               &calendar_read?/1
+             )
+
+    assert refused.accounts[user.email].resources["profile"].status == :unchanged
+
+    for resource <- ["branding", "smtp", "calendars.work"] do
+      assert %{account: user.email, resource: resource, code: :concurrent_change} in refused.errors
+    end
+
+    unboxed(fn ->
+      assert ThemeCustomizations.get_by_profile_and_theme(profile.id, "3").settings[
+               "color_scheme"
+             ] ==
+               "paper_rose"
+
+      assert %{enabled: true, revision: 2, from_name: "Winning sender"} = Repo.reload!(sender)
+      assert Repo.reload!(calendar).name == "Winning calendar"
+      assert Repo.reload!(profile).username == username
+    end)
   end
 
   test "a matching claim committed after a missing-user read converges on retry", ctx do
@@ -267,8 +492,57 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     end)
   end
 
-  defp stage_identity(dir, project, email, attrs) do
-    path = Path.join(dir, "manifest.json")
+  defp existing_identity(%{emails: [email | _other], project: project}) do
+    unboxed(fn ->
+      user = insert(:user, email: email, locale: "fr")
+      profile = insert(:profile, user: user, username: "initial-" <> project, full_name: "Before")
+      {user, profile}
+    end)
+  end
+
+  defp seed_dependents(user, profile) do
+    unboxed(fn ->
+      assert {:ok, _brand} =
+               ThemeCustomizations.upsert_theme_customization(profile.id, "3", %{
+                 "color_scheme" => "paper_ocean"
+               })
+
+      # Seed a tested identity directly. The stale disable command should
+      # encounter the revision guard without making any provider request.
+      sender =
+        %SendingIdentitySchema{
+          user_id: user.id,
+          enabled: true,
+          tested_revision: 1,
+          tested_at: DateTime.utc_now()
+        }
+        |> SendingIdentitySchema.changeset(%{
+          host: "smtp.example.com",
+          port: 587,
+          security: :starttls,
+          username: "fixture-user",
+          password: "fixture-password",
+          from_address: user.email,
+          from_name: "Initial sender"
+        })
+        |> SendingIdentitySchema.encrypt_credentials()
+        |> Repo.insert!()
+
+      calendar =
+        insert(:calendar_integration,
+          user: user,
+          managed_key: "work",
+          base_url: "https://calendar.example.com",
+          provider_account_id: "https://calendar.example.com||fixture",
+          username_encrypted: Encryption.encrypt("fixture")
+        )
+
+      {sender, calendar}
+    end)
+  end
+
+  defp stage_identity(dir, project, email, attrs, filename \\ "manifest.json") do
+    path = Path.join(dir, filename)
     File.chmod!(dir, 0o700)
 
     File.write!(
@@ -281,24 +555,29 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   end
 
   defp apply_during_preflight(path, email) do
+    during_preflight(fn -> apply_file(path) end, fn ->
+      assert {:ok, %Report{ok: true, changed: true} = winner} = apply_file(path)
+      assert winner.accounts[email].resources["account"].status == :created
+      assert winner.accounts[email].resources["profile"].status == :created
+    end)
+  end
+
+  defp apply_file(path),
+    do: unboxed(fn -> Provisioning.reconcile_identity_file(path, check: false) end)
+
+  defp during_preflight(contender, commit, match \\ &preflight_owner_read?/1) do
     test_pid = self()
 
     waiting =
       Task.async(fn ->
-        unboxed(fn ->
-          RaceConductor.arm(RaceConductor.park_here(test_pid), &preflight_owner_read?/1)
-          Provisioning.reconcile_identity_file(path, check: false)
-        end)
+        RaceConductor.arm(RaceConductor.park_here(test_pid), match)
+        contender.()
       end)
 
     assert_receive {:parked, waiting_pid}, 10_000
 
     try do
-      assert {:ok, %Report{ok: true, changed: true} = winner} =
-               unboxed(fn -> Provisioning.reconcile_identity_file(path, check: false) end)
-
-      assert winner.accounts[email].resources["account"].status == :created
-      assert winner.accounts[email].resources["profile"].status == :created
+      commit.()
     after
       send(waiting_pid, :release)
     end
@@ -358,6 +637,11 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     String.starts_with?(query, "SELECT") and
       String.contains?(query, ~s(LEFT OUTER JOIN "profiles"))
   end
+
+  defp calendar_read?(%{source: "calendar_integrations", query: query}),
+    do: String.starts_with?(query, "SELECT")
+
+  defp calendar_read?(_metadata), do: false
 
   defp user_lock_read?(%{source: "users", query: query}) do
     String.starts_with?(query, "SELECT") and String.contains?(query, "FOR NO KEY UPDATE")
