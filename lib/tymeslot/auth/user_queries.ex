@@ -147,6 +147,25 @@ defmodule Tymeslot.Auth.UserQueries do
     |> Repo.insert()
   end
 
+  @doc "Inserts a verified, non-admin account for trusted operator provisioning."
+  @spec create_provisioned_user(String.t(), map()) ::
+          {:ok, UserSchema.t()} | {:error, Changeset.t()}
+  def create_provisioned_user(email, attrs) do
+    email
+    |> UserSchema.provisioning_create_changeset(attrs, DateTime.utc_now(:second))
+    |> Repo.insert(log: false)
+  end
+
+  @doc "Persists supplied provisioning name and locale fields when they differ."
+  @spec update_provisioned_user(UserSchema.t(), map()) ::
+          {:ok, UserSchema.t()} | {:error, Changeset.t()}
+  def update_provisioned_user(%UserSchema{} = user, attrs) do
+    case UserSchema.provisioning_settings_changeset(user, attrs) do
+      %Changeset{valid?: true, changes: changes} when map_size(changes) == 0 -> {:ok, user}
+      changeset -> Repo.update(changeset, log: false)
+    end
+  end
+
   @doc """
   Creates a user from social auth.
 

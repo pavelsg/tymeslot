@@ -6,6 +6,7 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   alias Tymeslot.Provisioning.{
     Branding,
+    ClaimQueries,
     Identity,
     Integrations,
     Manifest,
@@ -18,29 +19,61 @@ defmodule Tymeslot.Provisioning.Preflight do
   @spec validate(Manifest.t(), Path.t(), :check | :apply) ::
           {:ok, Manifest.t()} | {:error, Report.t()}
   def validate(%Manifest{} = manifest, path, mode) do
+    with {:ok, _accounts} <- prepare(manifest, path, mode), do: {:ok, manifest}
+  end
+
+  @doc "Validates the whole project and captures account state for lifecycle reconciliation."
+  @spec prepare(Manifest.t(), Path.t(), Report.mode()) ::
+          {:ok, %{String.t() => Tymeslot.Provisioning.AccountLifecycle.snapshot()}}
+          | {:error, Report.t()}
+  def prepare(%Manifest{} = manifest, path, mode) do
     logos = check_logos(manifest, path)
-    owners = PreflightQueries.users_by_email(Map.keys(manifest.accounts))
+    emails = Map.keys(manifest.accounts)
+    owners = PreflightQueries.users_by_email(emails)
+    claims = ClaimQueries.lookup(emails, Enum.map(Map.values(owners), & &1.id))
     usernames = username_counts(manifest.accounts)
 
-    {accounts, errors} =
-      Enum.map_reduce(manifest.accounts, [], fn {email, declaration}, errors ->
-        user = owners[email]
-        profile = user && user.profile
-        brand = Branding.effective(manifest.branding, declaration["branding"], profile)
-        results = checks(declaration, user, profile, brand, logos, usernames)
-        booking = user && not is_nil(profile && profile.booking_page_published_at)
-        account = %{resources: Map.keys(results), page_published: booking}
-        failed = for {name, {:error, code}} <- results, do: {email, name, code}
-        {{email, account}, failed ++ errors}
-      end)
+    {accounts, errors} = inspect_accounts(manifest, owners, claims, logos, usernames)
 
-    verdict(manifest, mode, accounts, errors, logos)
+    verdict(manifest, mode, Map.new(accounts), errors, logos)
+  end
+
+  defp inspect_accounts(manifest, owners, claims, logos, usernames) do
+    by_email = Enum.group_by(claims, & &1.email)
+    by_user = Enum.group_by(claims, & &1.user_id)
+
+    Enum.map_reduce(manifest.accounts, [], fn {email, declaration}, errors ->
+      user = owners[email]
+      claims = Enum.uniq(Map.get(by_email, email, []) ++ owner_claims(by_user, user))
+      account = inspect_account(manifest, email, declaration, user, claims, logos, usernames)
+      failed = for {name, {:error, code}} <- account.results, do: {email, name, code}
+      {{email, Map.delete(account, :results)}, failed ++ errors}
+    end)
+  end
+
+  defp owner_claims(_claims, nil), do: []
+  defp owner_claims(claims, user), do: Map.get(claims, user.id, [])
+
+  defp inspect_account(manifest, email, declaration, user, claims, logos, usernames) do
+    profile = user && user.profile
+    brand = Branding.effective(manifest.branding, declaration["branding"], profile)
+    ownership = Identity.ownership(manifest.project_id, email, user, claims)
+    results = checks(declaration, user, profile, brand, logos, usernames, ownership)
+    booking = user && not is_nil(profile && profile.booking_page_published_at)
+
+    %{
+      user: user,
+      claims: claims,
+      resources: Map.keys(results),
+      page_published: booking,
+      results: results
+    }
   end
 
   defp verdict(manifest, mode, accounts, errors, logos) do
     cond do
       errors != [] ->
-        {:error, Report.preflight_error(manifest.project_id, mode, Map.new(accounts), errors)}
+        {:error, Report.preflight_error(manifest.project_id, mode, accounts, errors)}
 
       Enum.any?(Map.values(logos), &(&1 == {:error, :invalid_logo})) ->
         # An invalid project asset is still a malformed declaration when
@@ -51,7 +84,7 @@ defmodule Tymeslot.Provisioning.Preflight do
         {:error, Report.manifest_error(manifest.project_id, mode, :unsupported_theme_option)}
 
       true ->
-        {:ok, manifest}
+        {:ok, accounts}
     end
   end
 
@@ -83,9 +116,9 @@ defmodule Tymeslot.Provisioning.Preflight do
     Enum.frequencies_by(names, &String.downcase(String.trim(&1)))
   end
 
-  defp checks(declaration, user, profile, brand, logos, usernames) do
+  defp checks(declaration, user, profile, brand, logos, usernames, ownership) do
     resources = %{
-      "account" => Identity.account(user, Map.get(declaration, "account", %{})),
+      "account" => account_check(ownership, user, declaration),
       "profile" => Identity.profile(profile, Map.get(declaration, "profile", %{}), usernames)
     }
 
@@ -112,4 +145,9 @@ defmodule Tymeslot.Provisioning.Preflight do
       Map.put(acc, name, {:error, code})
     end)
   end
+
+  defp account_check(:ok, user, declaration),
+    do: Identity.account(user, Map.get(declaration, "account", %{}))
+
+  defp account_check(error, _user, _declaration), do: error
 end

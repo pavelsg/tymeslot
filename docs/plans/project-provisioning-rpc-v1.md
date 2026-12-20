@@ -36,6 +36,12 @@ The internal entry point is [`Tymeslot.Provisioning.preflight_file/2`](../../lib
 
 ### Phase 2 — Claim accounts and apply the native profile lifecycle
 
+The internal `Tymeslot.Provisioning.reconcile_identity_file/2` entry point
+preflights the full project and reports the account and profile outcomes.
+Each applied binding and its native profile changes share one transaction.
+The [administrator guide](../ADMIN.md) describes the claim retained after
+account erasure.
+
 **Modules and migration.** Put the ownership lookup/transaction in `Provisioning` and its query module. Extend `Auth.UserSchema` and `Auth.UserQueries` with an operator-only insert and a name/locale update. Use `Profiles`, `Profiles.Usernames`, `Profiles.EmbedDomains` and `BookingPage.Publication`. Create a claims table with project ID, a globally unique normalized declared email and a unique native user FK. Support many claims for one project. Existing users start unclaimed. Preserve a stale claim when a native user is deleted, e.g. nullable FK with `ON DELETE SET NULL`. The declared address then remains reserved to the project until an explicit operator action. Document this retained ownership record alongside native account erasure. A user deletion must still complete.
 
 - Match by email **and** verify the binding in both directions. An explicitly declared existing, unclaimed user can be adopted. Report first adoption of an existing user as `account: would_update` in check and `account: updated` on commit, even if the user's settings already match. A different project, a tombstone, a reused email with a different ID, an ID already bound under another email, or a pending deletion must fail safely. Reapplying an old declaration after a rename must never create a replacement. Omission keeps the claim. v1 has no transfer, rename or release operation.

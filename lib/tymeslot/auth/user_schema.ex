@@ -64,7 +64,7 @@ defmodule Tymeslot.Auth.UserSchema do
 
   schema "users" do
     field(:email, :string)
-    field(:password_hash, :string)
+    field(:password_hash, :string, redact: true)
     field(:password, :string, virtual: true, redact: true)
     field(:password_confirmation, :string, virtual: true, redact: true)
     field(:verified_at, :utc_datetime)
@@ -148,6 +148,29 @@ defmodule Tymeslot.Auth.UserSchema do
     |> locale_changeset(settings)
     |> cast(settings, [:name])
     |> validate_length(:name, max: 255, count: :codepoints)
+  end
+
+  @doc "Builds an ordinary verified password account from an operator-supplied bcrypt hash."
+  @spec provisioning_create_changeset(String.t(), map(), DateTime.t()) :: Ecto.Changeset.t()
+  def provisioning_create_changeset(email, attrs, %DateTime{} = verified_at) do
+    hash = attrs["password_hash"]
+
+    changeset =
+      %__MODULE__{}
+      |> provisioning_settings_changeset(attrs)
+      |> put_change(:email, email |> String.trim() |> String.downcase())
+      |> put_change(:verified_at, DateTime.truncate(verified_at, :second))
+      |> put_change(:provider, "email")
+      |> validate_required([:email])
+      |> validate_length(:email, max: 255, count: :codepoints)
+      |> validate_email()
+      |> unique_constraint(:email)
+
+    if Password.valid_encoded_hash?(hash) do
+      put_change(changeset, :password_hash, hash)
+    else
+      add_error(changeset, :password_hash, "must be a supported bcrypt hash")
+    end
   end
 
   @spec registration_changeset(t(), map()) :: Ecto.Changeset.t()

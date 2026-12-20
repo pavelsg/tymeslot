@@ -1,0 +1,300 @@
+defmodule Tymeslot.Provisioning.IdentityRaceTest do
+  @moduledoc """
+  Exercises provisioning with independently committed PostgreSQL transactions.
+  Preparing both inputs before releasing the contenders makes every decision
+  depend on the apply-time checks, even on a lightly loaded test machine.
+  """
+
+  use Tymeslot.DataCase, async: false
+
+  import Tymeslot.AuthTestHelpers, only: [isolated_request_opts: 0]
+  import Tymeslot.Test.RaceConductor, only: [race: 1, unboxed: 1]
+
+  alias Tymeslot.Auth.{Registration, UserSchema}
+  alias Tymeslot.Availability.AvailabilityScheduleSchema
+  alias Tymeslot.MeetingTypes.MeetingTypeSchema
+  alias Tymeslot.Profiles
+  alias Tymeslot.Profiles.ProfileSchema
+  alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight}
+  alias Tymeslot.Repo
+  alias Tymeslot.Security.Password
+  alias Tymeslot.Test.RaceConductor
+
+  @moduletag :infrastructure
+  @moduletag :integration
+  @moduletag sync: :sandbox
+
+  setup do
+    suffix = Integer.to_string(System.unique_integer([:positive]))
+    emails = ["provision-race-a-#{suffix}@example.com", "provision-race-b-#{suffix}@example.com"]
+    project = "p" <> suffix
+
+    on_exit(fn ->
+      unboxed(fn ->
+        user_ids = Repo.all(from(u in UserSchema, where: u.email in ^emails, select: u.id))
+        job_user_ids = Enum.map(user_ids, &Integer.to_string/1)
+
+        Repo.delete_all(
+          from(j in Oban.Job, where: fragment("?->>'user_id'", j.args) in ^job_user_ids)
+        )
+
+        Repo.delete_all(from(c in ClaimSchema, where: c.email in ^emails))
+        Repo.delete_all(from(u in UserSchema, where: u.id in ^user_ids))
+      end)
+    end)
+
+    RaceConductor.attach_parking()
+    %{emails: emails, project: project, hash: Password.hash_password("FixtureProvision123!")}
+  end
+
+  test "only one project can claim the same missing email", ctx do
+    [email | _other] = ctx.emails
+    another_project = ctx.project <> "-other"
+    declaration = new_account(ctx)
+
+    manifests =
+      for project <- [ctx.project, another_project],
+          do: prepare(project, email, declaration)
+
+    results = race_at(manifests, RaceConductor.insert_into("users"))
+
+    assert Enum.sort(Enum.map(results, &account_outcome/1)) ==
+             [:created, {:failed, :account_claim_conflict}]
+
+    winner = Enum.find_index(results, &(account_outcome(&1) == :created))
+    project = Enum.at([ctx.project, another_project], winner)
+    assert_seeded_once(email, project)
+  end
+
+  test "two identical runs from the same project converge on one claim and one bootstrap", ctx do
+    [email | _other] = ctx.emails
+    plan = prepare(ctx.project, email, new_account(ctx))
+
+    results = race_at([plan, plan], RaceConductor.insert_into("users"))
+
+    assert Enum.sort(Enum.map(results, &account_outcome/1)) == [:created, :unchanged]
+    assert Enum.sort(Enum.map(results, &profile_outcome/1)) == [:created, :unchanged]
+    assert_seeded_once(email, ctx.project)
+  end
+
+  test "a matching claim committed after a missing-user read converges on retry", ctx do
+    [email | _other] = ctx.emails
+    plan = prepare(ctx.project, email, new_account(ctx))
+    test_pid = self()
+
+    waiting =
+      Task.async(fn ->
+        unboxed(fn ->
+          RaceConductor.arm(RaceConductor.park_here(test_pid), &user_lock_read?/1,
+            must_park: true
+          )
+
+          apply_plan(plan)
+        end)
+      end)
+
+    assert_receive {:parked, waiting_pid}, 10_000
+
+    try do
+      assert account_outcome(unboxed(fn -> apply_plan(plan) end)) == :created
+    after
+      send(waiting_pid, :release)
+    end
+
+    result = Task.await(waiting, 10_000)
+    assert account_outcome(result) == :unchanged
+    assert profile_outcome(result) == :unchanged
+    assert_seeded_once(email, ctx.project)
+  end
+
+  test "competing usernames leave the losing identity and its defaults rolled back", ctx do
+    [first, second] = ctx.emails
+    username = "host-" <> ctx.project
+    declaration = Map.put(new_account(ctx), "profile", %{"username" => username})
+
+    manifests =
+      for email <- ctx.emails,
+          do: prepare(ctx.project, email, declaration)
+
+    results = race_at(manifests, &username_write?/1)
+
+    assert Enum.sort(Enum.map(results, &profile_outcome/1)) ==
+             [:created, {:failed, :username_conflict}]
+
+    {winner, loser} =
+      if profile_outcome(hd(results)) == :created, do: {first, second}, else: {second, first}
+
+    assert_seeded_once(winner, ctx.project)
+    assert unboxed(fn -> Repo.get_by(UserSchema, email: loser) end) == nil
+    assert unboxed(fn -> Repo.get_by(ClaimSchema, email: loser) end) == nil
+  end
+
+  test "a signup that wins the email race keeps its original credentials and verification", ctx do
+    [email | _other] = ctx.emails
+    plan = prepare(ctx.project, email, new_account(ctx))
+    test_pid = self()
+    signup_password = "FixtureSignupPassword123!"
+
+    signup =
+      Task.async(fn ->
+        unboxed(fn ->
+          RaceConductor.arm(RaceConductor.park_here(test_pid), RaceConductor.insert_into("users"),
+            must_park: true
+          )
+
+          Registration.register_user(
+            signup_params(email, signup_password),
+            isolated_request_opts()
+          )
+        end)
+      end)
+
+    assert_receive {:parked, signup_pid}, 10_000
+
+    provisioner = Task.async(fn -> unboxed(fn -> apply_plan(plan) end) end)
+
+    try do
+      assert RaceConductor.await_finished_or_blocked(provisioner) == :blocked
+    after
+      send(signup_pid, :release)
+    end
+
+    assert {:ok, %UserSchema{} = signed_up, _message} = Task.await(signup, 10_000)
+    assert account_outcome(Task.await(provisioner, 10_000)) == {:failed, :concurrent_change}
+
+    unboxed(fn ->
+      stored = Repo.get!(UserSchema, signed_up.id)
+      assert stored.password_hash == signed_up.password_hash
+      assert stored.verified_at == signed_up.verified_at
+      assert stored.is_admin == signed_up.is_admin
+      assert Password.verify_password(signup_password, stored.password_hash)
+      assert Repo.get_by(ClaimSchema, email: email) == nil
+    end)
+  end
+
+  test "a dashboard edit racing apply survives the stale preflight snapshot", ctx do
+    [email | _other] = ctx.emails
+
+    profile =
+      unboxed(fn ->
+        user = insert(:user, email: email)
+        insert(:profile, user: user, full_name: "Before")
+      end)
+
+    plan = prepare(ctx.project, email, %{"profile" => %{"full_name" => "From inventory"}})
+    test_pid = self()
+
+    editor =
+      Task.async(fn ->
+        unboxed(fn ->
+          Repo.transaction(fn ->
+            {:ok, edited} =
+              Profiles.update_basic_details(profile, %{"full_name" => "From dashboard"})
+
+            {:ok, :released} = RaceConductor.park_here(test_pid).(nil)
+            edited
+          end)
+        end)
+      end)
+
+    assert_receive {:parked, editor_pid}, 10_000
+    provisioner = Task.async(fn -> unboxed(fn -> apply_plan(plan) end) end)
+
+    try do
+      assert RaceConductor.await_finished_or_blocked(provisioner) == :blocked
+    after
+      send(editor_pid, :release)
+    end
+
+    assert {:ok, %ProfileSchema{full_name: "From dashboard"}} = Task.await(editor, 10_000)
+    result = Task.await(provisioner, 10_000)
+    assert {:failed, :concurrent_change} in [account_outcome(result), profile_outcome(result)]
+
+    unboxed(fn ->
+      assert Repo.reload!(profile).full_name == "From dashboard"
+      assert Repo.get_by(ClaimSchema, email: email) == nil
+    end)
+  end
+
+  defp prepare(project, email, declaration) do
+    manifest = %Manifest{project_id: project, accounts: %{email => declaration}}
+
+    {:ok, snapshots} =
+      unboxed(fn -> Preflight.prepare(manifest, "/unused/manifest.json", :apply) end)
+
+    {project, email, declaration, Map.fetch!(snapshots, email)}
+  end
+
+  defp new_account(ctx),
+    do: %{"account" => %{"password_hash" => ctx.hash, "name" => "Race owner"}}
+
+  defp apply_plan({project, email, declaration, snapshot}),
+    do: AccountLifecycle.reconcile(project, email, declaration, snapshot, :apply)
+
+  # At least one successful write must park. The losing contender may settle
+  # after a uniqueness error or observe the now-occupied key under its locks.
+  defp race_at(plans, match) do
+    test_pid = self()
+    ref = make_ref()
+
+    results =
+      race(
+        for plan <- plans do
+          fn hold ->
+            RaceConductor.arm(
+              fn arg ->
+                send(test_pid, {:write_parked, ref})
+                hold.(arg)
+              end,
+              match
+            )
+
+            apply_plan(plan)
+          end
+        end
+      )
+
+    assert_received {:write_parked, ^ref}
+    results
+  end
+
+  defp username_write?(%{source: "profiles", query: query}) do
+    String.starts_with?(query, "UPDATE") and String.contains?(query, ~s("username" =))
+  end
+
+  defp username_write?(_metadata), do: false
+
+  defp user_lock_read?(%{source: "users", query: query}) do
+    String.starts_with?(query, "SELECT") and String.contains?(query, "FOR NO KEY UPDATE")
+  end
+
+  defp user_lock_read?(_metadata), do: false
+
+  defp signup_params(email, password) do
+    %{
+      "email" => email,
+      "password" => password,
+      "password_confirmation" => password,
+      "terms_accepted" => "true"
+    }
+  end
+
+  defp account_outcome(%{resources: %{"account" => outcome}}), do: outcome
+  defp profile_outcome(%{resources: %{"profile" => outcome}}), do: outcome
+
+  defp assert_seeded_once(email, project) do
+    unboxed(fn ->
+      %UserSchema{id: user_id, is_admin: false} = Repo.get_by!(UserSchema, email: email)
+      %ProfileSchema{id: profile_id} = Repo.get_by!(ProfileSchema, user_id: user_id)
+
+      assert %ClaimSchema{project_id: ^project, user_id: ^user_id} =
+               Repo.get_by!(ClaimSchema, email: email)
+
+      assert [%MeetingTypeSchema{duration_minutes: 30}] =
+               Repo.all(from(m in MeetingTypeSchema, where: m.user_id == ^user_id))
+
+      assert [%AvailabilityScheduleSchema{}] =
+               Repo.all(from(s in AvailabilityScheduleSchema, where: s.profile_id == ^profile_id))
+    end)
+  end
+end

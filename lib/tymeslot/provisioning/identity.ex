@@ -4,8 +4,21 @@ defmodule Tymeslot.Provisioning.Identity do
   """
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Profiles
-  alias Tymeslot.Profiles.{EmbedDomains, ProfileSchema}
+  alias Tymeslot.Profiles.ProfileSchema
+  alias Tymeslot.Provisioning.{ClaimSchema, Profile}
   alias Tymeslot.Security.Password
+
+  @doc "Allows a new claim or an existing claim for the same project, address and user."
+  @spec ownership(String.t(), String.t(), UserSchema.t() | nil, [ClaimSchema.t()]) ::
+          :ok | {:error, :account_claim_conflict}
+  def ownership(_project, _email, _user, []), do: :ok
+
+  def ownership(project, email, %UserSchema{id: id}, [
+        %ClaimSchema{project_id: project, email: email, user_id: id}
+      ]),
+      do: :ok
+
+  def ownership(_project, _email, _user, _claims), do: {:error, :account_claim_conflict}
 
   @doc "Checks create-only credentials and the editable account fields."
   @spec account(UserSchema.t() | nil, map()) :: :ok | {:error, atom()}
@@ -30,29 +43,10 @@ defmodule Tymeslot.Provisioning.Identity do
   def profile(stored, attrs, username_counts) do
     profile = stored || %ProfileSchema{}
 
-    with :ok <- username(profile, attrs["username"], username_counts),
-         true <- ProfileSchema.basic_changeset(profile, attrs).valid?,
-         true <- languages_valid?(profile, attrs),
-         true <- embeds_valid?(profile, attrs) do
-      :ok
-    else
-      false -> {:error, :invalid_manifest}
-      {:error, code} -> {:error, code}
+    with :ok <- username(profile, attrs["username"], username_counts) do
+      Profile.validate_fields(stored, attrs)
     end
   end
-
-  defp languages_valid?(profile, %{"content_locale" => _value} = attrs),
-    do: ProfileSchema.booking_languages_changeset(profile, attrs).valid?
-
-  defp languages_valid?(_profile, _attrs), do: true
-
-  defp embeds_valid?(profile, %{"allowed_embed_domains" => domains}),
-    do:
-      ProfileSchema.embed_domains_changeset(profile, %{
-        allowed_embed_domains: EmbedDomains.normalize(domains)
-      }).valid?
-
-  defp embeds_valid?(_profile, _attrs), do: true
 
   defp username(_profile, nil, _counts), do: :ok
 

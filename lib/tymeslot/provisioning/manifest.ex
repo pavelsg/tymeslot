@@ -175,7 +175,10 @@ defmodule Tymeslot.Provisioning.Manifest do
 
   defp field({:accounts, resource_fields}, key) do
     email = key |> String.trim() |> String.downcase()
-    if EmailValidator.validate(email) == :ok, do: {:ok, email, resource_fields}, else: :error
+
+    if EmailValidator.validate(email) == :ok and length(String.to_charlist(email)) <= 255,
+      do: {:ok, email, resource_fields},
+      else: :error
   end
 
   defp field({:calendars, calendar_fields}, key) do

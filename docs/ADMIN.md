@@ -42,6 +42,13 @@ would start a second copy of the application beside the live one.
 The remainder of this document shows the exact shell incantation per
 deployment target.
 
+On installations that use project provisioning, account erasure clears
+the user reference from its provisioning claim. The claim retains the
+declared email and project ID so reapplying a stale declaration cannot
+recreate the account or claim a different user who takes that address.
+Account erasure still removes the user and their credentials. Version 1
+has no automatic release or transfer of a claim.
+
 ---
 
 ## Docker
