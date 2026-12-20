@@ -32,6 +32,7 @@ defmodule Tymeslot.ThemeCustomizations.Assets do
   alias Tymeslot.BookingPages.Access
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Media.ImageMetadata
+  alias Tymeslot.Media.Uploads
   alias Tymeslot.ThemeCustomizations
   alias Tymeslot.ThemeCustomizations.FileLifecycle
   alias Tymeslot.ThemeCustomizations.Specs
@@ -44,6 +45,67 @@ defmodule Tymeslot.ThemeCustomizations.Assets do
   @type upload :: %{path: String.t(), filename: String.t()}
   @type refusal :: {:image_too_large, ImageMetadata.oversize()} | :busy
   @type result :: {:ok, ThemeCustomizationSchema.t()} | {:error, String.t() | refusal()}
+
+  @doc """
+  Stores a verified logo snapshot using the theme's native image upload path.
+
+  The caller owns the returned asset until its settings transaction commits.
+  The encoder may rewrite the private temporary copy and never needs the
+  operator's original file.
+  """
+  @spec prepare_logo(pos_integer(), String.t(), binary()) ::
+          {:ok, String.t()}
+          | {:error, :invalid_logo | :unsupported_theme_option | :asset_write_failed}
+  def prepare_logo(profile_id, theme_id, bytes)
+      when is_integer(profile_id) and profile_id > 0 and is_binary(theme_id) and is_binary(bytes) do
+    with {:ok, spec} <- Catalog.customization_spec(theme_id),
+         {:ok, _group, :image} <- Specs.upload_group(spec, :logo_path),
+         true <- byte_size(bytes) in 1..Uploads.max_file_size(:image) do
+      with_logo_copy(bytes, fn upload ->
+        Storage.store_asset(:image, profile_id, theme_id, upload)
+      end)
+    else
+      false -> {:error, :invalid_logo}
+      _unsupported -> {:error, :unsupported_theme_option}
+    end
+  end
+
+  def prepare_logo(_profile_id, _theme_id, _bytes), do: {:error, :invalid_logo}
+
+  defp with_logo_copy(bytes, store) do
+    directory = Path.join(System.tmp_dir!(), "tymeslot-logo-" <> Uploads.stored_name(".tmp"))
+
+    case File.mkdir(directory) do
+      :ok ->
+        try do
+          with :ok <- File.chmod(directory, 0o700),
+               path = Path.join(directory, "logo"),
+               :ok <- write_logo_copy(path, bytes) do
+            store.(%{path: path})
+          end
+        after
+          File.rm_rf(directory)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+    |> logo_result()
+  end
+
+  defp write_logo_copy(path, bytes) do
+    case File.open(path, [:write, :exclusive, :binary], fn device ->
+           with :ok <- File.chmod(path, 0o600), do: IO.binwrite(device, bytes)
+         end) do
+      {:ok, result} -> result
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp logo_result({:ok, _path} = result), do: result
+  defp logo_result({:error, :invalid_image_format}), do: {:error, :invalid_logo}
+  defp logo_result({:error, {:image_too_large, _size}}), do: {:error, :invalid_logo}
+  defp logo_result({:error, _reason}), do: {:error, :asset_write_failed}
 
   @doc """
   Stores `upload` for the theme's asset field `field` (an upload setting such as

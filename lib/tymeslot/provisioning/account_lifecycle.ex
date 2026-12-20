@@ -31,12 +31,20 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
   @doc "Predicts or applies identity and profile changes and reads the publication stamp."
   @spec reconcile(String.t(), String.t(), map(), snapshot(), Report.mode()) ::
           Report.account_result()
-  def reconcile(_project, _email, declaration, snapshot, :check) do
-    {account, profile} = predictions(state(snapshot.user, snapshot.claims), declaration)
-    result(account, profile, snapshot.page_published)
+  def reconcile(project, email, declaration, snapshot, mode) do
+    {result, _owner} = reconcile_with_owner(project, email, declaration, snapshot, mode)
+    result
   end
 
-  def reconcile(project, email, declaration, snapshot, :apply) do
+  @doc "Includes the exact reconciled owner for dependent apply operations."
+  @spec reconcile_with_owner(String.t(), String.t(), map(), snapshot(), Report.mode()) ::
+          {Report.account_result(), pos_integer() | nil}
+  def reconcile_with_owner(_project, _email, declaration, snapshot, :check) do
+    {account, profile} = predictions(state(snapshot.user, snapshot.claims), declaration)
+    {result(account, profile, snapshot.page_published), snapshot.user && snapshot.user.id}
+  end
+
+  def reconcile_with_owner(project, email, declaration, snapshot, :apply) do
     transaction =
       Repo.transaction(fn ->
         user = PreflightQueries.lock_user(email)
@@ -234,7 +242,7 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
          _snapshot
        ) do
     Profile.after_commit(user_id, invalidate?)
-    result(account, profile, PreflightQueries.page_published?(user_id))
+    {result(account, profile, PreflightQueries.page_published?(user_id)), user_id}
   end
 
   defp settle({:error, :account_race}, project, email, declaration, snapshot) do
@@ -245,21 +253,21 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
     with :ok <- allow_claim(project, email, current),
          true <- snapshot.user == nil or user_ids(snapshot.user) == user_ids(user),
          {:unchanged, :unchanged} <- predictions(current, declaration) do
-      result(:unchanged, :unchanged, publication(user))
+      {result(:unchanged, :unchanged, publication(user)), user.id}
     else
       {:error, {"account", code}} ->
-        result({:failed, code}, :blocked, publication(user))
+        {result({:failed, code}, :blocked, publication(user)), nil}
 
       _drift ->
-        result({:failed, :concurrent_change}, :blocked, publication(user))
+        {result({:failed, :concurrent_change}, :blocked, publication(user)), nil}
     end
   end
 
   defp settle({:error, {"account", code}}, _project, email, _declaration, _snapshot),
-    do: result({:failed, code}, :blocked, publication(latest_user(email)))
+    do: {result({:failed, code}, :blocked, publication(latest_user(email))), nil}
 
   defp settle({:error, {"profile", code}}, _project, email, _declaration, _snapshot),
-    do: result(:blocked, {:failed, code}, publication(latest_user(email)))
+    do: {result(:blocked, {:failed, code}, publication(latest_user(email))), nil}
 
   defp latest_user(email), do: Map.get(PreflightQueries.users_by_email([email]), email)
   defp publication(nil), do: nil

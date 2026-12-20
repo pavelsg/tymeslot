@@ -22,6 +22,10 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
     :booking_page_published_at
   ]
 
+  @doc "Whether the caller already owns a transaction and must defer file cleanup."
+  @spec in_transaction?() :: boolean()
+  def in_transaction?, do: Repo.in_transaction?()
+
   @doc """
   Looks up all declared addresses using the native case-insensitive unique
   index, including legacy mixed-case rows. Auth credentials stay in the DB.
@@ -56,7 +60,7 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
   @doc "Locks an existing profile so a concurrent dashboard edit cannot be overwritten."
   @spec lock_profile(integer()) :: ProfileSchema.t() | nil
   def lock_profile(user_id) do
-    Repo.one(from(p in ProfileSchema, where: p.user_id == ^user_id, lock: "FOR UPDATE"))
+    Repo.one(from(p in ProfileSchema, where: p.user_id == ^user_id, lock: "FOR NO KEY UPDATE"))
   end
 
   @doc "Reads the committed publication stamp for the exact applied user."

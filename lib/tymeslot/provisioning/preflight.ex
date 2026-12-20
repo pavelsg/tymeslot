@@ -58,11 +58,15 @@ defmodule Tymeslot.Provisioning.Preflight do
     profile = user && user.profile
     brand = Branding.effective(manifest.branding, declaration["branding"], profile)
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
-    results = checks(declaration, user, profile, brand, logos, usernames, ownership)
+
+    {brand_plan, results} =
+      checks(declaration, user, profile, brand, logos, usernames, ownership)
+
     booking = user && not is_nil(profile && profile.booking_page_published_at)
 
     %{
       user: user,
+      brand: brand_plan,
       claims: claims,
       resources: Map.keys(results),
       page_published: booking,
@@ -122,15 +126,7 @@ defmodule Tymeslot.Provisioning.Preflight do
       "profile" => Identity.profile(profile, Map.get(declaration, "profile", %{}), usernames)
     }
 
-    resources =
-      if brand do
-        verdict =
-          with :ok <- Map.get(logos, brand.logo, :ok), do: Branding.validate(brand, profile)
-
-        Map.put(resources, "branding", verdict)
-      else
-        resources
-      end
+    {brand_plan, resources} = check_brand(resources, brand, profile, logos)
 
     resources =
       case Map.fetch(declaration, "smtp") do
@@ -141,9 +137,23 @@ defmodule Tymeslot.Provisioning.Preflight do
     calendars = Map.get(declaration, "calendars", %{})
     resources = Enum.reduce(Map.keys(calendars), resources, &Map.put(&2, "calendars." <> &1, :ok))
 
-    Enum.reduce(Integrations.calendars(user, calendars), resources, fn {name, code}, acc ->
-      Map.put(acc, name, {:error, code})
-    end)
+    results =
+      Enum.reduce(Integrations.calendars(user, calendars), resources, fn {name, code}, acc ->
+        Map.put(acc, name, {:error, code})
+      end)
+
+    {brand_plan, results}
+  end
+
+  defp check_brand(resources, nil, _profile, _logos), do: {nil, resources}
+
+  defp check_brand(resources, brand, profile, logos) do
+    with :ok <- Map.get(logos, brand.logo, :ok),
+         {:ok, plan} <- Branding.prepare(brand, profile) do
+      {plan, Map.put(resources, "branding", :ok)}
+    else
+      {:error, code} -> {nil, Map.put(resources, "branding", {:error, code})}
+    end
   end
 
   defp account_check(:ok, user, declaration),

@@ -109,15 +109,72 @@ defmodule Tymeslot.ThemeCustomizations.ThemeCustomizationQueries do
   @spec create(map()) ::
           {:ok, ThemeCustomizationSchema.t() | :exists} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
-    inserted =
-      %ThemeCustomizationSchema{}
-      |> ThemeCustomizationSchema.changeset(attrs)
-      |> Repo.insert(on_conflict: :nothing)
+    %ThemeCustomizationSchema{}
+    |> ThemeCustomizationSchema.changeset(attrs)
+    |> insert_or_exists()
+  end
 
-    case inserted do
+  defp insert_or_exists(changeset) do
+    case Repo.insert(changeset, on_conflict: :nothing) do
       {:ok, %ThemeCustomizationSchema{id: nil}} -> {:ok, :exists}
       result -> result
     end
+  end
+
+  @doc """
+  Writes an installed logo and its provenance in the caller's transaction.
+
+  Pass the previously checked, locked profile-scope row, or nil when the
+  row was absent. An insert race refuses the stale write, so it cannot
+  replace a logo committed after the caller inspected the row.
+  """
+  @spec write_provisioned_logo(
+          ThemeCustomizationSchema.t() | nil,
+          pos_integer(),
+          String.t(),
+          map(),
+          %{sha256: String.t(), path: String.t()}
+        ) ::
+          {:ok, ThemeCustomizationSchema.t()} | {:error, :concurrent_change | Ecto.Changeset.t()}
+  def write_provisioned_logo(nil, profile_id, theme_id, attrs, source) do
+    changeset =
+      provisioned_logo_changeset(%ThemeCustomizationSchema{}, profile_id, theme_id, attrs, source)
+
+    case insert_or_exists(changeset) do
+      {:ok, :exists} -> {:error, :concurrent_change}
+      result -> result
+    end
+  end
+
+  def write_provisioned_logo(
+        %ThemeCustomizationSchema{
+          profile_id: profile_id,
+          theme_id: theme_id,
+          booking_page_id: nil
+        } =
+          locked,
+        profile_id,
+        theme_id,
+        attrs,
+        source
+      ) do
+    locked
+    |> provisioned_logo_changeset(profile_id, theme_id, attrs, source)
+    |> Repo.update()
+  end
+
+  def write_provisioned_logo(_current, _profile_id, _theme_id, _attrs, _source),
+    do: {:error, :concurrent_change}
+
+  defp provisioned_logo_changeset(customization, profile_id, theme_id, attrs, source) do
+    attrs =
+      Map.merge(attrs, %{
+        "profile_id" => profile_id,
+        "theme_id" => theme_id,
+        "booking_page_id" => nil
+      })
+
+    ThemeCustomizationSchema.provisioned_logo_changeset(customization, attrs, source)
   end
 
   @doc """

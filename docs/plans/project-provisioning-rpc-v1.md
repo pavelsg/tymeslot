@@ -54,6 +54,12 @@ account erasure.
 
 ### Phase 3 — Reconcile the profile booking-page brand
 
+The internal `Tymeslot.Provisioning.reconcile_branding_file/2` entry point
+reconciles identity and the declared brand. After identity commits, branding
+locks the owner and target settings and commits the theme, logo reference,
+and provenance in one transaction. A lost commit acknowledgement is
+resolved by rereading the unique installed asset path when possible.
+
 **Modules and migration.** Resolve inheritance in `Provisioning`. Use `Themes.Catalog`, `ThemeCustomizations.Specs`, `ThemeCustomizationSchema`, `Profiles.update_booking_theme/2`, and the existing `ThemeCustomizations.Assets`, `Storage` and `FileLifecycle`. Add nullable provenance to the profile-scope theme customization row for the source logo digest and the stored logo reference installed for that digest. Existing rows need no backfill. No project-wide theme or asset store is needed.
 
 - Resolve the effective theme for **each listed account** before apply. Same theme, or a settings-only override, merges account keys over project keys. A different selected theme uses that theme’s own native settings/defaults and only the account overrides. An account logo replaces the project logo independently. With only a logo, use the current theme or the native default on creation. Map public keys through the catalog, validate option types/values against that theme’s spec, and exclude internal storage fields. An inherited logo with an incompatible effective theme is a preflight failure. Omitted settings on the target theme remain unmanaged.

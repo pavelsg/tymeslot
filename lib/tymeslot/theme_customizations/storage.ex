@@ -9,10 +9,59 @@ defmodule Tymeslot.ThemeCustomizations.Storage do
   alias Tymeslot.Media.Uploads
   alias Tymeslot.Media.VideoMetadata
   alias Tymeslot.ThemeCustomizations.Spec
+  alias Tymeslot.Themes.Catalog
 
   @type file_upload :: %{required(:path) => Path.t(), optional(:filename) => String.t()}
 
   @kind_directories %{image: "images", video: "videos", captions: "captions"}
+
+  @doc "Checks whether the exact relative image path is a regular file in this profile and theme."
+  @spec image_present?(pos_integer(), String.t(), term()) :: boolean()
+  def image_present?(profile_id, theme_id, path) do
+    with true <- image_path_in_scope?(profile_id, theme_id, path),
+         {:ok, directory} <-
+           real_directory(Path.expand(Uploads.root()), image_directories(profile_id, theme_id)),
+         {:ok, %File.Stat{type: :regular, size: size}} <-
+           File.lstat(Path.join(directory, Path.basename(path))) do
+      size > 0
+    else
+      _invalid -> false
+    end
+  end
+
+  @doc "Checks the lexical form of a stored image path for one profile and theme."
+  @spec image_path_in_scope?(pos_integer(), String.t(), term()) :: boolean()
+  def image_path_in_scope?(profile_id, theme_id, path)
+      when is_integer(profile_id) and profile_id > 0 and is_binary(theme_id) and is_binary(path) do
+    profile = Integer.to_string(profile_id)
+
+    with true <- Catalog.valid_id?(theme_id) and String.valid?(path),
+         true <- not String.contains?(path, <<0>>),
+         ["themes", ^profile, ^theme_id, "images", name] <- Path.split(path) do
+      Path.extname(name) in Uploads.allowed_extensions(:image) and
+        path == Path.join(image_directories(profile_id, theme_id) ++ [name])
+    else
+      _invalid -> false
+    end
+  end
+
+  def image_path_in_scope?(_profile_id, _theme_id, _path), do: false
+
+  defp image_directories(profile_id, theme_id),
+    do: ["themes", Integer.to_string(profile_id), theme_id, @kind_directories.image]
+
+  # Resolve below the configured root component by component. Uploads.resolve
+  # checks the final entry only. An intermediate link can escape the scope.
+  defp real_directory(path, []), do: {:ok, path}
+
+  defp real_directory(path, [segment | rest]) do
+    child = Path.join(path, segment)
+
+    case File.lstat(child) do
+      {:ok, %File.Stat{type: :directory}} -> real_directory(child, rest)
+      _invalid -> :error
+    end
+  end
 
   @doc """
   Removes a profile's whole theme upload directory: every theme's images,
@@ -51,11 +100,12 @@ defmodule Tymeslot.ThemeCustomizations.Storage do
           {:ok, String.t()} | {:error, term()}
   def store_asset(kind, profile_id, theme_id, %{path: temp_path})
       when kind in [:image, :video, :captions] do
-    with :ok <- validate_content(kind, temp_path),
+    dest_dir = theme_directory(profile_id, theme_id, Map.fetch!(@kind_directories, kind))
+
+    with :ok <- check_destination(Path.expand(Uploads.root()), Path.split(dest_dir)),
+         :ok <- validate_content(kind, temp_path),
          {:ok, extension} <- stored_extension(kind, temp_path),
          :ok <- strip_metadata(kind, temp_path, extension) do
-      dest_dir = theme_directory(profile_id, theme_id, Map.fetch!(@kind_directories, kind))
-
       with {:ok, stored_name} <-
              Uploads.store_atomically(
                temp_path,
@@ -77,6 +127,23 @@ defmodule Tymeslot.ThemeCustomizations.Storage do
   # as the row stores it.
   defp theme_directory(profile_id, theme_id, type),
     do: Path.join(["themes", to_string(profile_id), theme_id, type])
+
+  # Scope directories may be absent on a first upload. If an entry already
+  # exists, the shared upload path must stay under the configured upload root.
+  defp check_destination(_path, []), do: :ok
+
+  defp check_destination(path, [segment | rest]) when segment not in ["/", ".", ".."] do
+    child = Path.join(path, segment)
+
+    case File.lstat(child) do
+      {:ok, %File.Stat{type: :directory}} -> check_destination(child, rest)
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, reason}
+      _invalid -> {:error, :invalid_asset_directory}
+    end
+  end
+
+  defp check_destination(_path, _parts), do: {:error, :invalid_asset_directory}
 
   # Captions have one format. An image or a video is named after the format
   # its bytes are, which must also be one its kind accepts.

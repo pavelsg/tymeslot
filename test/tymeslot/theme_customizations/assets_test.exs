@@ -17,6 +17,7 @@ defmodule Tymeslot.ThemeCustomizations.AssetsTest do
   alias Tymeslot.Test.MediaFixtures
   alias Tymeslot.Test.UploadRoot
   alias Tymeslot.ThemeCustomizations
+  alias Tymeslot.ThemeCustomizations.{Assets, Storage}
   alias Tymeslot.ThemeCustomizations.ThemeCustomizationQueries
   alias Tymeslot.Workers.VideoTranscoder
 
@@ -56,6 +57,55 @@ defmodule Tymeslot.ThemeCustomizations.AssetsTest do
   # A complete MP4: a stored video has its metadata stripped, which reads the
   # whole container.
   @mp4 MediaFixtures.read!("gps.mp4")
+
+  describe "prepare_logo/3" do
+    test "stores independent normalized images without writing customization rows", %{
+      profile: profile
+    } do
+      source = MediaFixtures.read!("gps.png")
+
+      assert {:ok, first} = Assets.prepare_logo(profile.id, "3", source)
+      assert {:ok, second} = Assets.prepare_logo(profile.id, "3", source)
+      assert first != second
+      assert Storage.image_present?(profile.id, "3", first)
+      assert Storage.image_present?(profile.id, "3", second)
+      refute Storage.image_present?(profile.id + 1, "3", first)
+      refute Storage.image_present?(profile.id, "4", first)
+      assert ThemeCustomizations.get_by_profile_and_theme(profile.id, "3") == nil
+
+      assert MediaFixtures.image_metadata_fields(source) != []
+      assert MediaFixtures.image_metadata_fields(File.read!(UploadRoot.path(first))) == []
+    end
+
+    test "refuses invalid content and themes without a logo slot", %{profile: profile} do
+      assert {:error, :invalid_logo} = Assets.prepare_logo(profile.id, "3", "no image")
+      assert {:error, :unsupported_theme_option} = Assets.prepare_logo(profile.id, "1", @png)
+      assert uploaded_files(profile, "3") == []
+      assert uploaded_files(profile, "1") == []
+    end
+
+    test "refuses nonregular paths and a linked scope before preparing an upload", %{
+      profile: profile
+    } do
+      {relative, path} = stored_file(profile, "3", "images/old.png")
+      linked = UploadRoot.path("themes/#{profile.id}/3/images/linked.png")
+      File.ln_s!(path, linked)
+
+      assert Storage.image_present?(profile.id, "3", relative)
+      refute Storage.image_present?(profile.id, "3", Path.relative_to(linked, Uploads.root()))
+      refute Storage.image_present?(profile.id, "3", relative <> "/../old.png")
+      refute Storage.image_present?(profile.id, "3", path)
+
+      directory = Path.dirname(path)
+      original = directory <> "-old"
+      File.rename!(directory, original)
+      File.ln_s!(original, directory)
+
+      refute Storage.image_present?(profile.id, "3", relative)
+      assert {:error, :asset_write_failed} = Assets.prepare_logo(profile.id, "3", @png)
+      assert Enum.sort(File.ls!(original)) == ["linked.png", "old.png"]
+    end
+  end
 
   describe "background image" do
     test "stores the file and makes it the custom image background", %{profile: profile} do
