@@ -11,7 +11,6 @@ defmodule Tymeslot.Provisioning.Preflight do
   alias Tymeslot.Provisioning.{
     Branding,
     CalendarPlan,
-    ClaimQueries,
     Identity,
     Integrations,
     Manifest,
@@ -57,31 +56,39 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   defp prepare_accounts(manifest, path, mode) do
     logos = check_logos(manifest, path)
-    emails = Map.keys(manifest.accounts)
-    owners = PreflightQueries.users_by_email(emails)
-    claims = ClaimQueries.lookup(emails, Enum.map(Map.values(owners), & &1.id))
+    ownership = PreflightQueries.ownership_by_email(Map.keys(manifest.accounts))
     usernames = username_counts(manifest.accounts)
+    {accounts, errors} = inspect_accounts(manifest, ownership, logos, usernames)
 
-    {accounts, errors} = inspect_accounts(manifest, owners, claims, logos, usernames)
+    {accounts, errors} =
+      case refresh_username_conflicts(errors, ownership) do
+        ^ownership -> {accounts, errors}
+        refreshed -> inspect_accounts(manifest, refreshed, logos, usernames)
+      end
 
     verdict(manifest, mode, Map.new(accounts), errors, logos)
   end
 
-  defp inspect_accounts(manifest, owners, claims, logos, usernames) do
-    by_email = Enum.group_by(claims, & &1.email)
-    by_user = Enum.group_by(claims, & &1.user_id)
+  # Username availability uses a later statement. If it sees a username
+  # committed after our ownership read, recheck with the current owner and
+  # claim once. Real collisions still fail validation on the refreshed data.
+  defp refresh_username_conflicts(errors, ownership) do
+    emails = for {email, "profile", :username_conflict} <- errors, do: email
 
+    case emails do
+      [] -> ownership
+      _emails -> Map.merge(ownership, PreflightQueries.ownership_by_email(emails))
+    end
+  end
+
+  defp inspect_accounts(manifest, ownership, logos, usernames) do
     Enum.map_reduce(manifest.accounts, [], fn {email, declaration}, errors ->
-      user = owners[email]
-      claims = Enum.uniq(Map.get(by_email, email, []) ++ owner_claims(by_user, user))
+      {user, claims} = Map.fetch!(ownership, email)
       account = inspect_account(manifest, email, declaration, user, claims, logos, usernames)
       failed = for {name, {:error, code}} <- account.results, do: {email, name, code}
       {{email, Map.delete(account, :results)}, failed ++ errors}
     end)
   end
-
-  defp owner_claims(_claims, nil), do: []
-  defp owner_claims(claims, user), do: Map.get(claims, user.id, [])
 
   defp inspect_account(manifest, email, declaration, user, claims, logos, usernames) do
     profile = user && user.profile

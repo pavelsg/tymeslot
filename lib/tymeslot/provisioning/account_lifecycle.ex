@@ -263,8 +263,7 @@ defmodule Tymeslot.Provisioning.AccountLifecycle do
   end
 
   defp settle({:error, :account_race}, project, email, declaration, snapshot) do
-    user = latest_user(email)
-    claims = ClaimQueries.lookup([email], user_ids(user))
+    {user, claims} = Map.fetch!(PreflightQueries.ownership_by_email([email]), email)
     current = state(user, claims)
 
     with :ok <- allow_claim(project, email, current),

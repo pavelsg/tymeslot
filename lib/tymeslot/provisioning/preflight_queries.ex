@@ -6,6 +6,7 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
 
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Profiles.ProfileSchema
+  alias Tymeslot.Provisioning.ClaimSchema
   alias Tymeslot.Repo
 
   @user_fields [:id, :email, :name, :locale, :verified_at, :deletion_scheduled_at]
@@ -40,6 +41,33 @@ defmodule Tymeslot.Provisioning.PreflightQueries do
     |> Repo.all(log: false)
     |> Map.new(fn {email, user, profile} ->
       {email, %{user | profile: profile}}
+    end)
+  end
+
+  @doc """
+  Reads each declared address, its native user and profile, and any claims by
+  address or user ID in one statement. Starting from the addresses keeps
+  stale claims and tombstones visible even when the user row is missing.
+  """
+  @spec ownership_by_email([String.t()]) ::
+          %{String.t() => {UserSchema.t() | nil, [ClaimSchema.t()]}}
+  def ownership_by_email(emails) do
+    from(
+      address in fragment("SELECT unnest(?::text[]) AS email", type(^emails, {:array, :string})),
+      left_join: u in UserSchema,
+      on: fragment("lower(?)", u.email) == address.email,
+      left_join: p in assoc(u, :profile),
+      left_join: by_email in ClaimSchema,
+      on: by_email.email == address.email,
+      left_join: by_user in ClaimSchema,
+      on: by_user.user_id == u.id,
+      select:
+        {address.email, struct(u, @user_fields), struct(p, @profile_fields), by_email, by_user}
+    )
+    |> Repo.all(log: false)
+    |> Map.new(fn {email, user, profile, by_email, by_user} ->
+      claims = Enum.uniq(Enum.reject([by_email, by_user], &is_nil/1))
+      {email, {user && %{user | profile: profile}, claims}}
     end)
   end
 

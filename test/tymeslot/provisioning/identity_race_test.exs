@@ -1,8 +1,8 @@
 defmodule Tymeslot.Provisioning.IdentityRaceTest do
   @moduledoc """
   Exercises provisioning with independently committed PostgreSQL transactions.
-  Preparing both inputs before releasing the contenders makes every decision
-  depend on the apply-time checks, even on a lightly loaded test machine.
+  Parks contenders at specific reads or writes to cover the preflight
+  snapshot and the locked apply path independently of scheduler timing.
   """
 
   use Tymeslot.DataCase, async: false
@@ -15,7 +15,8 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
-  alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight}
+  alias Tymeslot.Provisioning
+  alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight, Report}
   alias Tymeslot.RateLimiterTestHelpers
   alias Tymeslot.Repo
   alias Tymeslot.Security.Password
@@ -76,6 +77,27 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     assert Enum.sort(Enum.map(results, &account_outcome/1)) == [:created, :unchanged]
     assert Enum.sort(Enum.map(results, &profile_outcome/1)) == [:created, :unchanged]
     assert_seeded_once(email, ctx.project)
+  end
+
+  @tag :tmp_dir
+  test "an identical apply converges when another invocation commits during preflight", ctx do
+    [first, second] = ctx.emails
+    username = "host-" <> ctx.project
+    declaration = new_account(ctx)
+    named = Map.put(declaration, "profile", %{"username" => username})
+
+    for {email, attrs} <- [{first, declaration}, {second, named}] do
+      path = stage_identity(ctx.tmp_dir, ctx.project, email, attrs)
+
+      assert {:ok, %Report{ok: true, changed: false, errors: []} = converged} =
+               apply_during_preflight(path, email)
+
+      assert converged.accounts[email].resources["account"].status == :unchanged
+      assert converged.accounts[email].resources["profile"].status == :unchanged
+      assert_seeded_once(email, ctx.project)
+    end
+
+    assert unboxed(fn -> Repo.get_by!(ProfileSchema, username: username).username end) == username
   end
 
   test "a matching claim committed after a missing-user read converges on retry", ctx do
@@ -245,6 +267,45 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     end)
   end
 
+  defp stage_identity(dir, project, email, attrs) do
+    path = Path.join(dir, "manifest.json")
+    File.chmod!(dir, 0o700)
+
+    File.write!(
+      path,
+      Jason.encode!(%{schema_version: 1, project_id: project, accounts: %{email => attrs}})
+    )
+
+    File.chmod!(path, 0o600)
+    path
+  end
+
+  defp apply_during_preflight(path, email) do
+    test_pid = self()
+
+    waiting =
+      Task.async(fn ->
+        unboxed(fn ->
+          RaceConductor.arm(RaceConductor.park_here(test_pid), &preflight_owner_read?/1)
+          Provisioning.reconcile_identity_file(path, check: false)
+        end)
+      end)
+
+    assert_receive {:parked, waiting_pid}, 10_000
+
+    try do
+      assert {:ok, %Report{ok: true, changed: true} = winner} =
+               unboxed(fn -> Provisioning.reconcile_identity_file(path, check: false) end)
+
+      assert winner.accounts[email].resources["account"].status == :created
+      assert winner.accounts[email].resources["profile"].status == :created
+    after
+      send(waiting_pid, :release)
+    end
+
+    Task.await(waiting, 10_000)
+  end
+
   defp prepare(project, email, declaration) do
     manifest = %Manifest{project_id: project, accounts: %{email => declaration}}
 
@@ -292,6 +353,11 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   end
 
   defp username_write?(_metadata), do: false
+
+  defp preflight_owner_read?(%{query: query}) do
+    String.starts_with?(query, "SELECT") and
+      String.contains?(query, ~s(LEFT OUTER JOIN "profiles"))
+  end
 
   defp user_lock_read?(%{source: "users", query: query}) do
     String.starts_with?(query, "SELECT") and String.contains?(query, "FOR NO KEY UPDATE")
