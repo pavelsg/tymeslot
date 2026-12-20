@@ -6,13 +6,17 @@ defmodule Tymeslot.Provisioning.Branding do
   alias Ecto.Changeset
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.ThemeCustomizations
+  alias Tymeslot.ThemeCustomizations.Options.Palette
   alias Tymeslot.ThemeCustomizations.{Specs, Storage, ThemeCustomizationSchema}
   alias Tymeslot.Themes.Catalog
+
+  @palette_keys ~w(color_scheme custom_palette_seed)
 
   @doc """
   Returns the supplied settings for the effective theme, and the inherited
   or overridden logo. A switch to a different theme discards project settings
-  specific to the former theme.
+  specific to the former theme. An account palette choice replaces the
+  project palette as a whole.
   """
   @spec effective(map() | nil, map() | nil, ProfileSchema.t() | nil) :: map() | nil
   def effective(nil, nil, _profile), do: nil
@@ -29,17 +33,36 @@ defmodule Tymeslot.Provisioning.Branding do
         do: Map.get(project_theme, "settings", %{}),
         else: %{}
 
+    overrides = Map.get(account_theme, "settings", %{})
+
+    inherited =
+      if Map.take(overrides, @palette_keys) == %{},
+        do: inherited,
+        else: Map.drop(inherited, @palette_keys)
+
     %{
       name: name,
-      settings: Map.merge(inherited, Map.get(account_theme, "settings", %{})),
+      settings: Map.merge(inherited, overrides),
       logo: Map.get(account, "logo", project["logo"])
     }
   end
 
-  @doc "Checks a declared public theme name even when every account overrides it."
+  @doc "Checks the project theme name and palette choice even when every account overrides them."
   @spec valid_project_theme?(map() | nil) :: boolean()
-  def valid_project_theme?(%{"theme" => %{"name" => name}}),
-    do: match?({:ok, _id}, theme_id(name, nil))
+  def valid_project_theme?(%{"theme" => %{"name" => name} = theme}) do
+    settings = Map.take(Map.get(theme, "settings", %{}), @palette_keys)
+
+    with {:ok, id} <- theme_id(name, nil),
+         {:ok, spec} <- Catalog.customization_spec(id),
+         {:ok, _changes} <- changed_settings(spec, nil, settings) do
+      true
+    else
+      _invalid -> false
+    end
+  end
+
+  def valid_project_theme?(%{"theme" => %{"settings" => settings}}),
+    do: not conflicting_palette?(settings)
 
   def valid_project_theme?(_branding), do: true
 
@@ -129,13 +152,31 @@ defmodule Tymeslot.Provisioning.Branding do
     types = Specs.setting_types(spec)
     keys = MapSet.new(Map.keys(types), &Atom.to_string/1)
 
-    if Enum.all?(Map.keys(settings), &MapSet.member?(keys, &1)) do
-      changeset = ThemeCustomizationSchema.settings_changeset(spec, row && row.settings, settings)
-      settings_delta(changeset, settings)
+    with true <- Enum.all?(Map.keys(settings), &MapSet.member?(keys, &1)),
+         false <- conflicting_palette?(settings),
+         {:ok, options} <- palette_options(spec, settings) do
+      changeset = ThemeCustomizationSchema.settings_changeset(spec, row && row.settings, options)
+      settings_delta(changeset, options)
     else
-      :error
+      _invalid -> :error
     end
   end
+
+  defp conflicting_palette?(settings), do: map_size(Map.take(settings, @palette_keys)) == 2
+
+  defp palette_options(spec, %{"color_scheme" => scheme} = settings) do
+    # Validate the explicit name even when it matches a stale stored name that
+    # was ignored because the custom seed controlled the palette.
+    with %{schemes: schemes} = group <- Specs.group(spec, Palette),
+         true <- scheme in schemes,
+         {:ok, changes} <- Palette.changes("scheme", scheme, group) do
+      {:ok, Map.merge(settings, changes)}
+    else
+      _invalid -> :error
+    end
+  end
+
+  defp palette_options(_spec, settings), do: {:ok, settings}
 
   # Apply with the exact submitted options so native cross-field validation
   # and normalization are identical to the comparison performed here.

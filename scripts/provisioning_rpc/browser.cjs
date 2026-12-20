@@ -46,10 +46,25 @@ async function visitFixture(page, origin, release, username) {
   await page.goto(origin, { timeout });
 }
 
+/** Saves a custom palette through the real, authenticated dashboard. */
+async function saveDashboardPalette(page, release) {
+  await page.goto(new URL('/auth/login', release).href, { timeout });
+  await page.locator('[data-phx-main].phx-connected').waitFor({ timeout });
+  await page.locator('input[name="email"]').fill(process.env.RPC_BROWSER_OWNER);
+  await page.locator('#password-input').fill(process.env.RPC_BROWSER_PASSWORD);
+  await page.locator('button[type="submit"]').click({ timeout });
+  await page.waitForURL(url => url.pathname.startsWith('/dashboard'), { timeout });
+
+  await page.goto(new URL('/dashboard/pages/customize/3', release).href, { timeout });
+  await page.locator('[data-phx-main].phx-connected').waitFor({ timeout });
+  await page.locator('button[phx-click="theme:toggle_palette_picker"]').click({ timeout });
+  await page.locator('#custom-palette-picker').waitFor({ timeout });
+}
+
 /** Opens the floating widget against a running release and checks browser enforcement. */
 async function checkBookingPage() {
   const [outcome, username, expectedLogo, theme = 'paper', primary] = process.argv.slice(2);
-  assert(['allowed', 'denied', 'direct'].includes(outcome));
+  assert(['allowed', 'denied', 'direct', 'dashboard-seed'].includes(outcome));
   assert(/^[a-z0-9-]+$/.test(username));
   assert(/^[a-z0-9-]+$/.test(theme));
   assert(!primary || /^#[a-f0-9]{6}$/.test(primary));
@@ -58,19 +73,24 @@ async function checkBookingPage() {
 
   const release = new URL(process.env.RPC_BASE_URL);
   assert(['localhost', '127.0.0.1'].includes(release.hostname));
+  const embedded = ['allowed', 'denied'].includes(outcome);
   const origin = process.env.RPC_EMBED_ORIGIN || `https://${outcome}.example.net`;
-  assert(outcome === 'direct' || fixtureOrigins.includes(origin));
+  assert(!embedded || fixtureOrigins.includes(origin));
 
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ colorScheme: 'light' });
-    if (outcome !== 'direct') {
+    if (embedded) {
       // The disposable release exposes its port only on loopback. Grant
       // access to that address space for this fixture origin so Chromium
       // reaches the application's frame-ancestors check.
       await context.grantPermissions(['local-network-access'], { origin });
     }
     const page = await context.newPage();
+    if (outcome === 'dashboard-seed') {
+      await saveDashboardPalette(page, release);
+      return;
+    }
     if (outcome === 'direct') {
       await page.goto(new URL(`/${username}`, release).href, { timeout });
       await checkBrand(page, release, username, theme, expectedLogo, primary);

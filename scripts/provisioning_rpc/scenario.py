@@ -728,11 +728,40 @@ def browser_and_brand_isolation(release: Release) -> None:
                     "scoped logo is not served")
         accents = {"studio-override": "#be123c", "separate-owner": "#047857"}
         browser("allowed", username, logo, accent=accents.get(username, "#075985"))
+    if os.environ.get("RPC_BROWSER") == "1":
+        reconcile_dashboard_palette(release, "/uploads/" + logos[USERNAME]["path"])
     browser("denied", USERNAME)
     release.apply(manifest(OWNER, {"profile": {"allowed_embed_domains": []}}))
     with urllib.request.urlopen(f"{release.base_url}/{USERNAME}", timeout=10) as response:
         require(published_policy(response.headers) == "'none'", "cleared embed list still permits framing")
     browser("denied", USERNAME, origin="https://" + ALLOWED)
+
+
+def reconcile_dashboard_palette(release: Release, logo: str) -> None:
+    """Verify a dashboard custom palette is replaced on the live booking page."""
+    release.sql("UPDATE users SET onboarding_completed_at = now() WHERE email = 'owner@example.net'")
+    browser("dashboard-seed", USERNAME)
+    settings = state(release)["logos"][USERNAME]["settings"]
+    require(settings.get("custom_palette_seed") == "#06b6d4", "dashboard did not save its custom seed")
+    browser("allowed", USERNAME, logo, accent="#047a8f")
+
+    item = manifest(OWNER, {"branding": {"theme": {"settings": {"color_scheme": "paper_ocean"}}}})
+    before = release.observe()
+    require(resource(release.apply(item, "check"), "branding")["status"] == "would_update",
+            "check did not predict replacing the dashboard palette")
+    require(release.observe() == before, "palette check performed work")
+    require(resource(release.apply(item), "branding")["status"] == "updated", "apply did not replace the palette")
+    saved = state(release)["logos"][USERNAME]
+    require("custom_palette_seed" not in saved["settings"] and saved["settings"]["color_scheme"] == "paper_ocean",
+            "the saved custom palette still overrides the named scheme")
+    browser("allowed", USERNAME, logo, accent="#075985")
+
+    before = release.observe()
+    release.apply(item, "check", "unchanged")
+    release.apply(item, "apply", "unchanged")
+    require(release.observe() == before and state(release)["logos"][USERNAME] == saved,
+            "repeated palette reconciliation performed work")
+    browser("allowed", USERNAME, logo, accent="#075985")
 
 
 def published_policy(headers: Any) -> str:
@@ -748,6 +777,8 @@ def browser(mode: str, username: str, logo: str | None = None, origin: str | Non
     """Run the browser fixture when enabled by the release gate."""
     if os.environ.get("RPC_BROWSER") == "1":
         env = os.environ | ({"RPC_EMBED_ORIGIN": origin} if origin else {})
+        if mode == "dashboard-seed":
+            env |= {"RPC_BROWSER_OWNER": OWNER, "RPC_BROWSER_PASSWORD": LOGIN}
         args = ["node", str(ROOT / "scripts/provisioning_rpc/browser.cjs"), mode, username]
         if logo:
             args.append(logo)

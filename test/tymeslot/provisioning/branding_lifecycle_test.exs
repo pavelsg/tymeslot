@@ -279,6 +279,106 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
     end
   end
 
+  test "named schemes replace a dashboard palette and converge even when the name was already stored",
+       %{path: path, hash: hash} do
+    accounts = %{@owner => account(hash, "studio-owner")}
+    stage(path, @project, accounts, paper())
+    assert %Report{ok: true} = reconcile(path, false)
+    {profile, _row} = paper_brand(@owner)
+
+    assert {:ok, seeded} =
+             ThemeCustomizations.apply_option(profile.id, @paper, :palette, %{
+               "field" => "seed",
+               "value" => "#ff6b35"
+             })
+
+    assert seeded.settings["color_scheme"] == "paper_ocean"
+    assert seeded.settings["custom_palette_seed"] == "#ff6b35"
+
+    stage(path, @project, accounts, palette_brand(%{"font" => "plex"}))
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    {^profile, preserved} = paper_brand(@owner)
+    assert preserved.settings["custom_palette_seed"] == "#ff6b35"
+    assert preserved.settings["color_scheme"] == "paper_ocean"
+
+    stage(path, @project, accounts, paper())
+    preview = no_writes(fn -> reconcile(path, true) end)
+    assert resource(preview, @owner) == :would_update
+    assert paper_brand(@owner) == {profile, preserved}
+    assert resource(reconcile(path, false), @owner) == :updated
+    {^profile, settled} = paper_brand(@owner)
+    refute Map.has_key?(settled.settings, "custom_palette_seed")
+    assert settled.settings["color_scheme"] == "paper_ocean"
+    assert settled.settings["font"] == "plex"
+
+    for check? <- [true, false] do
+      assert %Report{ok: true, changed: false} =
+               repeated = no_writes(fn -> reconcile(path, check?) end)
+
+      assert resource(repeated, @owner) == :unchanged
+      assert paper_brand(@owner) == {profile, settled}
+    end
+  end
+
+  test "rejects invalid schemes and conflicting palette declarations before writes",
+       %{path: path, hash: hash} do
+    accounts = %{@owner => account(hash, "studio-owner")}
+    stage(path, @project, accounts, paper())
+    assert %Report{ok: true} = reconcile(path, false)
+    {profile, _row} = paper_brand(@owner)
+
+    # Older saved custom palettes can carry an arbitrary inactive scheme name.
+    assert {:ok, seeded} =
+             ThemeCustomizations.upsert_theme_customization(profile.id, @paper, %{
+               "color_scheme" => "invalid-preset",
+               "custom_palette_seed" => "#ff6b35"
+             })
+
+    conflicting =
+      palette_brand(%{"color_scheme" => "paper_rose", "custom_palette_seed" => "#ff6b35"})
+
+    covered_by_override = put_in(accounts[@owner]["branding"], paper())
+
+    for {declarations, brand} <- [
+          {accounts, palette_brand(%{"color_scheme" => "invalid-preset"})},
+          {accounts, conflicting},
+          {covered_by_override, conflicting},
+          {covered_by_override, palette_brand(%{"color_scheme" => "invalid-preset"})},
+          {put_in(accounts[@owner]["branding"], conflicting), paper()}
+        ],
+        check? <- [true, false] do
+      stage(path, @project, declarations, brand)
+
+      assert {:error, %Report{ok: false, changed: false} = report} =
+               no_writes(fn -> Provisioning.reconcile_branding_file(path, check: check?) end)
+
+      assert Enum.any?(report.errors, &(&1.code == :unsupported_theme_option))
+      assert paper_brand(@owner) == {profile, seeded}
+    end
+  end
+
+  test "an account palette overrides the entire inherited palette in either direction",
+       %{path: path, hash: hash} do
+    accounts = %{@owner => account(hash, "studio-owner")}
+    scheme = palette_brand(%{"color_scheme" => "paper_rose"})
+    custom = palette_brand(%{"custom_palette_seed" => "#ff6b35"})
+
+    stage(path, @project, put_in(accounts[@owner]["branding"], scheme), custom)
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    {_profile, row} = paper_brand(@owner)
+    assert row.settings["color_scheme"] == "paper_rose"
+    refute Map.has_key?(row.settings, "custom_palette_seed")
+
+    stage(path, @project, put_in(accounts[@owner]["branding"], custom), paper())
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    {_profile, row} = paper_brand(@owner)
+    assert row.settings["custom_palette_seed"] == "#ff6b35"
+    assert row.settings["color_scheme"] == "paper_rose"
+    assert %Report{ok: true, changed: false} = no_writes(fn -> reconcile(path, false) end)
+  end
+
+  defp palette_brand(settings), do: %{"theme" => %{"name" => "paper", "settings" => settings}}
+
   defp reconcile_replacement(path, root, old_path) do
     assert %Report{ok: true, changed: true} =
              preview = no_writes(fn -> reconcile(path, true) end)
