@@ -1,77 +1,65 @@
 defmodule TymeslotWeb.Telemetry do
-  use Supervisor
-  import Telemetry.Metrics
+  @moduledoc """
+  The application metrics, as `Telemetry.Metrics` definitions over the
+  telemetry events Phoenix, LiveView, Ecto, Oban, Swoosh, the VM and Tymeslot
+  itself emit. The admin metrics dashboard at `/admin/metrics` reports them,
+  one tab per area module below.
 
-  @spec start_link(term()) :: Supervisor.on_start()
-  def start_link(arg) do
-    Supervisor.start_link(__MODULE__, arg, name: __MODULE__)
+  Every tag must have a small, fixed set of values: a reporter keeps one series
+  per distinct tag value, in memory or as a stored label. User, meeting and
+  integration ids, emails, URLs, lock keys and error strings never become tags,
+  and neither does a value a client chooses, such as a LiveView event name.
+  """
+
+  alias Telemetry.Metrics
+  alias TymeslotWeb.Telemetry.AccountMetrics
+  alias TymeslotWeb.Telemetry.BookingMetrics
+  alias TymeslotWeb.Telemetry.BookingPageMetrics
+  alias TymeslotWeb.Telemetry.IntegrationMetrics
+  alias TymeslotWeb.Telemetry.JobMetrics
+  alias TymeslotWeb.Telemetry.NotificationMetrics
+  alias TymeslotWeb.Telemetry.PaymentMetrics
+  alias TymeslotWeb.Telemetry.PlatformMetrics
+  alias TymeslotWeb.Telemetry.SecurityMetrics
+
+  @areas [
+    PlatformMetrics,
+    JobMetrics,
+    BookingMetrics,
+    BookingPageMetrics,
+    AccountMetrics,
+    SecurityMetrics,
+    PaymentMetrics,
+    IntegrationMetrics,
+    NotificationMetrics
+  ]
+
+  @spec metrics() :: [Telemetry.Metrics.t()]
+  def metrics, do: Enum.flat_map(@areas, & &1.metrics())
+
+  @doc """
+  `Telemetry.Metrics.counter/2`, counting one per event unless `options`
+  name a `:measurement`. LiveDashboard charts a counter only from an event
+  carrying its measurement, which by default is the last segment of the
+  metric's name (`:count`); a span's stop event measures only `duration` and
+  `monotonic_time`, and many events measure nothing, so with the default
+  most counters would never chart. The area modules use this in place of
+  `Telemetry.Metrics.counter/2`.
+  """
+  @spec counter(Metrics.metric_name(), Metrics.metric_options()) :: Metrics.Counter.t()
+  def counter(name, options) do
+    Metrics.counter(name, Keyword.put_new(options, :measurement, &one/1))
   end
 
-  @impl Supervisor
-  @spec init(term()) :: {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
-  def init(_arg) do
-    children = [
-      # Telemetry poller will execute the given period measurements
-      # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
-      {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
-      # Add reporters as children of your supervision tree.
-      # {Telemetry.Metrics.ConsoleReporter, metrics: metrics()}
-    ]
+  defp one(_measurements), do: 1
 
-    Supervisor.init(children, strategy: :one_for_one)
-  end
-
-  @spec metrics() :: list(Telemetry.Metrics.t())
-  def metrics do
-    [
-      # Phoenix Metrics
-      summary("phoenix.endpoint.start.system_time",
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.endpoint.stop.duration",
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.router_dispatch.start.system_time",
-        tags: [:route],
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.router_dispatch.exception.duration",
-        tags: [:route],
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.router_dispatch.stop.duration",
-        tags: [:route],
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.socket_connected.duration",
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.channel_joined.duration",
-        unit: {:native, :millisecond}
-      ),
-      summary("phoenix.channel_handled_in.duration",
-        tags: [:event],
-        unit: {:native, :millisecond}
-      ),
-
-      # VM Metrics
-      summary("vm.memory.total", unit: {:byte, :kilobyte}),
-      summary("vm.total_run_queue_lengths.total"),
-      summary("vm.total_run_queue_lengths.cpu"),
-      summary("vm.total_run_queue_lengths.io"),
-
-      # Booking analytics ingestion — one event per log_page_view/1, tagged
-      # with its outcome (:ok, :filtered_bot, :filtered_rate_limit, :error,
-      # :disabled). Ready for a reporter to track ingestion health and drops.
-      counter("tymeslot.analytics.page_view.count", tags: [:outcome])
-    ]
-  end
-
-  defp periodic_measurements do
-    [
-      # A module, function and arguments to be invoked periodically.
-      # This function must call :telemetry.execute/3 and a metric must be added above.
-      # {TymeslotWeb, :count_users, []}
-    ]
+  @doc """
+  Files `metrics` under the dashboard tab `nav`. Without one, LiveDashboard
+  groups a metric by the first segment of its name, which puts every
+  `tymeslot.*` metric on a single tab.
+  """
+  @spec tab([Telemetry.Metrics.t()], String.t()) :: [Telemetry.Metrics.t()]
+  def tab(metrics, nav) do
+    Enum.map(metrics, &%{&1 | reporter_options: Keyword.put(&1.reporter_options, :nav, nav)})
   end
 end

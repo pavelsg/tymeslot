@@ -7,7 +7,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
   client, and nothing about the markup stops that id being somebody else's.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   import Mox
   import Phoenix.LiveViewTest
@@ -162,7 +162,16 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       # time can still be days away — "upcoming" has to read the resolved
       # status, not just the clock, or a lapsed request looks like a live
       # booking again.
-      held_meeting(user, %{status: :expired, attendee_name: "Sam Overdue"})
+      now = DateTime.utc_now(:second)
+
+      # Resolved as `Approval.expire/1` leaves it, so it is hidden from
+      # "upcoming" by its status, not by organiser visibility.
+      held_meeting(user, %{
+        status: :expired,
+        attendee_name: "Sam Overdue",
+        approval_resolved_at: now,
+        cancelled_at: now
+      })
 
       {:ok, _view, html} = live(conn, ~p"/dashboard/meetings")
 
@@ -175,12 +184,15 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
     } do
       past = DateTime.add(DateTime.utc_now(:second), -2, :hour)
 
+      # Lapsed as `Approval.expire/1` leaves it: resolved and released.
       held_meeting(user, %{
         status: :expired,
         attendee_name: "Sam Overdue",
         start_time: past,
         end_time: DateTime.add(past, 30, :minute),
-        approval_deadline_at: DateTime.add(past, 90, :minute)
+        approval_deadline_at: DateTime.add(past, 90, :minute),
+        approval_resolved_at: past,
+        cancelled_at: past
       })
 
       {:ok, view, _html} = live(conn, ~p"/dashboard/meetings")
@@ -194,8 +206,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
   end
 
   describe "an unpaid checkout is never shown as agreed" do
-    test "an awaiting_payment booking is badged honestly, not as Scheduled",
-         %{conn: conn, user: user} do
+    test "an awaiting_payment booking is not listed at all", %{conn: conn, user: user} do
       insert(:meeting,
         status: :awaiting_payment,
         organizer_user: user,
@@ -208,9 +219,9 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
 
       {:ok, _view, html} = live(conn, ~p"/dashboard/meetings")
 
-      assert html =~ "Unpaid Guest"
-      assert html =~ "Awaiting payment"
-      refute html =~ "Scheduled"
+      # Hidden from the organiser until it is paid.
+      refute html =~ "Unpaid Guest"
+      refute html =~ "Awaiting payment"
     end
   end
 
@@ -233,17 +244,13 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
   describe "answering" do
     # `answer/4` runs the transition off the socket's process
     # (`start_async/3`), so every outcome here is only visible after
-    # `render_async/2` observes the task finish. The default
-    # `assert_receive_timeout` (1 s, see test_helper.exs) is too tight for a cold DB
-    # connection plus the calendar/video/notification fan-out the first
-    # time this process touches them, so every call here is given an
-    # explicit, more generous budget rather than relying on the default.
+    # `render_async/1` observes the task finish.
     test "approving confirms the booking", %{conn: conn, user: user} do
       meeting = held_meeting(user)
       view = open_requests(conn)
 
       view |> element("[data-testid='approve-request']") |> render_click()
-      render_async(view, 1000)
+      render_async(view)
 
       assert reload(meeting).status == :confirmed
     end
@@ -263,7 +270,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       assert html =~ ~s(id="approve-request-#{meeting.id}")
       assert html =~ "disabled"
 
-      render_async(view, 1000)
+      render_async(view)
     end
 
     test "declining releases the slot and keeps the note", %{conn: conn, user: user} do
@@ -276,7 +283,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       |> form("#decline-request-form", %{"reason" => "Away that week"})
       |> render_submit()
 
-      render_async(view, 1000)
+      render_async(view)
 
       stored = reload(meeting)
       assert stored.status == :cancelled
@@ -293,7 +300,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       # A crafted `reason[x]=y` field arrives as a map, not a string — no
       # ordinary textarea submission can produce this, only a forged frame.
       push_to_component(view, "confirm_decline_request", %{"reason" => %{"x" => "y"}})
-      render_async(view, 1000)
+      render_async(view)
 
       assert Process.alive?(view.pid)
       stored = reload(meeting)
@@ -312,7 +319,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       |> form("#decline-request-form", %{"reason" => "Away\x00 that week"})
       |> render_submit()
 
-      render_async(view, 1000)
+      render_async(view)
 
       assert Process.alive?(view.pid)
       stored = reload(meeting)
@@ -327,7 +334,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       {:ok, _declined} = Approval.decline(meeting, "Already handled")
 
       view |> element("[data-testid='approve-request']") |> render_click()
-      render_async(view, 1000)
+      render_async(view)
 
       # The decline stands; approving after it must not overwrite the answer.
       assert reload(meeting).status == :cancelled
@@ -343,7 +350,7 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
       {:ok, _expired} = Approval.expire(meeting)
 
       push_to_component(view, "approve_request", %{"id" => meeting.id})
-      render_async(view, 1000)
+      render_async(view)
 
       # The flash is delivered to the parent LiveView via `send/2`, a
       # separate round trip from the click's own render.
@@ -369,7 +376,6 @@ defmodule TymeslotWeb.Dashboard.BookingsApprovalTest do
 
   describe "rate limiting" do
     setup do
-      RateLimiter.clear_all()
       :ok
     end
 

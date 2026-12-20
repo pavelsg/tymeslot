@@ -9,18 +9,16 @@ defmodule Tymeslot.Notifications.Email.OnboardingEmails do
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Notifications.Email.DeliveryOutcome
+  alias Tymeslot.Notifications.Email.Handler
   alias Tymeslot.Scheduling.LinkAccessPolicy
   alias Tymeslot.Utils.UrlBuilder
+
+  @behaviour Handler
 
   @user_gone "User not found"
   @no_username "host has no username"
 
-  @doc """
-  Whether `reason`, from a discard this module returned, is an expected end
-  of the email job rather than a fault
-  (see `Tymeslot.Infrastructure.ExpectedJobOutcome`).
-  """
-  @spec expected_discard?(term()) :: boolean()
+  @impl Handler
   def expected_discard?(reason), do: reason in [@user_gone, @no_username]
 
   @spec handle_booking_link(%{String.t() => term()}) ::
@@ -34,7 +32,7 @@ defmodule Tymeslot.Notifications.Email.OnboardingEmails do
 
   defp deliver_booking_link(%{profile: profile} = user) do
     if LinkAccessPolicy.has_username?(profile) do
-      send_booking_link(user, UrlBuilder.build_url(LinkAccessPolicy.scheduling_path(profile)))
+      send_booking_link(user, UrlBuilder.booking_url(profile.username))
     else
       Logger.warning("Skipping booking link email, host has no username", user_id: user.id)
       {:discard, @no_username}

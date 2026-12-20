@@ -65,7 +65,10 @@ defmodule Tymeslot.Auth.OAuth.SignupConfirmation do
              email: email,
              name: oauth_data[:name],
              provider: to_string(provider),
-             confirm_url: confirm_url(sign(provider, oauth_data, profile_params)),
+             confirm_url:
+               UrlBuilder.oauth_signup_confirmation_url(
+                 sign(provider, oauth_data, profile_params)
+               ),
              locale: Gettext.get_locale(TymeslotWeb.Gettext)
            }) do
       :ok
@@ -78,8 +81,6 @@ defmodule Tymeslot.Auth.OAuth.SignupConfirmation do
     end
   end
 
-  defp confirm_url(token), do: UrlBuilder.build_url("/auth/oauth/confirm/#{token}")
-
   defp sign(provider, oauth_data, profile_params) do
     SignedToken.sign(:oauth_signup_confirmation, %{
       "provider" => to_string(provider),
@@ -87,7 +88,8 @@ defmodule Tymeslot.Auth.OAuth.SignupConfirmation do
       "email" => oauth_data.email,
       "name" => oauth_data[:name],
       "terms_accepted" => oauth_data[:terms_accepted] == true,
-      "full_name" => profile_params[:full_name]
+      "full_name" => profile_params[:full_name],
+      "detected_locale" => oauth_data[:detected_locale]
     })
   end
 
@@ -147,7 +149,8 @@ defmodule Tymeslot.Auth.OAuth.SignupConfirmation do
       email: claims["email"],
       email_from_provider: true,
       name: claims["name"] || "",
-      terms_accepted: claims["terms_accepted"]
+      terms_accepted: claims["terms_accepted"],
+      detected_locale: claims["detected_locale"]
     }
 
     case UserRegistration.create_oauth_user(

@@ -119,7 +119,7 @@ defmodule TymeslotWeb.Themes.Shared.Blocks.AgendaIndex do
                     disabled={@loading}
                     aria-pressed={to_string(@selected_date == row.iso and @selected_time == slot)}
                   >
-                    {LocalizationHelpers.format_time_by_locale(CalendarHelpers.parse_slot_time(slot))}
+                    {LocalizationHelpers.format_slot_label(slot)}
                   </button>
                 </li>
               </ul>
@@ -130,9 +130,10 @@ defmodule TymeslotWeb.Themes.Shared.Blocks.AgendaIndex do
     """
   end
 
-  # No booking window known (no organiser resolved) bounds nothing.
   defp next_disabled?(week_start, timezone, days) when is_integer(days),
     do: CalendarNavigation.next_week_disabled?(week_start, timezone, days)
 
+  # A caller that passes no booking window (the attr defaults to `nil`)
+  # bounds nothing, so the next week is never disabled.
   defp next_disabled?(_week_start, _timezone, _days), do: false
 end

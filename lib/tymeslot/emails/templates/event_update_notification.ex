@@ -18,15 +18,17 @@ defmodule Tymeslot.Emails.Templates.EventUpdateNotification do
     Formatting,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     Sanitise,
     Styles,
     TemplateHelper,
     TextBodyHelper
   }
 
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   @intent :confirmed
 
@@ -64,6 +66,7 @@ defmodule Tymeslot.Emails.Templates.EventUpdateNotification do
   """
   @spec render(String.t(), map()) :: Swoosh.Email.t()
   def render(attendee_email, details) do
+    report_url = ReportLine.for_host(Map.get(details, :organizer_user_id))
     locale = RecipientLocale.attendee_locale(details)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
@@ -87,6 +90,7 @@ defmodule Tymeslot.Emails.Templates.EventUpdateNotification do
 
       organizer_details =
         TemplateHelper.build_organizer_details(details_for_organizer,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking_changes", "Updated"),
           stage_title: dgettext("emails_booking_changes", "Event updated"),
@@ -111,6 +115,7 @@ defmodule Tymeslot.Emails.Templates.EventUpdateNotification do
       )
       |> html_body(html_body)
       |> text_body(build_text_body(details, meeting_details, video_link, locale))
+      |> ReportLine.put_text(report_url)
       |> attachment(build_ics_attachment(ics_details, details, locale))
     end)
   end

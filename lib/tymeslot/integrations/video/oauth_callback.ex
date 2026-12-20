@@ -13,10 +13,13 @@ defmodule Tymeslot.Integrations.Video.OAuthCallback do
 
   require Logger
 
+  alias Tymeslot.AccountLimits.AccountTotals
+  alias Tymeslot.Integrations.Shared.GoogleConfig
   alias Tymeslot.Integrations.Shared.OAuth.AccountMatch
   alias Tymeslot.Integrations.Shared.OAuth.GoogleOAuthHelper
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.Integrations.Shared.OAuth.State
+  alias Tymeslot.Integrations.Telemetry
   alias Tymeslot.Integrations.Video.OAuth
   alias Tymeslot.Integrations.Video.ProviderConfig
   alias Tymeslot.Integrations.Video.Reconnect
@@ -44,7 +47,8 @@ defmodule Tymeslot.Integrations.Video.OAuthCallback do
 
   Besides the helpers' own errors, fails with
   `:missing_teams_fields` or `:missing_zoom_account_id` when a Teams or Zoom
-  grant lacks the account details the provider's API calls need.
+  grant lacks the account details the provider's API calls need, and
+  `:meet_scope_missing` when a Google grant leaves out the Meet scope.
   """
   @spec complete(OAuth.provider(), String.t(), String.t(), pos_integer()) ::
           {:ok, VideoIntegrationSchema.t()} | {:error, term()}
@@ -81,7 +85,22 @@ defmodule Tymeslot.Integrations.Video.OAuthCallback do
     do: :ok
 
   defp validate_tokens(:zoom, _tokens), do: {:error, :missing_zoom_account_id}
-  defp validate_tokens(:google_meet, _tokens), do: :ok
+  # Google's consent screen lets the account owner untick the Meet scope,
+  # which would leave an integration that can never create a room.
+  defp validate_tokens(:google_meet, tokens) do
+    granted = String.split(tokens[:scope] || "", " ", trim: true)
+
+    if GoogleConfig.scope(:meet) in granted do
+      :ok
+    else
+      Logger.info("Google Meet OAuth callback rejected: Meet scope not granted",
+        user_id: tokens[:user_id],
+        granted_scope: tokens[:scope]
+      )
+
+      {:error, :meet_scope_missing}
+    end
+  end
 
   defp persist(provider, tokens) do
     token_attrs =
@@ -199,7 +218,7 @@ defmodule Tymeslot.Integrations.Video.OAuthCallback do
       fn existing -> Reconnect.save(existing, reactivation_attrs) end,
       fn ->
         AccountMatch.create_with_race_protection(
-          fn -> VideoIntegrationQueries.create(create_attrs) end,
+          fn -> create(create_attrs) end,
           fn ->
             VideoIntegrationQueries.get_by_account_for_user(
               user_id,
@@ -231,9 +250,17 @@ defmodule Tymeslot.Integrations.Video.OAuthCallback do
          )}
 
       {:error, :not_found} ->
-        VideoIntegrationQueries.create(
-          Map.merge(token_attrs, %{user_id: user_id, name: name, provider: provider})
-        )
+        create(Map.merge(token_attrs, %{user_id: user_id, name: name, provider: provider}))
+    end
+  end
+
+  # A new account, as opposed to one reconnected or reactivated, counts
+  # against the user's total of video integrations.
+  defp create(%{user_id: user_id} = attrs) do
+    with :ok <- AccountTotals.check(:video_integrations, user_id),
+         {:ok, integration} = created <- VideoIntegrationQueries.create(attrs) do
+      Telemetry.connected(:video, integration.provider)
+      created
     end
   end
 end

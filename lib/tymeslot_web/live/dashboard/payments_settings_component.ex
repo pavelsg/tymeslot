@@ -4,8 +4,12 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
 
   Surfaces the Stripe Connect onboarding state, recent payments, lifetime
   totals, the default-currency selector, the refund flow, and the disconnect
-  flow. The whole section is gated behind the `:meeting_payments` feature
-  (the gate itself lives in `DashboardLive.handle_params/3`).
+  flow, for a host with full access (`MeetingPayments.payments_access/2`,
+  which the integrations hub passes in as `payments_access`). A host settling
+  up without access (`:settle_only`) is told why, and gets only what settles
+  payments already taken: the outstanding refunds, the recent payments, the
+  refund flow and disconnect. Nothing that takes a payment or changes a
+  price renders for them, and `change_currency` refuses them too.
 
   This component owns only orchestration: data loading, event handling, and
   composing the presentational sub-components under
@@ -21,12 +25,20 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.Features
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.BookingPayments
+  alias Tymeslot.MeetingPayments.ConnectAccounts
+  alias Tymeslot.Profiles
+  alias TymeslotWeb.Components.Dashboard.ConfirmIdentityComponent
+  alias TymeslotWeb.Dashboard.PaymentsSettings.StripeConsent
+  alias TymeslotWeb.Helpers.PaymentsAccessMessage
 
   import TymeslotWeb.Dashboard.PaymentsSettings.ConnectCta, only: [connect_cta: 1]
   import TymeslotWeb.Dashboard.PaymentsSettings.CurrencySelector, only: [currency_selector: 1]
   import TymeslotWeb.Dashboard.PaymentsSettings.DisconnectModal, only: [disconnect_modal: 1]
+  import TymeslotWeb.Dashboard.PaymentsSettings.DisconnectZone, only: [disconnect_zone: 1]
   import TymeslotWeb.Dashboard.PaymentsSettings.LifetimeStats, only: [lifetime_stats: 1]
 
   import TymeslotWeb.Dashboard.PaymentsSettings.OutstandingRefunds,
@@ -34,6 +46,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
 
   import TymeslotWeb.Dashboard.PaymentsSettings.PaymentsTable, only: [payments_table: 1]
   import TymeslotWeb.Dashboard.PaymentsSettings.RefundModal, only: [refund_modal: 1]
+  import TymeslotWeb.Dashboard.PaymentsSettings.SettleOnly, only: [settle_only: 1]
 
   import TymeslotWeb.Dashboard.PaymentsSettings.StatusCard,
     only: [status_card: 1, needs_onboarding?: 1]
@@ -50,6 +63,11 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
      |> assign(:refund_error, nil)
      |> assign(:refund_form, @blank_refund_form)
      |> assign(:connect_account, nil)
+     # Closed until the hub says otherwise.
+     |> assign(payments_access: :none, access_message: nil)
+     |> assign(profile: nil, time_format: "24h")
+     |> assign(session_token: nil, awaiting_identity: nil, connecting: false)
+     |> assign(:checking_status, false)
      |> assign(:payments, [])
      |> assign(:outstanding_refunds, [])
      |> assign(:outstanding_refunds_summary, %{count: 0, totals: []})
@@ -59,9 +77,25 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
 
   @impl Phoenix.LiveComponent
   @spec update(map(), Phoenix.LiveView.Socket.t()) :: {:ok, Phoenix.LiveView.Socket.t()}
+  def update(%{identity_confirmed: confirmed?}, socket),
+    do: ConfirmIdentityComponent.resume(socket, confirmed?, &handle_event/3)
+
   def update(assigns, socket) do
     socket = assign(socket, assigns)
-    {:ok, assign_payments_state(socket, socket.assigns.current_user, assigns)}
+
+    {:ok,
+     socket
+     |> assign(:access_message, access_message(socket.assigns))
+     |> assign_payments_state(socket.assigns.current_user, assigns)}
+  end
+
+  defp access_message(%{payments_access: :full}), do: nil
+
+  defp access_message(%{current_user: user}) do
+    case Features.meeting_payments_access(user.id) do
+      {:error, reason} -> PaymentsAccessMessage.for_reason(reason)
+      :ok -> nil
+    end
   end
 
   @impl Phoenix.LiveComponent
@@ -82,12 +116,28 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         myself={@myself}
       />
 
-      <div :if={is_nil(@connect_account)}>
-        <.connect_cta />
+      <.settle_only
+        :if={@payments_access != :full}
+        access_message={@access_message}
+        account={@connect_account}
+        payments={@payments}
+        timezone={Profiles.timezone(@profile)}
+        time_format={@time_format}
+        checking={@checking_status}
+        myself={@myself}
+      />
+
+      <div :if={@payments_access == :full and is_nil(@connect_account)}>
+        <.connect_cta myself={@myself} connecting={@connecting} />
       </div>
 
-      <div :if={not is_nil(@connect_account)} class="space-y-8">
-        <.status_card account={@connect_account} />
+      <div :if={@payments_access == :full and not is_nil(@connect_account)} class="space-y-8">
+        <.status_card
+          account={@connect_account}
+          myself={@myself}
+          checking={@checking_status}
+          connecting={@connecting}
+        />
 
         <%!--
           The operational sections (currency, payments, stats) only make sense
@@ -101,7 +151,13 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         --%>
         <div :if={not needs_onboarding?(@connect_account)} class="space-y-8">
           <.currency_selector account={@connect_account} myself={@myself} />
-          <.payments_table payments={@payments} account={@connect_account} myself={@myself} />
+          <.payments_table
+            payments={@payments}
+            account={@connect_account}
+            timezone={Profiles.timezone(@profile)}
+            time_format={@time_format}
+            myself={@myself}
+          />
           <.lifetime_stats stats={@stats} account={@connect_account} />
         </div>
 
@@ -120,35 +176,19 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         open={@show_disconnect_modal}
         pending_count={@pending_payments_count}
         outstanding_refunds={@outstanding_refunds_summary}
+        settle_only={@payments_access != :full}
         myself={@myself}
       />
     </div>
     """
   end
 
-  defp disconnect_zone(assigns) do
-    ~H"""
-    <.detail_card title={dgettext("dashboard_payments", "Disconnect Stripe")}>
-      <p class="text-token-sm text-tymeslot-700 mb-3">
-        {dgettext(
-          "dashboard_payments",
-          "Disconnect your Stripe account from Tymeslot. Existing payments remain visible. New paid bookings will fail until you reconnect."
-        )}
-      </p>
-      <.action_button
-        variant={:danger_soft}
-        phx-click="open_disconnect_modal"
-        phx-target={@myself}
-      >
-        {dgettext("dashboard_payments", "Disconnect Stripe")}
-      </.action_button>
-    </.detail_card>
-    """
-  end
-
   # ── Event handlers ────────────────────────────────────────────────
 
   @impl Phoenix.LiveComponent
+  def handle_event("connect_stripe", _params, socket),
+    do: {:noreply, StripeConsent.connect(socket)}
+
   def handle_event("open_disconnect_modal", _params, socket) do
     {:noreply, ModalHook.show_modal(socket, :disconnect)}
   end
@@ -175,16 +215,39 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
     end
   end
 
-  def handle_event("change_currency", %{"currency" => currency}, socket) do
-    user = socket.assigns.current_user
+  # The check is a Stripe API call, run as a task so the button's loading
+  # state paints while it is in flight.
+  def handle_event(
+        "check_connect_status",
+        _params,
+        %{assigns: %{checking_status: true}} = socket
+      ),
+      do: {:noreply, socket}
 
-    if is_nil(socket.assigns.connect_account),
-      do: {:noreply, socket},
-      else: change_currency(socket, user, currency)
+  def handle_event("check_connect_status", _params, socket) do
+    user_id = socket.assigns.current_user.id
+
+    {:noreply,
+     socket
+     |> assign(:checking_status, true)
+     |> start_async(
+       :check_connect_status,
+       Tasks.with_context(fn -> ConnectAccounts.refresh_for_user(user_id) end)
+     )}
+  end
+
+  # Only full access offers the selector; the context refuses anyone else
+  # as well, since a change resets every paid price.
+  def handle_event("change_currency", %{"currency" => currency}, socket) do
+    %{current_user: user, connect_account: account, payments_access: access} = socket.assigns
+
+    if access == :full and not is_nil(account),
+      do: change_currency(socket, user, currency),
+      else: {:noreply, socket}
   end
 
   def handle_event("open_refund_modal", %{"id" => id}, socket) do
-    case MeetingPayments.get_payment_for_host(id, socket.assigns.current_user.id) do
+    case BookingPayments.get_payment_for_host(id, socket.assigns.current_user.id) do
       {:ok, payment} -> open_refund_modal(socket, payment)
       {:error, :not_found} -> {:noreply, socket}
     end
@@ -205,7 +268,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
       # Re-fetch to pick up concurrent changes (e.g. a refund issued from another
       # tab) before parsing the amount, so "full" means the balance left now.
       # The refund itself re-checks ownership and re-validates under the row lock.
-      case MeetingPayments.get_payment_for_host(payment.id, socket.assigns.current_user.id) do
+      case BookingPayments.get_payment_for_host(payment.id, socket.assigns.current_user.id) do
         {:ok, fresh_payment} -> do_submit_refund(socket, fresh_payment, params)
         {:error, :not_found} -> {:noreply, socket}
       end
@@ -250,8 +313,10 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
     )
   end
 
+  # A payment refundable but for its pending refunds opens too: the dialog
+  # shows them being processed, with nothing left to submit.
   defp open_refund_modal(socket, payment) do
-    if MeetingPayments.refundable?(payment) do
+    if MeetingPayments.refundable_ignoring_pending?(payment) do
       {:noreply, socket |> reset_refund_form() |> ModalHook.show_modal(:refund, payment)}
     else
       Flash.error(
@@ -271,7 +336,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         Flash.info(
           dgettext(
             "dashboard_payments",
-            "Currency updated. Paid event-type prices have been reset."
+            "Currency updated. Paid meeting-type prices have been reset."
           )
         )
 
@@ -288,9 +353,21 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         Flash.error(dgettext("dashboard_payments", "Currency not supported."))
         {:noreply, socket}
 
-      {:error, _reason} ->
+      {:error, :pending_payments_exist} ->
         Flash.error(
-          dgettext("dashboard_payments", "Could not update currency. Please try again.")
+          dgettext(
+            "dashboard_payments",
+            "A checkout is in progress in your current currency. Try again in a few minutes."
+          )
+        )
+
+        {:noreply, socket}
+
+      # Access lost since the page loaded is refused with its reason.
+      {:error, reason} ->
+        Flash.error(
+          PaymentsAccessMessage.for_reason(reason) ||
+            dgettext("dashboard_payments", "Could not update currency. Please try again.")
         )
 
         {:noreply, socket}
@@ -308,6 +385,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
         |> assign(refund_submitting: true, refund_error: nil)
         |> process_refund(payment, amount_cents)
 
+      {:error, :refund_in_progress} ->
+        handle_refund_failure(socket, :refund_in_progress)
+
       {:error, reason} ->
         {:noreply, assign(socket, :refund_error, parse_refund_error_message(reason))}
     end
@@ -320,31 +400,66 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
     }
   end
 
+  defp still_incomplete_notice do
+    Flash.info(
+      dgettext(
+        "dashboard_payments",
+        "Stripe still needs some details. Finish setup in Stripe, then check again."
+      )
+    )
+  end
+
   defp reset_refund_form(socket),
     do: assign(socket, refund_error: nil, refund_form: @blank_refund_form)
 
   # Run the blocking Stripe refund call in an async task so the
   # `refund_submitting` spinner actually paints — assigning it and then making
   # the synchronous call in the same handle_event would never yield a render
-  # between the two. The host-scoped refund decides ownership under the row
-  # lock, in the same transaction as the Stripe call, so a forged or raced
-  # request still cannot refund another host's payment.
+  # between the two. The refund is recorded under the payment's row lock,
+  # scoped to the host, so a forged or raced request still cannot refund
+  # another host's payment, and a second submit while it is pending is
+  # refused (`:refund_in_progress`) rather than refunding twice. The task is
+  # named by the payment so that a crashed one can still be traced to it.
   defp process_refund(socket, payment, amount_cents) do
     user_id = socket.assigns.current_user.id
-    payment_id = payment.id
 
     {:noreply,
      start_async(
        socket,
-       :issue_refund,
+       {:issue_refund, payment.id},
        Tasks.with_context(fn ->
-         MeetingPayments.refund_payment_for_host(payment_id, user_id, amount_cents)
+         MeetingPayments.refund_now(payment, amount_cents, :host, host_user_id: user_id)
        end)
      )}
   end
 
   @impl Phoenix.LiveComponent
-  def handle_async(:issue_refund, {:ok, {:ok, _payment}}, socket) do
+  def handle_async(:check_connect_status, result, socket) do
+    socket = assign(socket, :checking_status, false)
+
+    case result do
+      {:ok, :ok} ->
+        socket = assign_payments_state(socket, socket.assigns.current_user)
+        if needs_onboarding?(socket.assigns.connect_account), do: still_incomplete_notice()
+        {:noreply, socket}
+
+      {:ok, {:error, :rate_limited, message}} ->
+        Flash.error(message)
+        {:noreply, socket}
+
+      _failed ->
+        Flash.error(
+          dgettext(
+            "dashboard_payments",
+            "Could not reach Stripe to check your account. Please try again."
+          )
+        )
+
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:issue_refund, _payment_id}, {:ok, {:ok, _refund}}, socket) do
     Flash.info(
       dgettext(
         "dashboard_payments",
@@ -352,24 +467,55 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
       )
     )
 
-    {:noreply,
-     socket
-     |> ModalHook.hide_modal(:refund)
-     |> assign(:refund_submitting, false)
-     |> assign_payments_state(socket.assigns.current_user)}
+    {:noreply, refund_settled(socket)}
   end
 
-  def handle_async(:issue_refund, {:ok, {:error, reason}}, socket) do
+  def handle_async({:issue_refund, _payment_id}, {:ok, {pending, _refund}}, socket)
+      when pending in [:pending, :stuck] do
+    refund_submitted(socket)
+  end
+
+  def handle_async({:issue_refund, _payment_id}, {:ok, {:error, reason}}, socket) do
     handle_refund_failure(socket, reason)
   end
 
-  def handle_async(:issue_refund, {:exit, reason}, socket) do
-    handle_refund_failure(socket, reason)
+  # The refund is recorded, with the job that retries it, before Stripe is
+  # called, so a task that crashed may have left one pending. Telling the host
+  # to try again then would invite a second refund on top of it.
+  def handle_async({:issue_refund, payment_id}, {:exit, reason}, socket) do
+    case BookingPayments.get_payment_for_host(payment_id, socket.assigns.current_user.id) do
+      {:ok, payment} ->
+        if MeetingPayments.refund_pending?(payment),
+          do: refund_submitted(socket),
+          else: handle_refund_failure(socket, reason)
+
+      {:error, :not_found} ->
+        handle_refund_failure(socket, reason)
+    end
+  end
+
+  # Recorded, and Tymeslot keeps trying: the host is not invited to retry.
+  defp refund_submitted(socket) do
+    Flash.info(
+      dgettext(
+        "dashboard_payments",
+        "Refund submitted. Stripe has not confirmed it yet; Tymeslot keeps trying and emails the attendee once it goes through."
+      )
+    )
+
+    {:noreply, refund_settled(socket)}
   end
 
   defp handle_refund_failure(socket, reason) do
     Flash.error(refund_error_message(reason))
     {:noreply, assign(socket, :refund_submitting, false)}
+  end
+
+  defp refund_settled(socket) do
+    socket
+    |> ModalHook.hide_modal(:refund)
+    |> assign(:refund_submitting, false)
+    |> assign_payments_state(socket.assigns.current_user)
   end
 
   # Mutation handlers always want a fresh reload of everything (the account
@@ -390,14 +536,14 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
 
     socket
     |> assign(:connect_account, connect_account)
-    |> assign(:payments, MeetingPayments.list_payments_for_host(user.id))
-    |> assign(:outstanding_refunds, MeetingPayments.list_outstanding_refunds_for_host(user.id))
+    |> assign(:payments, BookingPayments.list_payments_for_host(user.id))
+    |> assign(:outstanding_refunds, BookingPayments.list_outstanding_refunds_for_host(user.id))
     |> assign(
       :outstanding_refunds_summary,
-      MeetingPayments.outstanding_refunds_summary_for_host(user.id)
+      BookingPayments.outstanding_refunds_summary_for_host(user.id)
     )
-    |> assign(:stats, MeetingPayments.lifetime_stats_for_host(user.id))
-    |> assign(:pending_payments_count, MeetingPayments.count_pending_payments_for_host(user.id))
+    |> assign(:stats, BookingPayments.lifetime_stats_for_host(user.id))
+    |> assign(:pending_payments_count, BookingPayments.count_pending_payments_for_host(user.id))
   end
 
   defp parse_refund_error_message(:choose_type),
@@ -438,6 +584,16 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsComponent do
       dgettext(
         "dashboard_payments",
         "This booking has not been paid yet, so it cannot be refunded."
+      )
+
+  defp refund_error_message(:refund_in_progress),
+    do: dgettext("dashboard_payments", "A refund for this payment is already being processed.")
+
+  defp refund_error_message(:refund_failed),
+    do:
+      dgettext(
+        "dashboard_payments",
+        "Stripe declined this refund. Check the payment in your Stripe dashboard."
       )
 
   defp refund_error_message(:missing_charge),

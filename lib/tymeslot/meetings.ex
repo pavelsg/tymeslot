@@ -7,19 +7,14 @@ defmodule Tymeslot.Meetings do
 
   @behaviour Tymeslot.Security.EncryptedStorage
 
-  require Logger
-
-  alias Tymeslot.Bookings.{Cancel, CancelSeat, HostMove, Reschedule, RescheduleRequest}
-  alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Bookings.{Cancel, CancelSeat, HostMove, RescheduleRequest}
 
   alias Tymeslot.Meetings.{
-    BusyPeriods,
-    CalendarEventLink,
+    CalendarEventConference,
     CalendarEvents,
     CalendarExport,
     CalendarMove,
     Cancellation,
-    ExternalCalendarChanges,
     Guests,
     GuestSchema,
     Listing,
@@ -38,8 +33,6 @@ defmodule Tymeslot.Meetings do
 
   alias Tymeslot.Pagination.CursorPage
   alias Tymeslot.Security.EncryptedString
-
-  @owner_fixable_video_refusals [:video_integration_needs_reauth, :video_integration_inactive]
 
   # The guests' RSVP tokens and the group participants' seat tokens.
   @impl Tymeslot.Security.EncryptedStorage
@@ -75,17 +68,26 @@ defmodule Tymeslot.Meetings do
   @doc "Aggregates RSVP counts for a list of guests."
   defdelegate guest_rsvp_summary(guests), to: Guests, as: :summarize
 
-  @doc "Returns a `meeting_uid => RSVP summary` map for a user's guest meetings."
-  defdelegate guest_rsvp_summaries_for_user(user_id),
-    to: Tymeslot.Meetings.GuestQueries,
-    as: :rsvp_summaries_for_user
+  @doc """
+  Returns once no write taking the meeting's Meet conference off its Google
+  event is in flight, so a read of that event that follows sees the write's
+  result (`Tymeslot.Meetings.CalendarEventConference.clear_under_lock/2`).
+  """
+  defdelegate await_event_conference_writes(meeting_id), to: MeetingQueries
 
   @doc """
-  The calendar identities (`calendar_uid`s) of the organiser's group meetings
-  with live seats overlapping the UTC window `[from_utc, to_utc)`.
+  Asks the meeting's Google event `event_id` for a Meet conference in place
+  (`Tymeslot.Meetings.CalendarEventConference.request_under_lock/2`).
   """
-  defdelegate group_booking_uids_for_user(user_id, from_utc, to_utc),
-    to: Tymeslot.Meetings.GroupMeetingQueries
+  defdelegate request_event_conference(meeting_id, event_id),
+    to: CalendarEventConference,
+    as: :request_under_lock
+
+  @doc """
+  Which of the calendar event `uids` belong to the organiser's group meetings
+  with live seats, in one query.
+  """
+  defdelegate group_booking_uids_among(user_id, uids), to: Tymeslot.Meetings.GroupMeetingQueries
 
   @doc """
   Whether the organiser's meeting behind a calendar event's `uid` is a group
@@ -109,6 +111,11 @@ defmodule Tymeslot.Meetings do
   defdelegate with_live_participants(meeting),
     to: MeetingListQueries,
     as: :preload_live_participants
+
+  @doc "`with_live_participants/1` and the guests whose invitation still stands, in one preload."
+  @spec with_live_people(MeetingSchema.t()) :: MeetingSchema.t()
+  @spec with_live_people([MeetingSchema.t()]) :: [MeetingSchema.t()]
+  defdelegate with_live_people(meeting), to: MeetingListQueries, as: :preload_live_people
 
   @doc """
   Sets `capacity` on a meeting type's future, live group meetings so they
@@ -160,13 +167,6 @@ defmodule Tymeslot.Meetings do
   @spec meeting_as_seen_by(MeetingSchema.t(), Recipient.t()) :: MeetingSchema.t()
   defdelegate meeting_as_seen_by(meeting, recipient), to: Recipient, as: :as_seen_by
 
-  @doc "Looks up a group-booking participant by their management token."
-  @spec get_participant_by_token(String.t()) ::
-          {:ok, Tymeslot.Meetings.ParticipantSchema.t()} | {:error, :not_found}
-  defdelegate get_participant_by_token(token),
-    to: Tymeslot.Meetings.ParticipantQueries,
-    as: :get_by_token
-
   @doc """
   Cancels a participant's seat from their management token.
 
@@ -205,101 +205,48 @@ defmodule Tymeslot.Meetings do
     to: Cancellation,
     as: :resolve_refund
 
+  @doc "Works out what cancelling a group session refunds. See `Tymeslot.Meetings.Cancellation`."
+  @spec resolve_seat_refund([struct()], map()) ::
+          {:ok, :refund_seats | :none} | {:error, :acknowledgement_required}
+  defdelegate resolve_seat_refund(payments, params), to: Cancellation
+
   @doc """
-  Cancels a meeting and issues the resolved refund to the attendee.
-
-  Only the meeting's organiser (`acting_user_id` must be its
-  `organizer_user_id`) may cancel through here, and a refund additionally
-  needs the payment to be theirs; anyone else gets `{:error, :not_found}`
-  before the meeting is touched.
-
-  Returns `{:error, {:refund_failed, reason}}` when the meeting was cancelled
-  but the refund could not be issued, so callers can tell the host to settle it
-  manually rather than reporting a failed cancellation.
+  Cancels a meeting as its organiser (`acting_user_id`, else
+  `{:error, :not_found}`) and issues the resolved refund, or, for a group
+  session, records one per paid seat (`:refund_seats`). Returns
+  `{:ok, cancelled, :refund_pending}` when Stripe has not confirmed a
+  one-to-one refund yet (Tymeslot finishes it), and `{:error,
+  {:refund_failed, reason}}` when the meeting was cancelled but the refund
+  was declined. `seat_payment_ids:` names the paid seats the host chose
+  against; others paid under the lock are `{:error, {:payments_changed,
+  payments}}`, with nothing cancelled. See `Tymeslot.Meetings.Cancellation`.
   """
   @spec cancel_meeting_with_refund(
           Ecto.Schema.t(),
           integer(),
-          Cancellation.refund_action()
-        ) :: {:ok, Ecto.Schema.t()} | {:error, term()}
-  defdelegate cancel_meeting_with_refund(meeting, acting_user_id, refund_action),
+          Cancellation.refund_action(),
+          keyword()
+        ) :: {:ok, Ecto.Schema.t()} | {:ok, Ecto.Schema.t(), :refund_pending} | {:error, term()}
+  defdelegate cancel_meeting_with_refund(meeting, acting_user_id, refund_action, opts \\ []),
     to: Cancellation,
     as: :cancel
-
-  @doc """
-  Reschedules an existing meeting.
-
-  Delegates to Bookings.Reschedule module.
-
-  The `organizer_user_id` is required. The meeting lookup is scoped to that
-  owner, preventing IDOR attacks from the public booking flow.
-  """
-  @spec reschedule_meeting(String.t(), Reschedule.reschedule_params(), integer()) ::
-          {:ok, Ecto.Schema.t()} | {:error, term()}
-  def reschedule_meeting(meeting_uid, new_params, organizer_user_id) do
-    Reschedule.execute(meeting_uid, new_params, organizer_user_id)
-  end
 
   @doc "Moves a meeting the host manages to `new_start`; see `Tymeslot.Bookings.HostMove.move/3`."
   defdelegate move_by_host(meeting_uid, new_start, organizer_user_id), to: HostMove, as: :move
 
-  @doc """
-  Cancels the calendar event associated with a meeting asynchronously.
-
-  Schedules calendar event deletion through an Oban worker. Does not fail the
-  broader cancellation workflow if scheduling fails.
-  """
+  @doc "Deletes a meeting's calendar event through an Oban worker; scheduling failures are not fatal."
   defdelegate cancel_calendar_event(meeting), to: CalendarEvents
+
+  @doc "Deletes the event a meeting is letting go of; see `Tymeslot.Meetings.CalendarEvents.release_calendar_event/1`."
+  defdelegate release_calendar_event(meeting), to: CalendarEvents
 
   # =====================================
   # Video Room Integration Functions
   # =====================================
 
-  @doc """
-  Adds a secure video room to an existing meeting.
-
-  This is a high-level operation that ensures the meeting exists and the video
-  room is successfully attached. It handles logging and error translation
-  for the web layer.
-  """
+  @doc "Adds a secure video room to an existing meeting; see `Tymeslot.Meetings.VideoRooms.add_video_room_to_meeting/1`."
   @spec add_video_room_to_meeting(String.t()) :: {:ok, MeetingSchema.t()} | {:error, term()}
-  def add_video_room_to_meeting(meeting_id) do
-    Logger.info("Request to add video room to meeting", meeting_id: meeting_id)
-
-    case VideoRooms.add_video_room_to_meeting(meeting_id) do
-      {:ok, meeting} ->
-        Logger.info("Successfully added video room", meeting_id: meeting_id)
-        {:ok, meeting}
-
-      {:error, :meeting_not_found} ->
-        Logger.warning("Attempted to add video room to non-existent meeting",
-          meeting_id: meeting_id
-        )
-
-        {:error, :meeting_not_found}
-
-      # A Teams meeting waiting for the booking's own calendar event: the
-      # expected first outcome, which `VideoRooms` already logs as a wait.
-      {:error, :calendar_event_pending} = pending ->
-        pending
-
-      # A video integration switched off or waiting to be reconnected is the
-      # owner's to fix, and the meeting goes ahead without a room: expected,
-      # not a fault.
-      {:error, reason} = error when reason in @owner_fixable_video_refusals ->
-        Logger.info("Video room not added: the video integration is unavailable",
-          meeting_id: meeting_id,
-          reason: reason
-        )
-
-        error
-
-      # `Tymeslot.Workers.VideoRoomWorker` logs a failure once, with what it
-      # does about it.
-      {:error, _reason} = error ->
-        error
-    end
-  end
+  defdelegate add_video_room_to_meeting(meeting_id), to: VideoRooms
 
   @doc """
   Lets go of a video room the provider no longer has, and refreshes the
@@ -308,14 +255,6 @@ defmodule Tymeslot.Meetings do
   """
   @spec forget_video_room(MeetingSchema.t()) :: :ok
   defdelegate forget_video_room(meeting), to: VideoRoomAttachment, as: :forget
-
-  @doc """
-  Clears a video room off `meeting`, writing nothing else, for a caller that
-  pairs the write with another in one transaction.
-  """
-  @spec clear_video_room(MeetingSchema.t()) ::
-          {:ok, MeetingSchema.t()} | {:error, Ecto.Changeset.t()}
-  defdelegate clear_video_room(meeting), to: VideoRoomAttachment, as: :clear
 
   # =====================================
   # Meeting List and Query Functions
@@ -337,14 +276,26 @@ defmodule Tymeslot.Meetings do
 
   @doc """
   Lists the organiser's live bookings overlapping the `[from, to)` window,
-  ordered by start time. Includes past bookings inside the window; excludes
-  cancelled bookings and slots voided by a pending reschedule request.
+  ordered by start time; past ones included, cancelled, voided and (unless
+  `include_hidden: true`) organiser-hidden ones not.
   """
-  @spec list_meetings_in_range_for_organizer(pos_integer(), DateTime.t(), DateTime.t()) ::
+  @spec list_meetings_in_range_for_organizer(pos_integer(), DateTime.t(), DateTime.t(), list) ::
           [MeetingSchema.t()]
-  defdelegate list_meetings_in_range_for_organizer(organizer_user_id, from, to),
+  defdelegate list_meetings_in_range_for_organizer(organizer_user_id, from, to, opts \\ []),
     to: MeetingListQueries,
     as: :list_for_organizer_in_range
+
+  @doc "The organiser's expired, unanswered booking requests overlapping `[from, to)`, by start."
+  @spec list_expired_requests_in_range_for_organizer(pos_integer(), DateTime.t(), DateTime.t()) ::
+          [MeetingSchema.t()]
+  defdelegate list_expired_requests_in_range_for_organizer(organizer_user_id, from, to),
+    to: MeetingListQueries,
+    as: :list_expired_requests_for_organizer_in_range
+
+  @doc "Searches the organiser's drawn bookings around `:from`. See `MeetingListQueries.search_for_organizer/3`."
+  @spec search_for_organizer(pos_integer(), String.t(), keyword()) ::
+          %{upcoming: [MeetingSchema.t()], past: [MeetingSchema.t()]}
+  defdelegate search_for_organizer(organizer_user_id, term, opts), to: MeetingListQueries
 
   @doc "Every meeting id `user_id` organises, past and future."
   @spec list_meeting_ids_for_organizer(pos_integer()) :: [Ecto.UUID.t()]
@@ -353,43 +304,24 @@ defmodule Tymeslot.Meetings do
     as: :list_ids_for_organizer
 
   @doc """
-  How many booking requests this organiser has not yet answered; drives the
-  dashboard's Requests tab badge.
+  How many booking requests this organiser has not yet answered, a series
+  request counted once; drives the dashboard's Requests tab badge.
   """
   @spec count_awaiting_approval_for_organizer(integer()) :: non_neg_integer()
   defdelegate count_awaiting_approval_for_organizer(organizer_user_id), to: MeetingQueries
 
   @doc """
-  Sends a reschedule request email for a meeting.
-
-  Validates the request against policy and manages the workflow state.
+  Sends a reschedule request email for a meeting, logging the outcome. See
+  `Tymeslot.Bookings.RescheduleRequest.request/1`.
   """
   @spec send_reschedule_request(MeetingSchema.t()) :: :ok | {:error, term()}
-  def send_reschedule_request(meeting) do
-    case RescheduleRequest.send_reschedule_request(meeting) do
-      :ok ->
-        Logger.info("Reschedule request processed", meeting_id: meeting.id)
-        :ok
-
-      {:error, :already_requested} ->
-        Logger.info("Reschedule already requested", meeting_id: meeting.id)
-        :ok
-
-      {:error, reason} = error ->
-        Logger.warning("Reschedule request failed",
-          meeting_id: meeting.id,
-          reason: LogFormat.reason(reason)
-        )
-
-        error
-    end
-  end
+  defdelegate send_reschedule_request(meeting), to: RescheduleRequest, as: :request
 
   @doc """
   The organiser's meeting with `meeting_id`, as a one-item page of dashboard
   cards (empty when they own no meeting by that id): the dashboard view a
   meeting's organiser links lead to
-  (`Tymeslot.Bookings.MeetingLinks.host_view_url/1`).
+  (`Tymeslot.Meetings.MeetingLinks.host_view_url/1`).
   """
   @spec list_user_meeting(integer(), term()) :: {:ok, CursorPage.t()}
   defdelegate list_user_meeting(user_id, meeting_id), to: Listing
@@ -424,30 +356,34 @@ defmodule Tymeslot.Meetings do
   end
 
   @doc """
-  Fetches a meeting by UID only if the given `organizer_user_id` owns it.
-
-  Returns `{:ok, meeting}` when a matching meeting is found.
-  Returns `{:error, :not_found}` when no meeting exists with that UID, or when
-  the meeting exists but belongs to a different organizer.
-
-  Use this instead of `Tymeslot.Meetings.MeetingQueries.get_meeting_by_uid/1` on
-  any user-facing route that accepts a meeting UID from the URL, to prevent
-  IDOR attacks.
+  Fetches a meeting by UID only if `organizer_user_id` owns and may see it, else
+  `{:error, :not_found}`. Use it on any route that takes a meeting UID from the URL, to
+  prevent IDOR attacks; attendee links use `MeetingAccess.get_meeting_by_uid_for_attendee/2`.
   """
   @spec get_meeting_by_uid_for_organizer(String.t(), integer()) ::
           {:ok, MeetingSchema.t()} | {:error, :not_found}
   defdelegate get_meeting_by_uid_for_organizer(uid, organizer_user_id), to: MeetingAccess
 
-  @doc "Exports a solo meeting's `.ics` file. See `Tymeslot.Meetings.CalendarExport.meeting/2`."
-  @spec calendar_export(String.t(), integer()) :: {:ok, String.t()} | {:error, :not_found}
-  defdelegate calendar_export(uid, organizer_user_id), to: CalendarExport, as: :meeting
-
-  @doc "Exports a group-booking seat's own `.ics` file. See `Tymeslot.Meetings.CalendarExport.seat/1`."
-  @spec seat_calendar_export(String.t()) :: {:ok, String.t()} | {:error, :not_found}
-  defdelegate seat_calendar_export(token), to: CalendarExport, as: :seat
+  @doc """
+  Exports a solo meeting's calendar entry, as an `.ics` file or a Google
+  Calendar address. See `Tymeslot.Meetings.CalendarExport.meeting/3`.
+  """
+  @spec calendar_export(String.t(), integer(), CalendarExport.format()) ::
+          {:ok, String.t()} | {:error, :not_found}
+  defdelegate calendar_export(uid, organizer_user_id, format \\ :ics),
+    to: CalendarExport,
+    as: :meeting
 
   @doc """
-  Where the booker of `meeting` downloads its calendar file. See
+  Exports a group-booking seat's own calendar entry, as an `.ics` file or a
+  Google Calendar address. See `Tymeslot.Meetings.CalendarExport.seat/2`.
+  """
+  @spec seat_calendar_export(String.t(), CalendarExport.format()) ::
+          {:ok, String.t()} | {:error, :not_found}
+  defdelegate seat_calendar_export(token, format \\ :ics), to: CalendarExport, as: :seat
+
+  @doc """
+  Which calendar entry the booker of `meeting` adds. See
   `Tymeslot.Meetings.CalendarExport.for_booker/1`.
   """
   @spec booker_calendar(map()) :: {:seat, String.t()} | {:meeting, String.t()} | :none
@@ -489,128 +425,6 @@ defmodule Tymeslot.Meetings do
   defdelegate move_to_calendar_time(meeting_id, organizer_user_id, confirmed),
     to: CalendarMove,
     as: :move
-
-  @doc """
-  Applies an externally detected calendar change (`:deleted` or `:modified`)
-  to the meeting linked to the given provider event, if any.
-
-  This is the entry point the Calendar context uses when a sync worker
-  detects that a provider event linked to a meeting changed externally.
-  Owns all meeting-side consequences: sync-status updates, auto-cancellation
-  on external deletion, and host notifications.
-
-  `snapshot_at:` is when the read that saw the change began; see
-  `Tymeslot.Meetings.ExternalCalendarChanges.apply_change/5`.
-  """
-  defdelegate apply_external_calendar_change(
-                calendar_integration_id,
-                provider_event_id,
-                uid,
-                signal,
-                opts \\ []
-              ),
-              to: ExternalCalendarChanges,
-              as: :apply_change
-
-  @doc """
-  Applies an external calendar change signal to a meeting already in hand.
-
-  The identifier-free counterpart of `apply_external_calendar_change/4`, for
-  callers that resolved the meeting themselves, such as a batch that matched many
-  events in one query rather than two lookups per event.
-  """
-  defdelegate apply_external_calendar_change_to_meeting(meeting, signal),
-    to: ExternalCalendarChanges,
-    as: :apply_change_to_meeting
-
-  @doc """
-  Moves a meeting's end to the one the host gave its provider event, when the
-  host lengthened or shortened it without moving its start.
-  """
-  defdelegate apply_external_end_change(meeting, end_time),
-    to: ExternalCalendarChanges,
-    as: :apply_end_change
-
-  @doc """
-  Records the end the host's calendar event shows for a meeting found in step
-  with it, as the end a later end change is measured against.
-  """
-  defdelegate record_seen_calendar_end(meeting, end_time), to: ExternalCalendarChanges
-
-  @doc """
-  Clears an `"externally_modified"` flag on a meeting whose provider event
-  agrees with it again.
-
-  The counterpart of `apply_external_calendar_change/4` with a `:modified`
-  signal: detection is stateless, so a sync pass that finds the two sides in
-  agreement is the only thing that can retire a flag an earlier pass raised.
-  """
-  defdelegate resolve_external_calendar_change(meeting),
-    to: ExternalCalendarChanges,
-    as: :resolve_modification
-
-  @doc """
-  Looks up a meeting linked to a calendar event by provider event ID or UID.
-
-  Returns `{:ok, meeting}` or `{:error, :not_found}`. Tries
-  `provider_event_id` first, falls back to `uid`.
-  """
-  defdelegate find_meeting_by_calendar_event(calendar_integration_id, provider_event_id, uid),
-    to: ExternalCalendarChanges,
-    as: :find_linked_meeting
-
-  @doc """
-  Returns the meetings linked to the given integration that share any of
-  `identifiers`, keyed by every identifier each matched meeting carries.
-  """
-  defdelegate list_meetings_by_calendar_identifiers(calendar_integration_id, identifiers),
-    to: MeetingCalendarQueries,
-    as: :list_by_calendar_identifiers
-
-  @doc """
-  Returns the subset of `identifiers` carried by any meeting the organiser
-  `organizer_user_id` organises, in any status and through any integration.
-  """
-  defdelegate organizer_calendar_identifiers(organizer_user_id, identifiers),
-    to: MeetingCalendarQueries
-
-  @doc """
-  Returns the non-blank identifiers by which `record` — a meeting or a cached
-  provider calendar event — is matched to its counterpart on the other side.
-  """
-  defdelegate calendar_event_identifiers(record), to: CalendarEventLink, as: :identifiers
-
-  @doc """
-  Collects every calendar-event identifier across `records` into one set, for
-  matching many records against many.
-  """
-  defdelegate calendar_identifier_set(records), to: CalendarEventLink, as: :identifier_set
-
-  @doc """
-  Whether `record` shares a calendar-event identifier with `identifier_set`,
-  i.e. whether a meeting and a cached provider event describe the same event.
-  """
-  defdelegate linked_to_calendar_event?(record, identifier_set),
-    to: CalendarEventLink,
-    as: :linked?
-
-  @doc """
-  Drops from `records` every calendar event that mirrors `meeting`, so a
-  meeting's own provider event never counts as a conflict with itself. `nil`
-  leaves `records` untouched.
-  """
-  defdelegate reject_calendar_event_mirrors(records, meeting),
-    to: CalendarEventLink,
-    as: :reject_mirrors
-
-  @doc """
-  Merges the organiser's live bookings in `[from, to)` into `calendar_events`
-  as busy periods, so a booking blocks its own slot whether or not it has
-  reached the host's calendar. See `Tymeslot.Meetings.BusyPeriods`.
-  """
-  defdelegate merge_busy_periods(calendar_events, organizer_user_id, from, to),
-    to: BusyPeriods,
-    as: :merge
 
   # =====================================
   # Analytics Query Functions

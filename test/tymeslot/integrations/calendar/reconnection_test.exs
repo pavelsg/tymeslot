@@ -14,6 +14,7 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
   alias Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
+  alias Tymeslot.Test.TelemetryCapture
 
   describe "reconnect/3" do
     setup do
@@ -223,6 +224,36 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
     setup do
       integration = insert_decrypted_caldav_integration(%{})
       %{integration: integration}
+    end
+
+    test "a saved account change reports the integration as reconnected",
+         %{integration: integration} do
+      ref = TelemetryCapture.attach([[:tymeslot, :integration, :reconnected]])
+
+      payload = %{
+        credentials: %{url: "https://caldav.example.com", username: "bob", password: "bobpass"},
+        calendars: [%{"id" => "/a/", "path" => "/a/", "name" => "A", "type" => "calendar"}]
+      }
+
+      assert {:ok, _updated} = Reconnection.finalise_account_change(integration, payload, ["/a/"])
+
+      assert_received {[:tymeslot, :integration, :reconnected], ^ref, %{count: 1},
+                       %{kind: :calendar, provider: :caldav}}
+    end
+
+    test "an account change with no calendar picked is not a reconnect",
+         %{integration: integration} do
+      ref = TelemetryCapture.attach([[:tymeslot, :integration, :reconnected]])
+
+      payload = %{
+        credentials: %{url: "https://caldav.example.com", username: "bob", password: "bobpass"},
+        calendars: [%{"id" => "/a/", "path" => "/a/", "name" => "A", "type" => "calendar"}]
+      }
+
+      assert {:error, :no_calendars_selected} =
+               Reconnection.finalise_account_change(integration, payload, [])
+
+      refute_received {[:tymeslot, :integration, :reconnected], ^ref, _, _}
     end
 
     test "persists new credentials and marks selected calendars", %{integration: integration} do
@@ -475,6 +506,7 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
                  integration.user_id,
                  integration.id,
                  @new_credentials,
+                 session_token: recent_session_token(integration.user_id),
                  discover: discovering(["/calendars/alice/default/", "/calendars/alice/work/"])
                )
 
@@ -499,10 +531,38 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
                  integration.user_id,
                  integration.id,
                  @new_credentials,
+                 session_token: recent_session_token(integration.user_id),
                  discover: discovering(["/calendars/alice/home/"])
                )
 
       assert resumed.calendar_paths == ["/calendars/alice/home/"]
+    end
+
+    test "keeps the calendars an Exchange integration chose, which it keeps no paths for" do
+      integration =
+        insert_decrypted_caldav_integration(%{
+          provider: "exchange",
+          is_active: false,
+          calendar_paths: [],
+          calendar_list: [
+            %{"id" => "cal-1", "path" => "cal-1", "name" => "Calendar", "selected" => true},
+            %{"id" => "cal-2", "path" => "cal-2", "name" => "Holidays", "selected" => false}
+          ]
+        })
+
+      assert {:ok, resumed} =
+               Reconnection.reconnect_and_resume_for_user(
+                 integration.user_id,
+                 integration.id,
+                 @new_credentials,
+                 session_token: recent_session_token(integration.user_id),
+                 discover: discovering(["cal-1", "cal-2"])
+               )
+
+      assert Enum.map(resumed.calendar_list, &{&1.id, &1.selected}) == [
+               {"cal-1", true},
+               {"cal-2", false}
+             ]
     end
 
     test "refused credentials leave the integration paused" do
@@ -513,6 +573,7 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
                  integration.user_id,
                  integration.id,
                  @new_credentials,
+                 session_token: recent_session_token(integration.user_id),
                  discover: fn _provider, _url, _username, _password ->
                    {:error, {:auth, "Unauthorised"}}
                  end
@@ -530,6 +591,7 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
                  stranger.id,
                  integration.id,
                  @new_credentials,
+                 session_token: recent_session_token(stranger.id),
                  discover: discovering(["/calendars/alice/default/"])
                )
     end

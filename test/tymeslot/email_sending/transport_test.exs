@@ -12,6 +12,7 @@ defmodule Tymeslot.EmailSending.TransportTest do
   @moduletag :emails
   @moduletag :security
   @moduletag :integration
+  @moduletag sync: [:app_env, :logger]
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
@@ -45,15 +46,15 @@ defmodule Tymeslot.EmailSending.TransportTest do
 
   setup do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: TestDestination
+      custom_sender_enabled: true,
+      custom_sender_destination_module: TestDestination
     )
 
     :ok
   end
 
   test "feature disabled refuses before opening a connection" do
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
     assert {:error, :feature_disabled} = Transport.deliver(email(), candidate())
   end
 
@@ -152,7 +153,7 @@ defmodule Tymeslot.EmailSending.TransportTest do
   defp use_relay(relay, certificates) do
     with_config(:tymeslot,
       smtp_transport_test_port: relay.port,
-      user_smtp_cacertfile: certificates.cacertfile
+      custom_sender_cacertfile: certificates.cacertfile
     )
   end
 

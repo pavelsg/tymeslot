@@ -1,15 +1,9 @@
 defmodule Tymeslot.Webhooks.InputValidationTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :security
 
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Webhooks.InputValidation
-
-  setup do
-    RateLimiter.clear_all()
-    :ok
-  end
 
   describe "validate_webhook_form/2" do
     test "accepts valid webhook params" do
@@ -148,6 +142,18 @@ defmodule Tymeslot.Webhooks.InputValidationTest do
 
       assert {:ok, validated} = InputValidation.validate_webhook_form(params)
       assert validated.url == "https://example.com/hook?q=hello%20world"
+    end
+
+    test "accepts a stored name over the limit unchanged, and refuses a new one" do
+      # 60 flags to a reader, 120 codepoints to the limit.
+      name = String.duplicate("🇳🇴", 60)
+      params = %{"name" => name, "url" => "https://example.com/new", "events" => []}
+
+      assert {:ok, %{name: ^name}} =
+               InputValidation.validate_webhook_form(params, stored_name: name)
+
+      assert {:error, %{name: _message}} =
+               InputValidation.validate_webhook_form(params, stored_name: "Other")
     end
 
     test "returns error when name is non-string type" do

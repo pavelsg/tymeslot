@@ -4,22 +4,21 @@ defmodule Tymeslot.Notifications.GuestNotifications do
   invited.
 
   A guest receives an invitation with RSVP links when a booking is confirmed
-  (`Tymeslot.Notifications.Email.MeetingEmails`). Before this module a
-  guest heard nothing more: not when the booking moved, and not when it was
-  cancelled. Here:
+  (`Tymeslot.Notifications.Email.MeetingEmails`). This module tells them
+  when the booking later changes:
 
-    * **Rescheduled** (`reset_for_new_time/1`, then `notify_rescheduled/4`
-      from the reschedule email job): every guest's answer and reminder
-      history is reset, since both applied to the previous time, and every
-      guest, including those who declined, gets a reschedule email with their
-      RSVP links and an updated calendar entry.
-    * **Rescheduled into the approval gate** (`reset_for_new_time/1`): no
-      email yet, since nobody has agreed to the new time; the answers and
-      reminder history are reset. Once the host approves the new time
-      (`notify_reapproved/4`, from the same job), the guests who had been
-      invited get the reschedule email. A request that was never approved has guests who were
-      never invited; the confirmation that follows its approval invites them
-      as usual.
+    * **Rescheduled** (`notify_rescheduled/4`, from the reschedule email
+      job): every guest, including those who declined, gets a reschedule
+      email with their RSVP links and an updated calendar entry. Their
+      answers and reminder history, which applied to the previous time, were
+      reset with the move (`GuestQueries.reset_for_new_time/1`).
+    * **Rescheduled into the approval gate**: no email yet, since nobody has
+      agreed to the new time; the answers were reset with the move all the
+      same. Once the host approves the new time (`notify_reapproved/4`, from
+      the same job), the guests who had been invited get the reschedule
+      email. A request that was never approved has guests who were never
+      invited; the confirmation that follows its approval invites them as
+      usual.
     * **Cancelled, declined or expired** (`notify_cancelled/3`): every guest gets
       a cancellation email, but only for a booking that was ever confirmed. A
       request that was never approved never invited anyone.
@@ -44,12 +43,12 @@ defmodule Tymeslot.Notifications.GuestNotifications do
 
   require Logger
 
-  alias Tymeslot.Bookings.MeetingLinks
   alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.GuestSchema
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantSchema
   alias Tymeslot.Meetings.Recipient
@@ -57,7 +56,8 @@ defmodule Tymeslot.Notifications.GuestNotifications do
 
   @doc """
   Sends every guest the reschedule email, declined ones included. Their
-  answers were reset when the booking moved (`reset_for_new_time/1`).
+  answers were reset when the booking moved
+  (`GuestQueries.reset_for_new_time/1`).
 
   `content` is the reschedule payload built by
   `Tymeslot.Emails.AppointmentBuilder.for_reschedule/2`, and `build` builds
@@ -77,20 +77,6 @@ defmodule Tymeslot.Notifications.GuestNotifications do
     meeting_id
     |> GuestQueries.list_live_for_meeting()
     |> send_reschedules(meeting, content, build, once)
-  end
-
-  @doc """
-  Resets the guests' answers and reminder history, which applied to the
-  booking's previous time: when it is rescheduled, and when a reschedule sends
-  it back into the approval gate. Nobody is emailed here: the reschedule
-  notice tells the guests (`notify_rescheduled/4`), or, for a booking held
-  for approval, the notice that follows the host's approval
-  (`notify_reapproved/4`).
-  """
-  @spec reset_for_new_time(map()) :: :ok
-  def reset_for_new_time(%{id: meeting_id}) do
-    GuestQueries.reset_for_new_time(meeting_id)
-    :ok
   end
 
   @doc """
@@ -134,7 +120,7 @@ defmodule Tymeslot.Notifications.GuestNotifications do
 
   `once` wraps each guest's send, given a key naming that guest and the send
   itself. A job that must not mail a guest twice passes
-  `&Tymeslot.Workers.DeliveryClaims.once(job, &1, &2)`, so a rescued run
+  `&Tymeslot.Jobs.DeliveryClaims.once(job, &1, &2)`, so a rescued run
   skips the guests already told and still reaches the rest.
   """
   @spec notify_cancelled(map(), map(), (String.t(), (-> term()) -> term())) :: result()
@@ -261,14 +247,10 @@ defmodule Tymeslot.Notifications.GuestNotifications do
   @doc """
   Tells the guests of a held request the host declined, or that expired, that
   the booking is off. Only a request a reschedule sent back into the gate had
-  invited guests; `notify_cancelled/3` sends nothing for any other.
-
-  `once` optionally claims each guest's delivery when called from an outcome
-  job. The one-argument form preserves the synchronous legacy release path.
+  invited guests; `notify_cancelled/3` sends nothing for any other. `once`
+  wraps each guest's send as in `notify_cancelled/3`.
   """
   @spec notify_released(map(), (String.t(), (-> term()) -> term())) :: result()
-  def notify_released(meeting, once \\ fn _key, send -> send.() end)
-
   def notify_released(%{first_announced_at: nil}, _once), do: :ok
 
   def notify_released(meeting, once),
@@ -277,10 +259,11 @@ defmodule Tymeslot.Notifications.GuestNotifications do
   # What the booker told the host and nobody else: their address, their
   # message, their contact details, and their answers to the booking form
   # (with the questions, so the guest's calendar entry does not list them
-  # unanswered). The booker's name stays, since a guest is told who arranged
-  # the meeting and the event title already carries it.
+  # unanswered), and what they paid. The booker's name stays, since a guest
+  # is told who arranged the meeting and the event title already carries it.
   @booker_private_keys [
     :attendee_email,
+    :booking_payment,
     :attendee_message,
     :attendee_phone,
     :attendee_company,

@@ -3,12 +3,17 @@ defmodule Tymeslot.Emails.ExternalBookingChangeTest do
 
   @moduletag :emails
 
+  import Tymeslot.Test.DirectEmailSends
+
   alias Ecto.UUID
-  alias Tymeslot.Bookings.MeetingLinks
   alias Tymeslot.Emails.Delivery
   alias Tymeslot.Emails.EmailService
   alias Tymeslot.Emails.Templates.ExternalBookingChange
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.MeetingSchema
+
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
   defp build_meeting(overrides \\ %{}) do
     defaults = %{
@@ -58,6 +63,24 @@ defmodule Tymeslot.Emails.ExternalBookingChangeTest do
       refute email.html_body =~ uid
       refute email.text_body =~ "tymeslot.example.com/meetings/abc"
       refute email.html_body =~ "tymeslot.example.com/meetings/abc"
+    end
+
+    test "an in-person meeting with a video room shows its address" do
+      meeting = build_meeting(%{location_kind: :in_person, location: "Head office (Main St 1)"})
+      notice = %{previous_end_time: ~U[2026-04-01 11:00:00Z], attendees: [], guests: 0}
+
+      for email <- [
+            ExternalBookingChange.render(meeting, "john@example.com", :modified, "Etc/UTC"),
+            ExternalBookingChange.render_end_followed(
+              meeting,
+              "john@example.com",
+              notice,
+              "Etc/UTC"
+            )
+          ] do
+        assert email.html_body =~ "Head office (Main St 1)"
+        refute email.html_body =~ "Video Call"
+      end
     end
 
     test "builds email for deleted discrepancy" do

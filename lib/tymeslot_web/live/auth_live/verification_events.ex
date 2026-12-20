@@ -1,6 +1,6 @@
 defmodule TymeslotWeb.AuthLive.VerificationEvents do
   @moduledoc """
-  Resending the verification email, lifted out of `TymeslotWeb.AuthLive`.
+  Resending the verification email.
 
   ## The cooldown starts on every click
 
@@ -30,12 +30,12 @@ defmodule TymeslotWeb.AuthLive.VerificationEvents do
   once the password is proved. A sign-up answered in this process (see below)
   keeps the "sent" reply instead, since it has to match a genuine one.
 
-  ## Honeypot and duplicate signups have nothing to resend
+  ## Decoyed and duplicate signups have nothing to resend
 
-  A signup caught by the honeypot, or one for an address that already had an
-  account, bound no user, so there is no email to send. It still has to *look*
-  identical, down to the rate limiting, or the difference in behaviour is
-  itself the tell.
+  A signup caught by the honeypot or the headless browser check, or one for an
+  address that already had an account, bound no user, so there is no email to
+  send. It still has to *look* identical, down to the rate limiting, or the
+  difference in behaviour is itself the tell.
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
@@ -51,8 +51,10 @@ defmodule TymeslotWeb.AuthLive.VerificationEvents do
   @type reply :: {:noreply, Phoenix.LiveView.Socket.t()}
 
   # How long the button stays disabled after a click, with a live countdown.
+  # The test suite stretches the tick so the real timer never fires mid-test;
+  # tests advance the countdown by sending the tick message themselves.
   @cooldown_seconds 60
-  @tick_ms 1000
+  @tick_ms Application.compile_env(:tymeslot, :verification_resend_tick_ms, 1_000)
 
   @doc """
   Resends the verification email, starting the cooldown either way.

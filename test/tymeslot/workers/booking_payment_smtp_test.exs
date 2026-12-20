@@ -6,6 +6,7 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
   @moduletag :emails
   @moduletag :payments
   @moduletag :integration
+  @moduletag sync: [:app_env, :mailbox]
 
   import Swoosh.TestAssertions
   import Tymeslot.ConfigTestHelpers
@@ -14,9 +15,9 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
   alias Ecto.Changeset
   alias Tymeslot.Clock
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.{Breakers, Sender, Settings, UserSmtpSettingsSchema}
+  alias Tymeslot.EmailSending.{Breakers, Sender, SendingIdentitySchema, Settings}
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.Infrastructure.CircuitBreaker
-  alias Tymeslot.Security.Encryption
   alias Tymeslot.Test.FakeSmtpRelay
   alias Tymeslot.Workers.SendBookingPaymentRefunded
   alias Tymeslot.Workers.SendChargeDisputeOpened
@@ -39,13 +40,13 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
 
   setup %{certificates: certificates} do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: Destination,
-      user_smtp_cacertfile: certificates.cacertfile
+      custom_sender_enabled: true,
+      custom_sender_destination_module: Destination,
+      custom_sender_cacertfile: certificates.cacertfile
     )
 
     with_config(:swoosh, :shared_test_process, self())
-    owner = insert(:user)
+    owner = EmailSendingTestHelpers.custom_sender_owner()
     settings = settings(owner)
     %{owner: owner, settings: settings}
   end
@@ -78,7 +79,7 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
       job = job(payment)
 
       case unquote(disabled) do
-        :deployment -> with_config(:tymeslot, :user_smtp_enabled, false)
+        :deployment -> with_config(:tymeslot, :custom_sender_enabled, false)
         :identity -> Repo.update!(Changeset.change(context.settings, enabled: false))
       end
 
@@ -111,7 +112,8 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
                  from_name: "New refund brand",
                  from_address: "new-refunds@brand.example.com"
                },
-               context.settings |> Settings.from_schema() |> Settings.version()
+               context.settings |> Settings.from_schema() |> Settings.version(),
+               recent_auth(context.owner)
              )
 
     message()
@@ -123,40 +125,35 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
   end
 
   for enabled? <- [true, false] do
-    test "a deleted host is discarded even with feature enabled #{enabled?}", context do
+    test "a deleted host's refund reaches the attendee from the platform, feature enabled #{enabled?}",
+         context do
       payment = payment(context.owner)
       job = job(payment)
       Repo.delete!(context.owner)
       replacement = insert(:user, email: context.owner.email)
       settings(replacement)
-      with_config(:tymeslot, :user_smtp_enabled, unquote(enabled?))
+      with_config(:tymeslot, :custom_sender_enabled, unquote(enabled?))
 
-      assert {:discard, reason} = SendBookingPaymentRefunded.perform(job)
-      assert reason == "booking payment host not found"
-      assert SendBookingPaymentRefunded.expected_outcome?(reason)
+      assert :ok = SendBookingPaymentRefunded.perform(job)
+      assert_platform_refund_sent()
       refute_received {:smtp_relay, _event}
-      refute_email_sent()
     end
   end
 
-  test "a retained payment explicitly marked host-deleted is never sent", context do
+  test "a retained payment explicitly marked host-deleted is sent from the platform", context do
     payment = payment(context.owner, host_deleted_at: DateTime.truncate(Clock.utc_now(), :second))
 
-    assert {:discard, "booking payment host not found"} =
-             SendBookingPaymentRefunded.perform(job(payment))
-
+    assert :ok = SendBookingPaymentRefunded.perform(job(payment))
+    assert_platform_refund_sent()
     refute_received {:smtp_relay, _event}
-    refute_email_sent()
   end
 
   test "an invalid retained host never selects the recipient's custom identity", context do
     payment = payment(context.owner, host_user_id: 0, attendee_email: context.owner.email)
 
-    assert {:discard, "booking payment host not found"} =
-             SendBookingPaymentRefunded.perform(job(payment))
-
+    assert :ok = SendBookingPaymentRefunded.perform(job(payment))
+    assert_platform_refund_sent(context.owner.email)
     refute_received {:smtp_relay, _event}
-    refute_email_sent()
   end
 
   test "failed custom SMTP never falls back and a repaired revision retries the unclaimed refund",
@@ -259,25 +256,37 @@ defmodule Tymeslot.Workers.BookingPaymentSmtpTest do
     do: persisted_job(SendBookingPaymentRefunded, %{"booking_payment_id" => payment.id})
 
   defp settings(owner) do
-    Repo.insert!(%UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.example.com",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("refund-login"),
-      password_encrypted: Encryption.encrypt("refund-secret"),
-      from_address: "refunds@brand.example.com",
-      from_name: "Refund brand",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: Clock.utc_now()
-    })
+    Repo.insert!(
+      EmailSendingTestHelpers.put_credentials(
+        %SendingIdentitySchema{
+          user_id: owner.id,
+          host: "smtp.example.com",
+          port: 587,
+          security: :starttls,
+          from_address: "refunds@brand.example.com",
+          from_name: "Refund brand",
+          enabled: true,
+          revision: 1,
+          tested_revision: 1,
+          tested_at: Clock.utc_now()
+        },
+        "refund-login",
+        "refund-secret"
+      )
+    )
   end
 
   defp use_relay(certificates, options) do
     relay = FakeSmtpRelay.start(Keyword.put(options, :starttls, certificates))
     with_config(:tymeslot, refund_smtp_test_port: relay.port)
+  end
+
+  defp assert_platform_refund_sent(attendee_email \\ "customer@example.com") do
+    platform_address = :tymeslot |> Application.fetch_env!(:email) |> Keyword.fetch!(:from_email)
+
+    assert_received {:email, email}
+    assert {_name, ^platform_address} = email.from
+    assert email.to == [{"Customer", attendee_email}]
   end
 
   defp message do

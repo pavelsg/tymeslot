@@ -27,26 +27,6 @@ msgstr "Kontoeinstellungen und Abmeldung finden Sie hier oben rechts."
 msgid "Back"
 msgstr "Zurück"
 
-#: lib/tymeslot_web/components/step_navigation.ex
-#, elixir-autogen, elixir-format
-msgid "Confirmation"
-msgstr "Bestätigung"
-
-#: lib/tymeslot_web/components/step_navigation.ex
-#, elixir-autogen, elixir-format
-msgid "Date & Time"
-msgstr "Datum & Uhrzeit"
-
-#: lib/tymeslot_web/components/step_navigation.ex
-#, elixir-autogen, elixir-format
-msgid "Details"
-msgstr "Details"
-
-#: lib/tymeslot_web/components/step_navigation.ex
-#, elixir-autogen, elixir-format
-msgid "Duration"
-msgstr "Dauer"
-
 #: lib/tymeslot_web/components/tour_overlay.ex
 #, elixir-autogen, elixir-format
 msgid "Finish"
@@ -105,11 +85,6 @@ msgstr "Zur Dokumentation"
 
 #: lib/tymeslot/onboarding/dashboard_tour.ex
 #, elixir-autogen, elixir-format
-msgid "Go create your first event type - and let people book you."
-msgstr "Legen Sie jetzt Ihren ersten Termintyp an - und lassen Sie sich buchen."
-
-#: lib/tymeslot/onboarding/dashboard_tour.ex
-#, elixir-autogen, elixir-format
 msgid "Everything lives here"
 msgstr "Hier finden Sie alles"
 
@@ -132,46 +107,6 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Your setup checklist"
 msgstr "Ihre Einrichtungs-Checkliste"
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Add a holiday on the availability page and those days stop being offered, across every schedule and every meeting type, without a blocking event in any calendar you have connected. Give the first and last day a time when you leave mid-afternoon or come back mid-morning. Bookings already in your diary keep their times, and you are shown which ones before you save. Nobody booking you sees why the days are closed."
-msgstr "Tragen Sie auf der Seite Verfügbarkeit eine Abwesenheit ein, und diese Tage werden nicht mehr angeboten, in jedem Wochenplan und für jeden Termintyp, ohne blockierenden Eintrag in einem Ihrer verbundenen Kalender. Geben Sie dem ersten und letzten Tag eine Uhrzeit, wenn Sie mittags aufbrechen oder vormittags zurückkommen. Bereits bestehende Buchungen behalten ihre Zeiten, und Sie sehen vor dem Speichern, welche das sind. Wer Sie bucht, erfährt nicht, warum die Tage geschlossen sind."
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Close the days you are away"
-msgstr "Schließen Sie die Tage Ihrer Abwesenheit"
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Meet on Jitsi, kMeet or Nextcloud Talk"
-msgstr "Per Jitsi, kMeet oder Nextcloud Talk treffen"
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Three more video providers join Zoom, Google Meet, Teams and MiroTalk in the integrations picker. Point Tymeslot at your own Jitsi or Nextcloud and every booking gets a room of its own: a Talk conversation keeps its lobby shut until the meeting starts, moves when you reschedule and is deleted when you cancel. kMeet needs no setup at all."
-msgstr "Drei weitere Videoanbieter stehen jetzt neben Zoom, Google Meet, Teams und MiroTalk in der Integrationsauswahl. Verweisen Sie Tymeslot auf Ihr eigenes Jitsi oder Nextcloud, und jede Buchung bekommt einen eigenen Raum: Ein Talk-Gespräch hält seinen Warteraum geschlossen, bis der Termin beginnt, wandert mit, wenn Sie verschieben, und wird gelöscht, wenn Sie absagen. kMeet braucht überhaupt keine Einrichtung."
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "A meeting type can now offer several places to meet: in person at an address, a video call or a phone call. The person booking picks the one that suits them, and can change it when they reschedule. Offer more than one video service and they choose which one the meeting runs on."
-msgstr "Eine Terminart kann jetzt mehrere Treffpunkte anbieten: persönlich an einer Adresse, einen Videoanruf oder einen Telefonanruf. Die buchende Person wählt, was ihr am besten passt, und kann es beim Verschieben ändern. Bieten Sie mehr als einen Videodienst an, wählt sie auch, über welchen das Treffen läuft."
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Let people choose where you meet"
-msgstr "Lassen Sie andere wählen, wo Sie sich treffen"
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Host webinars, workshops and classes"
-msgstr "Webinare, Workshops und Kurse anbieten"
-
-#: lib/tymeslot/announcements/catalog.ex
-#, elixir-autogen, elixir-format
-msgid "Turn any meeting type into a group session. Set how many people can join and each slot stays open until it's full, so one booking page can run your webinar, workshop, class or office hours. Everyone books themselves in, gets their own confirmation and calendar invite, and can cancel or reschedule without asking you."
-msgstr "Machen Sie aus jedem Termintyp eine Gruppensitzung. Legen Sie fest, wie viele Personen teilnehmen können, und jedes Zeitfenster bleibt offen, bis es voll ist. So bedient eine einzige Buchungsseite Ihr Webinar, Ihren Workshop, Ihren Kurs oder Ihre Sprechstunde. Alle buchen sich selbst ein, erhalten eine eigene Bestätigung samt Kalendereinladung und können absagen oder verschieben, ohne bei Ihnen nachzufragen."
 
 #: lib/tymeslot/announcements/catalog.ex
 #, elixir-autogen, elixir-format
@@ -202,3 +137,58 @@ msgstr "Tymeslot spricht jetzt Spanisch"
 #, elixir-autogen, elixir-format
 msgid "Your dashboard, booking pages and every email are now available in Spanish. Tymeslot follows your browser's language, or you can choose one yourself in Account Settings. People who book you see booking pages and confirmations in their own language too."
 msgstr "Ihr Dashboard, Ihre Buchungsseiten und alle E-Mails gibt es jetzt auch auf Spanisch. Tymeslot folgt der Sprache Ihres Browsers, oder Sie wählen selbst eine in den Kontoeinstellungen. Wer bei Ihnen bucht, sieht Buchungsseiten und Bestätigungen ebenfalls in der eigenen Sprache."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Book a whole course of sessions at once"
+msgstr "Eine ganze Terminreihe auf einmal buchen"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Clients can now book a series in one go: the same time every week or month, or a set of sessions at times they choose. Each session is a normal booking with its own reminders and links, and a series can be paid upfront. Turn it on for each meeting type, under Series."
+msgstr "Kunden können jetzt eine Serie in einem Zug buchen: jede Woche oder jeden Monat zur selben Zeit oder eine Auswahl an Terminen zu selbst gewählten Zeiten. Jeder Termin ist eine ganz normale Buchung mit eigenen Erinnerungen und Links, und eine Serie lässt sich im Voraus bezahlen. Aktivieren Sie sie je Termintyp unter Serie."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Your dashboard calendar, redesigned"
+msgstr "Ihr Dashboard-Kalender, neu gestaltet"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "We've redesigned the calendar from the ground up: a fresh look, a clearer layout with more room for your week, and quicker ways to plan, create and change your meetings. Have a look around, or read the docs for a tour of everything that's new."
+msgstr "Wir haben den Kalender von Grund auf neu gestaltet: ein frisches Aussehen, ein übersichtlicheres Layout mit mehr Platz für Ihre Woche und schnellere Wege, Ihre Termine zu planen, anzulegen und zu ändern. Sehen Sie sich um oder lesen Sie in der Dokumentation nach, was alles neu ist."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A group meeting type can now take payment. Set a price and each person pays for their own spot when they book, including any guests they bring. Their spot is held while they pay, and if you cancel the session, everyone still booked can be refunded in full."
+msgstr "Ein Termintyp für Gruppen kann jetzt Zahlungen annehmen. Legen Sie einen Preis fest, und jede Person bezahlt bei der Buchung ihren eigenen Platz, samt der Plätze für mitgebrachte Gäste. Während der Zahlung bleibt der Platz reserviert, und wenn Sie den Termin absagen, lässt sich allen, die noch gebucht sind, der volle Betrag erstatten."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Charge for your group sessions"
+msgstr "Gruppentermine kostenpflichtig anbieten"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Go create your first meeting type - and let people book you."
+msgstr "Legen Sie jetzt Ihren ersten Termintyp an - und lassen Sie sich buchen."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A live metrics dashboard for your instance"
+msgstr "Ein Dashboard mit Echtzeit-Metriken für Ihre Instanz"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "As an admin, you can now watch how your Tymeslot instance is doing: response and database query times, memory, background jobs, calendar syncs, bookings and more, as live charts. They start empty and fill in while the page is open. You'll find the Metrics button in Admin Settings."
+msgstr "Als Administrator können Sie jetzt verfolgen, wie es um Ihre Tymeslot-Instanz steht: Antwortzeiten, Dauer der Datenbankabfragen, Arbeitsspeicher, Hintergrundaufgaben, Kalendersynchronisierungen, Buchungen und mehr, als Diagramme in Echtzeit. Die Diagramme sind anfangs leer und füllen sich, während die Seite geöffnet ist. Die Schaltfläche „Metriken“ finden Sie in den Admin-Einstellungen."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "See the errors your instance has recorded"
+msgstr "Sehen Sie, welche Fehler Ihre Instanz aufgezeichnet hat"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "When something goes wrong, Tymeslot records it, and as an admin you can now look through those errors yourself. Errors of the same kind are grouped, with a stack trace and when each last happened. Resolve one you have dealt with, or mute a known one to stop its alerts. You'll find the Errors button in Admin Settings."
+msgstr "Wenn etwas schiefgeht, zeichnet Tymeslot den Fehler auf, und als Administrator können Sie diese Fehler jetzt selbst durchsehen. Gleichartige Fehler sind gruppiert, mit Stacktrace und dem Zeitpunkt des letzten Auftretens. Markieren Sie erledigte Fehler als gelöst oder schalten Sie bekannte Fehler stumm, damit sie keine Benachrichtigungen mehr auslösen. Die Schaltfläche „Fehler“ finden Sie in den Admin-Einstellungen."

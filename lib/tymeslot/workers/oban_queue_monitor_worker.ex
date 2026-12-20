@@ -32,6 +32,7 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorker do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.AdminAlerts
   alias Tymeslot.Jobs
 
@@ -43,10 +44,16 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorker do
     recent_jobs_days: 7
   }
 
+  # A queue this many times over its threshold makes the incident "severe"
+  # rather than "elevated". The alerts are deduplicated on the band rather
+  # than the live counts (`AlertTypes.dedup_key/2`), so an incident that
+  # worsens this far alerts again, and one that only drifts does not.
+  @severe_multiplier 10
+
   # Get a threshold value from config or use default
   # Uses explicit nil check so that 0 is respected as a valid threshold
   defp get_threshold(key) do
-    config = Application.get_env(:tymeslot, :oban_monitoring, @default_thresholds)
+    config = AppEnv.get_env(:tymeslot, :oban_monitoring, @default_thresholds)
 
     case Map.get(config, key) do
       nil -> Map.fetch!(@default_thresholds, key)
@@ -98,7 +105,8 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorker do
         context: %{
           affected_queues: unhealthy_queues,
           total_affected: length(unhealthy_queues),
-          threshold: threshold
+          threshold: threshold,
+          band: band(unhealthy_queues, threshold)
         }
       )
     end
@@ -133,7 +141,8 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorker do
           total_affected: length(unhealthy_queues),
           job_state: "available",
           age_hours: age_hours,
-          threshold: threshold
+          threshold: threshold,
+          band: band(unhealthy_queues, threshold)
         }
       )
     end
@@ -169,9 +178,16 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorker do
           total_affected: length(unhealthy_queues),
           job_state: "retryable",
           age_hours: age_hours,
-          threshold: threshold
+          threshold: threshold,
+          band: band(unhealthy_queues, threshold)
         }
       )
     end
+  end
+
+  defp band(queues, threshold) do
+    if Enum.any?(queues, fn {_queue, count} -> count >= threshold * @severe_multiplier end),
+      do: "severe",
+      else: "elevated"
   end
 end

@@ -1,11 +1,12 @@
 defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :onboarding
   @moduletag :live
 
   import Mox
   import Phoenix.LiveViewTest
+  import Tymeslot.ConfigTestHelpers, only: [with_scoped_config: 3]
   import Tymeslot.Factory
   import TymeslotWeb.OnboardingTestHelpers
 
@@ -54,6 +55,29 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
 
   defp stub_caldav_discovery_success do
     Mox.stub(Tymeslot.HTTPClientMock, :request, fn _method, _url, _body, _headers, _opts ->
+      {:ok, %Req.Response{status: 207, body: @propfind_calendar_response}}
+    end)
+  end
+
+  # Like stub_caldav_discovery_success/0, but the first request anywhere
+  # reports {:discovery_started, pid} to the test and then blocks until the
+  # test sends that pid :release. This holds discovery in flight for as long
+  # as the test needs; an instant stub can let the task finish first.
+  defp stub_gated_caldav_discovery_success do
+    test_pid = self()
+    gate = :atomics.new(1, [])
+
+    Mox.stub(Tymeslot.HTTPClientMock, :request, fn _method, _url, _body, _headers, _opts ->
+      if :atomics.compare_exchange(gate, 1, 0, 1) == :ok do
+        send(test_pid, {:discovery_started, self()})
+
+        receive do
+          :release -> :ok
+        after
+          5_000 -> :ok
+        end
+      end
+
       {:ok, %Req.Response{status: 207, body: @propfind_calendar_response}}
     end)
   end
@@ -321,10 +345,11 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       view = navigate_to_calendar_step(view)
 
       open_caldav_form(view)
-      stub_caldav_discovery_success()
+      stub_gated_caldav_discovery_success()
 
       # First submit starts the async discovery/creation task and flips
-      # caldav_discovering to true.
+      # caldav_discovering to true. The task then blocks in its first HTTP
+      # request until released, so it is still in flight for the second submit.
       view
       |> form("#caldav-form", %{
         "url" => "https://cal.example.com",
@@ -332,6 +357,8 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
         "password" => "secret"
       })
       |> render_submit()
+
+      assert_receive {:discovery_started, discovery_pid}, 2000
 
       # Second submit, with different credentials, arrives while
       # caldav_discovering is still true — the guard in
@@ -345,6 +372,8 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       })
       |> render_submit()
 
+      send(discovery_pid, :release)
+
       # See the success test above for why this exceeds render_async/1's
       # 1 s default.
       render_async(view, 2000)
@@ -354,6 +383,112 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       # discover_and_create_caldav's start_async branch.
       assert [integration] = Calendar.list_integrations(user.id)
       assert integration.username == "alice"
+    end
+  end
+
+  describe "discover_caldav_calendars (refused before the server is contacted)" do
+    setup do
+      test_pid = self()
+
+      Mox.stub(Tymeslot.HTTPClientMock, :request, fn _method, url, _body, _headers, _opts ->
+        send(test_pid, {:contacted, url})
+        {:error, %Mint.TransportError{reason: :timeout}}
+      end)
+
+      :ok
+    end
+
+    # The port rule applies only in :prod, with private addresses not allowed.
+    test "an address on a port web servers do not use is refused on the URL field",
+         %{conn: conn} do
+      with_scoped_config(:tymeslot, :environment, :prod)
+      with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, false)
+
+      {:ok, view, _html, user} = setup_onboarding(conn)
+      view = navigate_to_calendar_step(view)
+      open_caldav_form(view)
+
+      view
+      |> form("#caldav-form", %{
+        "url" => "https://cal.example.com:25/",
+        "username" => "alice",
+        "password" => "secret"
+      })
+      |> render_submit()
+
+      render_async(view, 2000)
+
+      assert has_element?(
+               view,
+               "#caldav_url-error",
+               "80, 443, 2079-2080, 5000-5001, 5232, 8000-8999"
+             )
+
+      refute_received {:contacted, _url}
+      assert Calendar.list_integrations(user.id) == []
+    end
+
+    test "a full account is told so, and the server is not contacted", %{conn: conn} do
+      with_scoped_config(:tymeslot, :account_totals, calendar_integrations: 1)
+
+      {:ok, view, _html, user} = setup_onboarding(conn)
+      insert(:calendar_integration, user: user)
+      view = navigate_to_calendar_step(view)
+      open_caldav_form(view)
+
+      view
+      |> form("#caldav-form", %{
+        "url" => "https://cal.example.com",
+        "username" => "alice",
+        "password" => "secret"
+      })
+      |> render_submit()
+
+      render_async(view, 2000)
+
+      assert has_element?(
+               view,
+               "#calendar-form-error",
+               "An account can have at most 1 calendar integration"
+             )
+
+      refute_received {:contacted, _url}
+      assert length(Calendar.list_integrations(user.id)) == 1
+    end
+  end
+
+  describe "discover_caldav_calendars (total reached during discovery)" do
+    test "the account's total is named, not a generic creation failure", %{conn: conn} do
+      with_scoped_config(:tymeslot, :account_totals, calendar_integrations: 1)
+
+      {:ok, view, _html, user} = setup_onboarding(conn)
+      view = navigate_to_calendar_step(view)
+      open_caldav_form(view)
+      stub_gated_caldav_discovery_success()
+
+      view
+      |> form("#caldav-form", %{
+        "url" => "https://cal.example.com",
+        "username" => "alice",
+        "password" => "secret"
+      })
+      |> render_submit()
+
+      # Another connection fills the account while this one is discovering.
+      assert_receive {:discovery_started, discovery_pid}, 2000
+      insert(:calendar_integration, user: user)
+      send(discovery_pid, :release)
+
+      render_async(view, 2000)
+
+      assert has_element?(
+               view,
+               "#calendar-form-error",
+               "An account can have at most 1 calendar integration"
+             )
+
+      refute render(view) =~ "Could not create calendar integration"
+      assert length(Calendar.list_integrations(user.id)) == 1
     end
   end
 end

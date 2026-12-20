@@ -9,15 +9,16 @@ defmodule Tymeslot.Workers.WebhookWorker do
     alongside the plain `X-Tymeslot-Token`
   - Retries spread over hours (`backoff/1`), so a receiver that is down for
     a deploy still gets the event
-  - Circuit breaker (auto-disable after consecutive failures)
+  - Circuit breaker (auto-disable after consecutive failed deliveries)
   - Delivery logging and metrics
-  - At-most-once posting per job, and a stable delivery id on the wire
+  - The post is claimed once per job, with a stable delivery id on the wire
+    for receivers to dedupe on
 
   ## Duplicate deliveries
 
-  The post is claimed through `Tymeslot.Workers.DeliveryClaims` before it is
+  The post is claimed through `Tymeslot.Jobs.DeliveryClaims` before it is
   sent, so a job the Oban lifeline rescues after the post went out does not
-  post it again. A post that failed is still retried as before, and a retry
+  post it again. A post that failed is retried, and a retry
   after a timeout can reach a receiver that did get the first request.
 
   Only the post itself is claimed. The delivery log and the webhook's status
@@ -39,11 +40,12 @@ defmodule Tymeslot.Workers.WebhookWorker do
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.SeatView
+  alias Tymeslot.Notifications.Telemetry
   alias Tymeslot.Webhooks
   alias Tymeslot.Workers.Backoff
-  alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.MeetingNotificationJob
 
   alias Tymeslot.Webhooks.{
@@ -83,31 +85,35 @@ defmodule Tymeslot.Workers.WebhookWorker do
   def expected_outcome?(reason), do: reason in @refused_destinations
 
   @impl Oban.Worker
-  def perform(
-        %Oban.Job{
-          args:
-            %{
-              "webhook_id" => webhook_id,
-              "event_type" => event_type,
-              "meeting_id" => meeting_id
-            } = args,
-          attempt: attempt
-        } = job
-      ) do
+  def perform(%Oban.Job{args: args} = job) do
+    Telemetry.track_automation_delivery(job, :webhook, args["event_type"], fn -> run(job) end)
+  end
+
+  defp run(
+         %Oban.Job{
+           args:
+             %{
+               "webhook_id" => webhook_id,
+               "event_type" => event_type,
+               "meeting_id" => meeting_id
+             } = args,
+           attempt: attempt
+         } = job
+       ) do
     Logger.metadata(job_id: job.id, attempt: attempt)
 
     with {:ok, webhook} <- WebhookQueries.get_webhook(webhook_id),
          :ok = ErrorTracking.put_context(user_id: webhook.user_id),
          :ok <- feature_gate(webhook.user_id, webhook_id, event_type),
          {:ok, meeting} <- fetch_meeting(meeting_id, args["participant_id"], args["snapshot"]),
-         :ok <- deliver_once(webhook, event_type, meeting, job) do
+         :ok <- deliver_once(webhook, event_type, {meeting, args["snapshot"]}, job) do
       :ok
     else
       error -> handle_delivery_error(error, webhook_id, meeting_id, event_type)
     end
   end
 
-  def perform(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
+  defp run(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
     Logger.metadata(job_id: job_id, attempt: attempt)
 
     Logger.error("WebhookWorker job missing required parameters",
@@ -121,8 +127,9 @@ defmodule Tymeslot.Workers.WebhookWorker do
   # correct Oban result — either `{:discard, reason}` for deterministic failures
   # that should never be retried, or `{:error, reason}` for transient ones.
 
-  # `http_failure/3` already reached a terminal verdict; pass it through rather
-  # than letting a `{:discard, _}` fall past every `{:error, _}` clause below.
+  # `log_and_update_status/6` already reached a terminal verdict for a status
+  # the endpoint answers for good; pass it through rather than letting a
+  # `{:discard, _}` fall past every `{:error, _}` clause below.
   defp handle_delivery_error(
          {:discard, _reason} = discard,
          _webhook_id,
@@ -185,8 +192,7 @@ defmodule Tymeslot.Workers.WebhookWorker do
       reason: reason
     )
 
-    # Note: failure is already recorded in log_and_update_status
-    # to avoid double-counting on retries
+    # `log_and_update_status/6` has already recorded the failure.
     error
   end
 
@@ -253,11 +259,10 @@ defmodule Tymeslot.Workers.WebhookWorker do
     do: Map.put(args, "snapshot", snapshot)
 
   # Loads the meeting fresh (for the data that legitimately changes between
-  # attempts, like a guest that responded, or attaches a job-arg snapshot the
-  # trigger site captured, so what fired at dispatch time is what gets
-  # delivered on every attempt. `snapshot` is `nil` for jobs enqueued before
-  # this was threaded through — those keep re-deriving from the live meeting,
-  # same as before.
+  # attempts, like a guest that responded). When the trigger site captured a
+  # job-arg snapshot, it is replayed over the meeting, so what fired at
+  # dispatch time is what gets delivered on every attempt. `snapshot` is `nil`
+  # for jobs enqueued without one; those are derived from the live meeting.
   #
   # A seat's delivery (`participant_id` set) describes that seat's booking:
   # the participant as the attendee, their guests only, and the seat count
@@ -285,27 +290,29 @@ defmodule Tymeslot.Workers.WebhookWorker do
   # claim has settled: a delivered post keeps its claim whatever the log write
   # then does, so a rescued or retried run never posts it a second time. A
   # bare `:ok` is an earlier run's claim, whose outcome that run recorded.
-  defp deliver_once(webhook, event_type, meeting, job) do
+  defp deliver_once(webhook, event_type, {meeting, snapshot}, job) do
+    series = MeetingSnapshot.series(snapshot)
+
     case DeliveryClaims.once(job, "webhook", fn ->
-           deliver_webhook(webhook, event_type, meeting, job)
+           deliver_webhook(webhook, event_type, {meeting, series}, job)
          end) do
       :ok ->
         :ok
 
       {:ok, {:posted, payload, result}} ->
-        log_and_update_status(webhook, event_type, meeting, payload, job.attempt, result)
+        log_and_update_status(webhook, event_type, meeting, payload, job, result)
 
       {:not_delivered, payload, result} ->
-        log_and_update_status(webhook, event_type, meeting, payload, job.attempt, result)
+        log_and_update_status(webhook, event_type, meeting, payload, job, result)
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  defp deliver_webhook(%WebhookSchema{} = webhook, event_type, meeting, job) do
+  defp deliver_webhook(%WebhookSchema{} = webhook, event_type, event, job) do
     if WebhookSchema.should_be_active?(webhook) do
-      do_deliver_webhook(webhook, event_type, meeting, job)
+      do_deliver_webhook(webhook, event_type, event, job)
     else
       {:error, :disabled}
     end
@@ -344,9 +351,9 @@ defmodule Tymeslot.Workers.WebhookWorker do
     end
   end
 
-  defp do_deliver_webhook(webhook, event_type, meeting, %Oban.Job{} = job) do
+  defp do_deliver_webhook(webhook, event_type, {meeting, series}, %Oban.Job{} = job) do
     webhook = WebhookSchema.decrypt_token(webhook)
-    payload = PayloadBuilder.build_payload(event_type, meeting, to_string(webhook.id))
+    payload = PayloadBuilder.build_payload(event_type, meeting, to_string(webhook.id), series)
     body = Jason.encode!(payload)
 
     # Signed over `body` itself, the bytes posted, so the receiver can verify
@@ -370,13 +377,13 @@ defmodule Tymeslot.Workers.WebhookWorker do
   defp put_delivery_id(headers, %Oban.Job{id: job_id}),
     do: [{@delivery_id_header, Integer.to_string(job_id)} | headers]
 
-  defp log_and_update_status(webhook, event_type, meeting, payload, attempt, result) do
+  defp log_and_update_status(webhook, event_type, meeting, payload, job, result) do
     delivery_attrs = %{
       webhook_id: webhook.id,
       event_type: event_type,
       meeting_id: meeting.id,
       payload: payload,
-      attempt_count: attempt
+      attempt_count: job.attempt
     }
 
     delivery_attrs =
@@ -411,18 +418,38 @@ defmodule Tymeslot.Workers.WebhookWorker do
         WebhookQueries.record_success(webhook)
         :ok
 
-      # Both failure clauses record the failure on the first attempt only,
-      # however the delivery then ends (retried, discarded at once, or
-      # discarded on a later attempt), so Oban's retries never count one
-      # delivery several times.
       {{:ok, _delivery}, {:ok, status, _body}} ->
-        http_failure(webhook, status, attempt)
+        reason = "#{@http_status_prefix}#{status}"
+        record_failure(webhook, job, reason, http_outcome(status, reason))
 
       {{:ok, _delivery}, {:error, reason}} ->
-        if attempt == 1, do: Webhooks.record_delivery_failure(webhook, to_string(reason))
-        {:error, reason}
+        record_failure(webhook, job, to_string(reason), {:error, reason})
     end
   end
+
+  # A failure counts towards the failure limit once per delivery, when the
+  # delivery ends: on a discard, or on the last attempt, after which Oban
+  # gives up. An attempt that will be retried only shows as the webhook's
+  # last status. Counting it would let a short outage disable the webhook
+  # (one cancelled 10-seat session is ten deliveries) and discard the very
+  # retries the backoff spreads over hours so that such an outage loses
+  # nothing.
+  defp record_failure(webhook, job, reason, outcome) do
+    if delivery_ends?(outcome, job),
+      do: Webhooks.record_delivery_failure(webhook, reason),
+      else: Webhooks.record_failed_attempt(webhook, reason)
+
+    outcome
+  end
+
+  defp delivery_ends?({:discard, _reason}, _job), do: true
+
+  # `handle_delivery_error/4` discards a refused destination at once.
+  defp delivery_ends?({:error, reason}, _job)
+       when is_map_key(@refused_destination_messages, reason),
+       do: true
+
+  defp delivery_ends?({:error, _reason}, job), do: MeetingNotificationJob.final_attempt?(job)
 
   # A non-2xx response is only worth another attempt if a later one could
   # plausibly differ: a 5xx, a 408 (the receiver timed out), a 425 (it will
@@ -434,19 +461,9 @@ defmodule Tymeslot.Workers.WebhookWorker do
   # misconfiguration. Redirects never reach here: `HttpDelivery` follows them
   # or fails the delivery itself. Network and transport errors take the
   # `{:error, reason}` path in `log_and_update_status/6` and are retried.
-  #
-  # Both paths record one failure per delivery, so a permanent 400 advances
-  # the circuit breaker exactly as far as a 503 does.
   @retryable_statuses [408, 425, 429]
 
-  defp http_failure(webhook, status, attempt) do
-    reason = "#{@http_status_prefix}#{status}"
-
-    # Recorded on the first attempt only, so one failing delivery advances the
-    # circuit breaker by one, whether it is retried, discarded at once, or
-    # discarded on a later attempt after a retryable first failure.
-    if attempt == 1, do: Webhooks.record_delivery_failure(webhook, reason)
-
+  defp http_outcome(status, reason) do
     if retryable_status?(status),
       do: {:error, {:http_error, status}},
       else: {:discard, reason}

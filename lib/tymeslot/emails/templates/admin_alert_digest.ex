@@ -1,10 +1,10 @@
 defmodule Tymeslot.Emails.Templates.AdminAlertDigest do
   @moduledoc """
   The daily digest of info-severity admin alerts, and the hourly roll-up of
-  error alerts held back by `Tymeslot.Infrastructure.AdminAlerts.ErrorBurst`
+  error alerts held back by `Tymeslot.AdminAlertDelivery.ErrorBurst`
   (`"kind" => "errors"`).
 
-  Renders the payload `Tymeslot.Infrastructure.AdminAlerts.Digest` hands to the
+  Renders the payload `Tymeslot.AdminAlertDelivery.Digest` hands to the
   email worker, with string keys as the job stores them:
 
     * `"entries"`: one map per distinct alert, with `"alert_type"`,
@@ -18,10 +18,13 @@ defmodule Tymeslot.Emails.Templates.AdminAlertDigest do
 
   Always English, like `Tymeslot.Emails.Templates.AdminAlert`: it goes to the
   operator's configured alert address, not to a user with a stored locale,
-  and inbox rules file it by its `[SEVERITY] Tymeslot:` subject prefix.
-  Keeping operator mail untranslated is a deliberate decision, so the text
-  below is plain English with no gettext.
+  and inbox rules file it by its `[SEVERITY] Tymeslot:` subject prefix. The
+  text below is plain English with no gettext, for the reason given in
+  `Tymeslot.Emails.Templates.AdminAlert`.
   """
+
+  # Mailed to the instance's administrators.
+  use TymeslotWeb.Gettext.Audience, :host
 
   alias Swoosh.Email
   alias Tymeslot.Emails.Shared.{MjmlEmail, Sanitise, Styles, TemplateHelper, Text}

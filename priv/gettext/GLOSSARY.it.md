@@ -82,6 +82,7 @@ Three English concepts, three Italian words. They are not interchangeable.
 | plan (pricing tier) | **piano** |
 | billing | **fatturazione** |
 | refund | **rimborso** / **rimborsare** |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **circuito della carta** |
 | payment | **pagamento** |
 | **Meeting payments** | **Pagamenti delle riunioni** |
 | video call | **videochiamata** |
@@ -121,6 +122,16 @@ One term, in Core and in marketing alike. Do not fall back on the English loanwo
 | popup modal | **modale popup** |
 
 `data-theme`, `data-primary-color`, `data-locale`, `data-embed-mode` and every other attribute name stay verbatim.
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | Italian |
+|---|---|
+| session (one meeting within a booking series) | **sessione** (`Sessione %{position} di %{count}`, `Gestisci tutte le sessioni`); feminine, so eyebrows agree: `Confermate`, `Annullate`. Not `riunione` for one session of a series |
+| series (a booking series) | **serie** (`Nuova serie`) |
+| recurring bookings (the Pro feature that lets a booker book a series) | **prenotazioni ricorrenti** (`Recurring bookings` → `Prenotazioni ricorrenti`, `Group and recurring bookings` → `Prenotazioni di gruppo e ricorrenti`). Plural feminine; the feature name, while each booking it creates is a **serie** of **sessioni** (`una serie di sessioni in un'unica prenotazione`) |
 
 ### Extended termbase
 
@@ -175,6 +186,20 @@ Settled while translating; reuse rather than re-coining.
 | in-person (location) | **di persona** |
 | unlisted | **Non elencato** |
 | Pending / Declined / Cancelled | **In attesa** / **Rifiutato** / **Annullato** |
+| **bookable times** / **bookable** (the hatched layer on the organiser's calendar) | **orari prenotabili** / **prenotabile**: never `disponibile` or `libero` |
+| **Layers** (calendar rail heading) | **Livelli** |
+| **Open for booking** (opening extra time for a meeting type) | **Apri alle prenotazioni**; the resulting state and toasts: `Prenotazioni aperte per %{name} …` |
+| Just this once / Every week (open-for-booking repeat) | **Solo questa volta** / **Ogni settimana** |
+| **Treat as** Busy / Free (local override on a read-only all-day event) | **Considera come** Occupato / Libero; `Considerato occupato per le prenotazioni` |
+| **Block this time** / Blocked | **Blocca questo orario** / **Bloccato**; `Orario sbloccato` for Unblocked |
+| **Copy free times** | **Copia gli orari liberi** |
+| put back (bookable times, undo) | **ripristinare** |
+| booking request (calendar pill) / Expired (pill) | **Richiesta** / **Scaduta**; `decaduta senza risposta` for "expired without an answer" |
+| Accept (a booking request) | **Accetta**, matching `dashboard_bookings` |
+| **tell guests** (notify guests of a change to an event) | **avvisare gli ospiti**: `Avvisa gli ospiti`, `Elimina e avvisa gli ospiti`, `Impossibile avvisare gli ospiti. Le modifiche sono salvate.` The message they get is **un aggiornamento** (`Gli ospiti riceveranno un aggiornamento.`); a held update that can still be cancelled is **in attesa di invio**. Never `informare` or `notificare` for this action |
+| **Tymeslot meeting** (a booked meeting sent from the calendar, with guests) | **riunione Tymeslot** (no article between, no hyphen): `Invia come riunione Tymeslot`, `inviare una riunione Tymeslot`. A plain calendar entry stays **evento**; never call a Tymeslot meeting an `evento`, nor a plain event a `riunione` |
+| **Syncing** (a calendar write the provider has not confirmed yet) | **Sincronizzazione in corso**; in a sentence `Sincronizzazione con il tuo calendario in corso`. Never `In sincronizzazione` or `Sincronizzando` |
+| **Preview** (plain, the pair of Live Preview) | **Anteprima**; compounds take `di`/`del`: `Anteprima del tema`, `Anteprima della prenotazione`, `Modalità anteprima`. **Live Preview** is `Anteprima in tempo reale` (see above) |
 | translation (noun; booking-page languages) | **traduzione** (f., pl. **traduzioni**); *%{language} translations* → **Traduzioni: %{language}**, *Your %{language} translations* → **Le tue traduzioni (%{language})**: `%{language}` is filled with the language's own name, so it goes after a colon or in brackets, never after an article or *in* |
 | translate | **tradurre**; the participle agrees with *testi* (*%{translated}/%{total} tradotti*) |
 | original language (the language the host writes their texts in) | **lingua originale**; *in %{language}* → **nella lingua originale (%{language})**; the original text is **l'originale** (*nella versione originale*), and the badge beside that language reads **originale** |
@@ -184,6 +209,12 @@ Settled while translating; reuse rather than re-coining.
 | Missing (a text not translated yet) | **Mancante** (pl. **mancanti**) |
 | Translated (status) | **Tradotto** |
 | Review (the link to a language's review page) | **Controlla** |
+| **bot check** (the check itself, as an admin chooses it: ALTCHA, reCAPTCHA or none) | **controllo anti-bot**: `Controllo anti-bot`, `il controllo anti-bot scelto sopra`, `scegli un altro controllo anti-bot`, `il controllo anti-bot facoltativo viene generato e verificato dal tuo server`. Where the English says only *check*, bare `controllo` (`Quale controllo protegge i moduli…`, `nessun controllo`). Hyphenated, never `antibot` or `anti bot` |
+| **bot protection** (the feature an admin turns on or off) | **protezione anti-bot**: `Protezione anti-bot`, `Protezione anti-bot per la registrazione`, `Protezione anti-bot per i moduli di prenotazione attivata/disattivata` |
+| **security verification** / **security check** (the neutral wording visitors see in error messages) | **verifica di sicurezza** for both English words: `Verifica di sicurezza non riuscita. Riprova.`, `Non è stato possibile completare la verifica di sicurezza`. Feminine, so pronouns agree (`la stia bloccando`). Never `controllo di sicurezza` here: `controllo` belongs to the admin-facing bot check, and visitors are never told about bots |
+| **spam** (only where the English says spam) | **spam**: `protetti contro lo spam`, `controllo antispam` (one word, as Italian writes it). Never a synonym for the bot check: *bot check* stays `controllo anti-bot` |
+| **proof-of-work** (how ALTCHA works) | **prova di lavoro**: `un controllo basato su prova di lavoro (ALTCHA)`, `ALTCHA esegue una breve prova di lavoro nel browser del visitatore` |
+| **site owner** (whoever runs the Tymeslot instance or the website the page is on, as visitors are told) | **gestore del sito**: `Avvisa il gestore del sito.` Never `organizzatore`, which is the host of a meeting, and not `proprietario del sito` |
 
 **Weekday abbreviations:** Lun · Mar · Mer · Gio · Ven · Sab · Dom
 
@@ -198,7 +229,7 @@ Settled while translating; reuse rather than re-coining.
 
 ## 3. DO NOT TRANSLATE: keep verbatim
 
-**Tymeslot** and **Tymeslot Core** (and the bare product name **Core**), Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google, Google Calendar, Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail, Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO, Oban, UTM, Cloudron. Plan names (Cloud Free, Cloud Pro, Self-Hosted) and theme names (Quill, Rhythm) likewise.
+**Tymeslot** and **Tymeslot Core** (and the bare product name **Core**), Stripe, Stripe Checkout, Stripe Connect, ALTCHA, reCAPTCHA, Google, Google Calendar, Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail, Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO, Oban, UTM, Cloudron. Plan names (Cloud Free, Cloud Pro, Self-Hosted) and theme names (Quill, Rhythm) likewise.
 
 Loanwords kept as-is: Dashboard, password, account, webhook, workflow, slug, preset, popup, inline, self-hosting, open source, cloud, lock-in, embed **only inside attribute names**.
 
@@ -216,6 +247,7 @@ Loanwords kept as-is: Dashboard, password, account, webhook, workflow, slug, pre
 - Watch what the placeholder *interpolates*. `%{organizer}` already expands to `con Mario Rossi`, so the msgstr must not add a second `con`. `%{advance}` already expands to `90 giorni di anticipo`, so the msgstr must not prefix it with `con`.
 - A build gate checks this. A dropped or invented placeholder is a runtime crash.
 - **`%{profession_in_text}`** (profession pages) expands to a lowercase plural with no article: `dentisti`, `consulenti IT`, `istruttori di Pilates`, `coach`. Build the sentence so a bare plural works, typically after `per`: `Tutto il necessario per %{profession_in_text}.`, `Privacy e conformità per %{profession_in_text}`. Avoid structures that need an article or an articulated preposition (`ai`, `agli`, `alle`), and do not fall back on `%{profession}: …` colon headings. `%{profession}` is the capitalised form for titles and labels.
+- **A date placeholder named for its preposition** already starts with the article, which the code chooses by the day ("il 9 ottobre" but "l'8 ottobre", "dal 9" but "dall'11"), so the msgstr writes no article before it. `%{on_date}`, `%{for_date}`, `%{by_deadline}`, `%{on_deadline}` receive `il`/`l'`: `Si rinnova %{on_date}`, `entro %{by_deadline}`, `programmata per %{for_date}`. `%{until_date}`, `%{until_datetime}`, `%{to_date}` and the import dialogue's `%{before_date}` receive `al`/`all'`: `fino %{until_date}`, `precedente %{before_date}`. `%{from_date}` receives `dal`/`dall'`: `%{from_date} in poi`. The SaaS trial email's `%{before_date}` and the booking page's "Moving your spot on %{on_datetime}" and the comparison page's "Tested on %{on_date}" receive `del`/`dell'`: `prima %{before_date}`, `il tuo posto %{on_datetime}`, `Test %{on_date}`. Build the sentence around the article you receive; if it needs a different one, the code has to change, so flag it rather than rewording around it. The value is lowercase, so it may start a msgstr only in "From %{from_date}", "%{from_date} onwards" and "On %{on_date}.", whose result the code capitalises.
 - A link label interpolated mid-sentence (`%{docker_guide}`, `%{embed_guide}`) is lowercase, because it is translated as its own msgid: `la %{docker_guide}` → `la guida alla configurazione Docker`.
 
 **Markup / entities:** keep verbatim inside the msgstr. `<strong>removed from your external calendar</strong>` → `<strong>rimossa dal tuo calendario esterno</strong>`. `&` stays literal (not `&amp;`). Bullets `•`, checkmarks `✓` and emoji are preserved.

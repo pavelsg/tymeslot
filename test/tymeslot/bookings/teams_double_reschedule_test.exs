@@ -7,7 +7,7 @@ defmodule Tymeslot.Bookings.TeamsDoubleRescheduleTest do
   Each reschedule sets off its own jobs on two queues that do not wait for one
   another: the calendar queue, which updates the booking's event or replaces
   it when a location without Teams leaves the online meeting stranded on it
-  (`Tymeslot.Meetings.CalendarEventSync.replace/3`), and the video queue,
+  (`Tymeslot.Meetings.CalendarEventReplacement.replace/3`), and the video queue,
   where `Tymeslot.Workers.VideoRoomWorker` switches the Teams meeting on for
   the booking's event. Here those jobs are run by hand in each order they can
   take, including one job running inside another's Graph request, which is
@@ -24,10 +24,7 @@ defmodule Tymeslot.Bookings.TeamsDoubleRescheduleTest do
   the Teams link on the booking and in its emails being that event's.
   """
 
-  # Not async: the calendar module is swapped application-wide for the real
-  # runtime one, room creation runs through the application-wide Teams circuit
-  # breaker, and the email mock is shared.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :bookings
@@ -37,6 +34,7 @@ defmodule Tymeslot.Bookings.TeamsDoubleRescheduleTest do
 
   import Mox
   import Tymeslot.AvailabilityTestHelpers
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.MeetingTestHelpers
 
   alias Tymeslot.Bookings.Reschedule
@@ -574,14 +572,9 @@ defmodule Tymeslot.Bookings.TeamsDoubleRescheduleTest do
   defp reply(status, body), do: {:ok, %Req.Response{status: status, body: Jason.encode!(body)}}
 
   defp use_runtime_calendar do
-    calendar_module = Application.get_env(:tymeslot, :calendar_module)
-    outlook_api = Application.get_env(:tymeslot, :outlook_calendar_api_module)
-    Application.put_env(:tymeslot, :calendar_module, Operations)
-    Application.put_env(:tymeslot, :outlook_calendar_api_module, CalendarAPI)
-
-    on_exit(fn ->
-      Application.put_env(:tymeslot, :calendar_module, calendar_module)
-      Application.put_env(:tymeslot, :outlook_calendar_api_module, outlook_api)
-    end)
+    with_scoped_config(:tymeslot,
+      calendar_module: Operations,
+      outlook_calendar_api_module: CalendarAPI
+    )
   end
 end

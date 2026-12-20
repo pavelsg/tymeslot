@@ -11,10 +11,11 @@ defmodule Tymeslot.Integrations.Video.Rooms do
   event it was for.
   """
 
-  alias Tymeslot.Integrations.Video
+  alias Tymeslot.Integrations.Video.IntegrationLookup
   alias Tymeslot.Integrations.Video.MeetingContext
   alias Tymeslot.Integrations.Video.ProviderConfig
   alias Tymeslot.Integrations.Video.Providers.ProviderAdapter
+  alias Tymeslot.Integrations.Video.Providers.ProviderRegistry
   alias Tymeslot.Integrations.Video.RoomCreationError
   alias Tymeslot.Integrations.Video.RoomData
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
@@ -32,10 +33,16 @@ defmodule Tymeslot.Integrations.Video.Rooms do
       or a calendar grid event's), for a provider that can host the meeting on
       it (Teams on the same Microsoft account) instead of creating an event of
       its own
+    - `:calendar_event_calendar_id`: the calendar another person shares
+      with the account that holds that event, which Graph reaches it through
+      (`MeetingProvisioning.attach_opts/4`)
     - `:adopt_calendar_meeting`: true when that event may have been created
       with the meeting already on it (a booking's, see
-      `MeetingProvisioning.booking_online_meeting/1`), so the provider reads
-      it first and writes only when the meeting is not there
+      `MeetingProvisioning.booking_event_video_fields/1`), so the provider reads
+      it first and writes only when the meeting is not there; `:only` to
+      read it and never write, answering `{:error, :no_online_meeting}` when
+      the event has no meeting (for a caller that cannot tell whether an
+      earlier write was applied)
   """
   # The outcome is kept on the integration: a refusal its server will repeat
   # for every booking is recorded for the owner, and a created room clears one.
@@ -49,6 +56,7 @@ defmodule Tymeslot.Integrations.Video.Rooms do
         config
         |> maybe_attach_event_details(opts)
         |> maybe_put(:calendar_event_id, Keyword.get(opts, :calendar_event_id))
+        |> maybe_put(:calendar_event_calendar_id, Keyword.get(opts, :calendar_event_calendar_id))
         |> maybe_put(:adopt_calendar_meeting, Keyword.get(opts, :adopt_calendar_meeting))
 
       result = create_room_with_provider(provider_type, config)
@@ -79,7 +87,7 @@ defmodule Tymeslot.Integrations.Video.Rooms do
   @doc """
   How long creating a room on the integration `integration_id` of `user_id`
   can wait on the provider's network, in milliseconds (see
-  `ProviderConfig.room_creation_budget_ms/1`).
+  `ProviderRegistry.room_creation_budget_ms/1`).
 
   When the integration cannot be resolved, creation fails before any request,
   but the budget answered is still the largest any provider declares, so a
@@ -88,17 +96,18 @@ defmodule Tymeslot.Integrations.Video.Rooms do
   @spec room_creation_budget_ms(pos_integer() | nil, pos_integer() | nil) :: non_neg_integer()
   def room_creation_budget_ms(user_id, integration_id)
       when is_integer(user_id) and is_integer(integration_id) do
-    with {:ok, integration} <- Video.fetch_integration_for_user(integration_id, user_id),
+    with {:ok, integration} <-
+           IntegrationLookup.fetch_integration_for_user(integration_id, user_id),
          {:ok, provider_type} when provider_type != :none <-
            ProviderConfig.parse_known(integration.provider) do
-      ProviderConfig.room_creation_budget_ms(provider_type)
+      ProviderRegistry.room_creation_budget_ms(provider_type)
     else
-      _unresolved -> ProviderConfig.room_creation_budget_ms()
+      _unresolved -> ProviderRegistry.room_creation_budget_ms()
     end
   end
 
   def room_creation_budget_ms(_user_id, _integration_id),
-    do: ProviderConfig.room_creation_budget_ms()
+    do: ProviderRegistry.room_creation_budget_ms()
 
   @doc """
   Rebuilds the context of a room that already exists, so its join URLs can be
@@ -121,7 +130,7 @@ defmodule Tymeslot.Integrations.Video.Rooms do
   def existing_room_context(user_id, opts) do
     with {:ok, room_id} <- fetch_required_opt(opts, :room_id),
          {:ok, provider_type, config} <- get_provider_config(user_id, opts),
-         {:ok, provider_module} <- ProviderConfig.get_provider(provider_type) do
+         {:ok, provider_module} <- ProviderRegistry.get_provider(provider_type) do
       {:ok,
        %MeetingContext{
          provider_type: provider_type,
@@ -269,7 +278,7 @@ defmodule Tymeslot.Integrations.Video.Rooms do
   end
 
   defp build_via_module(provider_type, integration, opts) do
-    case ProviderConfig.get_provider_module(provider_type) do
+    case ProviderRegistry.get_provider_module(provider_type) do
       nil ->
         {provider_type, %{}}
 
@@ -295,7 +304,7 @@ defmodule Tymeslot.Integrations.Video.Rooms do
             :not_found
 
           integration_id ->
-            case Video.fetch_integration_for_user(integration_id, user_id) do
+            case IntegrationLookup.fetch_integration_for_user(integration_id, user_id) do
               {:ok, integration} -> {:ok, integration}
               {:error, :not_found} -> :not_found
             end

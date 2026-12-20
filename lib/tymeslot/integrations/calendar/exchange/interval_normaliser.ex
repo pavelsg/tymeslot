@@ -32,7 +32,24 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
   meeting's `calendar_uid` is a UUID, an EWS `t:UID` is hex, and an EWS item id
   is base64 — none of the three admits a colon. The structural half of the
   same defence is that nothing writing these rows runs the reconciliation at
-  all; see `Calendar.Sync.full_refresh_for_role/3`.
+  all; see `Calendar.Sync.full_refresh_for_role/4`.
+
+  ## Whose mailbox an interval is from
+
+  The login's own intervals are filed under the `"mailbox"` placeholder. An
+  interval read from another person's mailbox (`Exchange.DelegatedAvailability`)
+  carries the id of that mailbox's calendar entry, and is filed under it, so
+  `AvailabilityView` can keep it apart from the login's own: each blocks only
+  while its own calendar is set to. That id is also part of its uid, hashed to
+  keep the uid short, so the same busy hour in two mailboxes is two rows. The
+  own uids are as they always were.
+
+  ## How many events an interval stands for
+
+  Two events at the same time are answered as two equal intervals, which share
+  a uid and so a cached row. The row's `provider_metadata["count"]` says how
+  many there were, which is what lets `Exchange.IntervalItemQueries` tell a
+  time only one event takes up from one another event shares.
 
   ## Blocking is not implied by the role
 
@@ -44,6 +61,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
   """
 
   alias Tymeslot.Integrations.Calendar.CalendarEvent
+  alias Tymeslot.Integrations.Calendar.Exchange.DelegatedAvailability
   alias Tymeslot.Integrations.Calendar.Exchange.FreeBusy
 
   @type context :: %{
@@ -69,6 +87,12 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
   def uid_prefix, do: @uid_prefix
 
   @doc """
+  The `provider_calendar_id` the login's own intervals are filed under.
+  """
+  @spec mailbox_calendar_id() :: String.t()
+  def mailbox_calendar_id, do: @calendar_id
+
+  @doc """
   Normalises busy intervals into `CalendarEvent` structs.
 
   Mirrors `Exchange.EventNormaliser.normalise_events/2`'s shape, and answers
@@ -77,17 +101,28 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
   already refused every interval it could not read, and dropping busy time
   silently is the failure this whole path is built to avoid.
   """
-  @spec normalise_intervals([FreeBusy.interval()], context()) :: {:ok, [CalendarEvent.t()]}
+  @spec normalise_intervals(
+          [FreeBusy.interval() | DelegatedAvailability.interval()],
+          context()
+        ) :: {:ok, [CalendarEvent.t()]}
   def normalise_intervals(intervals, context) when is_list(intervals) do
-    {:ok, Enum.map(intervals, &to_event(&1, context))}
+    uids = Enum.map(intervals, &uid(context.calendar_integration_id, &1))
+    counts = Enum.frequencies(uids)
+
+    {:ok, Enum.zip_with(intervals, uids, &to_event(&1, &2, Map.fetch!(counts, &2), context))}
   end
 
-  defp to_event(%{start_at: start_at, end_at: end_at, busy_type: busy_type}, context) do
+  defp to_event(
+         %{start_at: start_at, end_at: end_at, busy_type: busy_type} = interval,
+         uid,
+         count,
+         context
+       ) do
     CalendarEvent.new!(%{
-      uid: uid(context.calendar_integration_id, start_at, end_at, busy_type),
+      uid: uid,
       calendar_integration_id: context.calendar_integration_id,
       provider: :exchange,
-      provider_calendar_id: @calendar_id,
+      provider_calendar_id: Map.get(interval, :calendar_id, @calendar_id),
       # Left nil deliberately: there is no provider event to point at, and a
       # placeholder would let a deletion signal resolve by it.
       provider_event_id: nil,
@@ -97,7 +132,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
       end_at: end_at,
       transparency: :opaque,
       status: :confirmed,
-      provider_metadata: %{"busy_type" => Atom.to_string(busy_type)}
+      provider_metadata: %{"busy_type" => Atom.to_string(busy_type), "count" => count}
     })
   end
 
@@ -105,16 +140,21 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser do
   # intervals sharing bounds but differing in type would otherwise collapse
   # into one row through the upsert's conflict key, and the surviving row's
   # type would depend on ordering.
-  defp uid(integration_id, start_at, end_at, busy_type) do
+  defp uid(integration_id, %{start_at: start_at, end_at: end_at, busy_type: busy_type} = interval) do
     @uid_prefix <>
       Enum.join(
-        [
-          integration_id,
-          DateTime.to_unix(start_at),
-          DateTime.to_unix(end_at),
-          busy_type
-        ],
+        [integration_id] ++
+          mailbox_key(interval) ++
+          [DateTime.to_unix(start_at), DateTime.to_unix(end_at), busy_type],
         ":"
       )
   end
+
+  # An EWS folder id runs to well over a hundred characters, so the uid takes
+  # a digest of it. Hex admits no colon, which keeps the namespace argument
+  # above intact.
+  defp mailbox_key(%{calendar_id: calendar_id}),
+    do: [:sha256 |> :crypto.hash(calendar_id) |> binary_part(0, 8) |> Base.encode16(case: :lower)]
+
+  defp mailbox_key(_own_interval), do: []
 end

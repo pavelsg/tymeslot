@@ -23,6 +23,8 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.RequestsTest do
     calendar:LegacyFreeBusyStatus
     calendar:IsCancelled
     calendar:StartTimeZone
+    item:ReminderIsSet
+    item:ReminderMinutesBeforeStart
   )
 
   # Every `t:` element `Exchange.EventNormaliser` reads off a calendar item,
@@ -38,7 +40,9 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.RequestsTest do
     "CalendarItemType" => "calendar:CalendarItemType",
     "LegacyFreeBusyStatus" => "calendar:LegacyFreeBusyStatus",
     "IsCancelled" => "calendar:IsCancelled",
-    "StartTimeZone" => "calendar:StartTimeZone"
+    "StartTimeZone" => "calendar:StartTimeZone",
+    "ReminderIsSet" => "item:ReminderIsSet",
+    "ReminderMinutesBeforeStart" => "item:ReminderMinutesBeforeStart"
   }
 
   describe "find_folder/0" do
@@ -50,6 +54,15 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.RequestsTest do
       assert xml =~ ~s(<t:BaseShape>Default</t:BaseShape>)
     end
 
+    test "asks for each folder's effective rights" do
+      assert {:ok, doc} = Requests.find_folder() |> Soap.envelope() |> Soap.parse()
+
+      assert Soap.xpath(
+               doc,
+               ~x"//m:FindFolder/m:FolderShape/t:AdditionalProperties/t:FieldURI/@FieldURI"s
+             ) == "folder:EffectiveRights"
+    end
+
     test "is well-formed XML the enveloped values read back out of" do
       assert {:ok, doc} = Requests.find_folder() |> Soap.envelope() |> Soap.parse()
 
@@ -58,6 +71,51 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.RequestsTest do
 
       assert Soap.xpath(doc, ~x"//m:ParentFolderIds/t:DistinguishedFolderId/@Id"s) ==
                "msgfolderroot"
+    end
+  end
+
+  describe "get_calendar_folder/1" do
+    test "names the default calendar of the given mailbox, with its effective rights" do
+      assert {:ok, doc} =
+               "alex@example.com"
+               |> Requests.get_calendar_folder()
+               |> Soap.envelope()
+               |> Soap.parse()
+
+      assert Soap.xpath(doc, ~x"//m:GetFolder/m:FolderIds/t:DistinguishedFolderId/@Id"s) ==
+               "calendar"
+
+      assert Soap.xpath(
+               doc,
+               ~x"//m:FolderIds/t:DistinguishedFolderId/t:Mailbox/t:EmailAddress/text()"s
+             ) == "alex@example.com"
+
+      assert Soap.xpath(
+               doc,
+               ~x"//m:GetFolder/m:FolderShape/t:AdditionalProperties/t:FieldURI/@FieldURI"s
+             ) == "folder:EffectiveRights"
+    end
+
+    test "escapes the address" do
+      xml = Requests.get_calendar_folder("a<b@example.com")
+
+      assert xml =~ "<t:EmailAddress>a&lt;b@example.com</t:EmailAddress>"
+      assert {:ok, _doc} = xml |> Soap.envelope() |> Soap.parse()
+    end
+  end
+
+  describe "resolve_names/1" do
+    test "asks the directory about the address, escaped" do
+      assert {:ok, doc} =
+               ~s(a<b&c@example.com)
+               |> Requests.resolve_names()
+               |> Soap.envelope()
+               |> Soap.parse()
+
+      assert Soap.xpath(doc, ~x"//m:ResolveNames/m:UnresolvedEntry/text()"s) ==
+               "a<b&c@example.com"
+
+      assert Soap.xpath(doc, ~x"//m:ResolveNames/@SearchScope"s) == "ActiveDirectory"
     end
   end
 
@@ -212,25 +270,6 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.RequestsTest do
 
         assert Soap.xpath(doc, ~x"//m:GetItem/m:ItemShape/t:BaseShape/text()"s) == "IdOnly"
       end
-    end
-  end
-
-  describe "create_item/2" do
-    test "builds a well-formed request from pasted text carrying characters XML forbids" do
-      spec = %{
-        summary: "Planning\vcall",
-        description: "Agenda\fsee notes\x01",
-        location: "Room\x0B 4",
-        start_time: ~U[2026-09-03 09:00:00Z],
-        end_time: ~U[2026-09-03 10:00:00Z]
-      }
-
-      assert {:ok, doc} =
-               spec |> Requests.create_item(:calendar) |> Soap.envelope() |> Soap.parse()
-
-      assert Soap.xpath(doc, ~x"//t:CalendarItem/t:Subject/text()"s) == "Planningcall"
-      assert Soap.xpath(doc, ~x"//t:CalendarItem/t:Body/text()"s) == "Agendasee notes"
-      assert Soap.xpath(doc, ~x"//t:CalendarItem/t:Location/text()"s) == "Room 4"
     end
   end
 

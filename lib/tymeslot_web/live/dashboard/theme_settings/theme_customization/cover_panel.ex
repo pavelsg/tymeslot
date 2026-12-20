@@ -3,7 +3,8 @@ defmodule TymeslotWeb.Dashboard.ThemeSettings.ThemeCustomization.CoverPanel do
   The dashboard panel for an `Options.Cover` group: the group's preset
   covers (`theme:set_option` on `cover_value`, which also drops an uploaded
   cover and so deletes its file) and an upload form making an image of the
-  organiser's own the cover (`upload_asset` into `cover_path`). It keeps no
+  organiser's own the cover (saved into `cover_path` by the upload's progress
+  callback). It keeps no
   UI state, so the `Panel` defaults for `ui/3`, `handle_ui/5` and
   `telemetry/3` stand.
   """
@@ -35,7 +36,7 @@ defmodule TymeslotWeb.Dashboard.ThemeSettings.ThemeCustomization.CoverPanel do
     >
       <div class="space-y-10">
         <div>
-          <p class="text-token-sm font-black text-tymeslot-400 uppercase tracking-widest mb-6">
+          <p class="text-token-sm font-black text-tymeslot-500 uppercase tracking-widest mb-6">
             {dgettext("dashboard_appearance", "Choose from our collection")}
           </p>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -87,7 +88,7 @@ defmodule TymeslotWeb.Dashboard.ThemeSettings.ThemeCustomization.CoverPanel do
             <div class="w-full border-t-2 border-tymeslot-100"></div>
           </div>
           <div class="relative flex justify-center text-token-sm font-black uppercase tracking-[0.2em]">
-            <span class="px-6 bg-white text-tymeslot-400">
+            <span class="px-6 bg-white text-tymeslot-500">
               {dgettext("dashboard_appearance", "Or upload your own")}
             </span>
           </div>

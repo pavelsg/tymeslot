@@ -1,6 +1,6 @@
 defmodule Tymeslot.Emails.Shared.MjmlEmail do
   @moduledoc """
-  Base MJML template for Tymeslot transactional emails (2026 redesign).
+  Base MJML template for Tymeslot transactional emails.
 
   ## Anatomy
 
@@ -21,8 +21,9 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   import Swoosh.Email
 
   alias Swoosh.Attachment
+  alias Tymeslot.AppEnv
   alias Tymeslot.Emails.Branding
-  alias Tymeslot.Emails.Shared.{AvatarHelper, Frame, Sanitise, Stage, Styles, Urls}
+  alias Tymeslot.Emails.Shared.{AvatarHelper, Frame, ReportLine, Sanitise, Stage, Styles, Urls}
   alias Tymeslot.Emails.Shared.Styles.{CSS, Tokens}
   alias Tymeslot.EmailSending.Sender
   alias Tymeslot.Mailer
@@ -142,7 +143,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   @spec from_organizer(Swoosh.Email.t(), String.t() | nil, Sender.t() | nil) :: Swoosh.Email.t()
   def from_organizer(email, name, sender \\ nil)
 
-  def from_organizer(email, _name, %Sender{kind: :user_smtp} = sender),
+  def from_organizer(email, _name, %Sender{kind: :custom_sender} = sender),
     do: from(email, {fetch_from_name(sender), fetch_from_email(sender)})
 
   def from_organizer(email, name, sender),
@@ -228,7 +229,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   def fetch_from_name(nil), do: get_config_email_setting(:from_name)
 
   defp get_config_email_setting(key) do
-    case Application.get_env(:tymeslot, :email) do
+    case AppEnv.get_env(:tymeslot, :email) do
       config when is_list(config) -> config[key]
       _other -> nil
     end
@@ -238,8 +239,9 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   Renders the full MJML document for a transactional email.
 
   `organizer_details` carries the sender identity (organizer name, avatar,
-  optional title) and, new in 2026, an optional `:intent` and `:eyebrow` to
-  drive the stage band.
+  optional title), the required `:intent` and `:eyebrow` that drive the
+  stage band, and for an email to anyone but the host the `:report_url` of
+  the footer's abuse report line (`ReportLine`).
   """
   @spec base_mjml_template(String.t(), organizer_details()) :: String.t()
   def base_mjml_template(content, organizer_details) when is_map(organizer_details) do
@@ -269,7 +271,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
       stage: Stage.stage_band(intent, stage_eyebrow, stage_title, stage_subtitle),
       header: organizer_strip(organizer_avatar, organizer_name, organizer_title),
       body: content,
-      footer: footer_strip()
+      footer: footer_strip(organizer_details[:report_url])
     })
   end
 
@@ -344,7 +346,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
     """
   end
 
-  defp footer_strip do
+  defp footer_strip(report_url) do
     """
     <mj-section
       background-color="#{Styles.canvas_soft()}"
@@ -365,6 +367,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
           <a href="#{Urls.get_app_url()}" class="wordmark email-ink-link" style="color: #{Styles.ink()}; text-decoration: none; font-weight: 800;">Tymeslot</a>
           · #{dgettext("emails", "scheduling that respects your time")}
         </mj-text>
+        #{ReportLine.mjml(report_url)}
       </mj-column>
     </mj-section>
     """

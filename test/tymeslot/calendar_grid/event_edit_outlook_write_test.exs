@@ -12,15 +12,16 @@ defmodule Tymeslot.CalendarGrid.EventEditOutlookWriteTest do
   else's event that is a lie the next sync believes: the event is read back
   as Tymeslot's, and drops off the organiser's dashboard agenda.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.Outlook.TymeslotFingerprint
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -43,14 +44,7 @@ defmodule Tymeslot.CalendarGrid.EventEditOutlookWriteTest do
   }
 
   defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
+    with_scoped_config(:tymeslot, key, module)
   end
 
   setup do
@@ -124,7 +118,7 @@ defmodule Tymeslot.CalendarGrid.EventEditOutlookWriteTest do
       event = stored_as(event, created_by_tymeslot: false, provider_metadata: @foreign_metadata)
       patch_and_capture()
 
-      assert {:ok, updated} = CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+      assert {:ok, updated} = Changes.update_event(user.id, event, %{summary: "Renamed"})
       assert updated.summary == "Renamed"
 
       assert_received {:patch, url, body}
@@ -150,7 +144,7 @@ defmodule Tymeslot.CalendarGrid.EventEditOutlookWriteTest do
       event = stored_as(event, created_by_tymeslot: true)
       patch_and_capture()
 
-      assert {:ok, _updated} = CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+      assert {:ok, _updated} = Changes.update_event(user.id, event, %{summary: "Renamed"})
 
       assert_received {:patch, _url, body}
       assert body |> Jason.decode!() |> fingerprinted?()

@@ -27,6 +27,10 @@ defmodule Tymeslot.Security.SecurityLogger do
   events carry masked emails and IP addresses, so turning the webhook on is a
   data-egress decision that belongs to the operator rather than to this module.
 
+  Each event is also handed to `Tymeslot.Security.EventBursts`, which counts a
+  few types and alerts the operator when they come in bursts. It is not a sink:
+  it stores and sends no event, only counts.
+
   Two consequences worth knowing before changing anything here:
 
   - **A field added to `additional_data` will not appear in the logs.** If it
@@ -39,9 +43,11 @@ defmodule Tymeslot.Security.SecurityLogger do
     every caller of `log_security_event/2` for the key first.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Tasks
+  alias Tymeslot.Security.EventBursts
   alias Tymeslot.Security.Token
 
   require Logger
@@ -176,11 +182,13 @@ defmodule Tymeslot.Security.SecurityLogger do
 
     Logger.log(level, "Security event", [event_type: event_type] ++ Map.to_list(canonical))
 
+    EventBursts.record(event_type, details)
+
     # Operator opt-in, off in every shipped configuration: no config file sets
     # this key. While it is false, `additional_data` has no sink at all — by
     # design, see the moduledoc. Do not "fix" that by widening the Logger
     # allowlist above without reading the caveats there first.
-    if Application.get_env(:tymeslot, :security_monitoring_enabled, false) do
+    if AppEnv.get_env(:tymeslot, :security_monitoring_enabled, false) do
       send_to_monitoring_service(
         Map.merge(canonical, %{
           event_type: event_type,
@@ -284,10 +292,9 @@ defmodule Tymeslot.Security.SecurityLogger do
   @doc """
   Logs rate limiting violations.
 
-  The identifier names the rejected attempt: an email address is carried
-  under `:email` and masked before it reaches Logger, a user id under
-  `:user_id` as-is. `nil` when the rejection identifies no account, which
-  carries neither key.
+  The identifier names the rejected attempt: an email address is carried under
+  `:email`, a user id under `:user_id` as-is. `nil` when the rejection
+  identifies no account, which carries neither key.
   """
   @spec log_rate_limit_violation(String.t() | integer() | nil, String.t(), event_metadata()) ::
           :ok
@@ -322,8 +329,7 @@ defmodule Tymeslot.Security.SecurityLogger do
   @doc """
   Logs account lockout events.
 
-  The identifier is an email address, so it is carried under `:email` and
-  masked before it reaches Logger.
+  The identifier is an email address, carried under `:email`.
   """
   @spec log_account_lockout(String.t(), String.t(), event_metadata()) :: :ok
   def log_account_lockout(identifier, lockout_type, metadata) do
@@ -428,7 +434,7 @@ defmodule Tymeslot.Security.SecurityLogger do
 
       Tasks.start_child(Tymeslot.TaskSupervisor, fn ->
         try do
-          case Application.get_env(:tymeslot, :security_monitoring_webhook) do
+          case AppEnv.get_env(:tymeslot, :security_monitoring_webhook) do
             nil ->
               Logger.debug("Security monitoring webhook not configured")
 

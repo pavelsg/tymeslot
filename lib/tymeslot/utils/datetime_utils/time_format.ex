@@ -12,8 +12,9 @@ defmodule Tymeslot.Utils.DateTimeUtils.TimeFormat do
 
   A `nil` stored value means the organiser has never touched the setting, so
   their language decides: English gets a 12-hour clock, German, French, Italian,
-  Ukrainian, Czech, Polish and Portuguese get a 24-hour one. Once they pick a format
-  in settings, that value is stored and wins regardless of language.
+  Ukrainian, Czech, Polish, Portuguese, Spanish and Dutch get a 24-hour one. Once
+  they pick a format in settings, that value is stored and wins regardless of
+  language.
 
   ## Audience
 
@@ -21,7 +22,7 @@ defmodule Tymeslot.Utils.DateTimeUtils.TimeFormat do
   grid, and the emails addressed to the organiser. Attendees never saw this
   setting and often read in a different language from the organiser, so
   attendee-facing output is formatted from the attendee's own locale via
-  `TymeslotWeb.Helpers.LocaleFormat.format_time/2`. The rule: **an explicit
+  `Tymeslot.Utils.LocaleFormat.format_time/2`. The rule: **an explicit
   preference formats the person who set it, locale convention formats everyone
   else.**
   """
@@ -30,7 +31,7 @@ defmodule Tymeslot.Utils.DateTimeUtils.TimeFormat do
 
   # The languages Tymeslot ships that write the time as "14:30". Everything
   # else, including an unknown or missing locale, reads as a 12-hour clock.
-  @twenty_four_hour_locales ~w(de fr it uk cs pl pt es)
+  @twenty_four_hour_locales ~w(de fr it uk cs pl pt pt_PT es nl)
 
   @doc "The formats a preference may store, in the order they are offered."
   @spec formats() :: [String.t()]

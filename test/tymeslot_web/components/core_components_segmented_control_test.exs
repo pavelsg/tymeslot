@@ -71,6 +71,26 @@ defmodule TymeslotWeb.Components.CoreComponentsSegmentedControlTest do
     assert attr_of(doc, "#range-7d", "phx-value-value") == []
   end
 
+  # A click sends the button's own `value` under "value", over phx-value-value,
+  # so the default parameter only arrives if the button carries it.
+  test "each button carries its option's value, for the default parameter" do
+    assigns = %{}
+
+    doc =
+      ~H"""
+      <Navigation.segmented_control id="show" value="busy" on_change="set" aria_label="Show me as">
+        <:option value="busy" label="Busy" />
+        <:option value="free" label="Free" />
+      </Navigation.segmented_control>
+      """
+      |> rendered_to_string()
+      |> Floki.parse_fragment!()
+
+    assert attr_of(doc, "#show-free", "value") == ["free"]
+    assert attr_of(doc, "#show-free", "phx-value-value") == ["free"]
+    assert attr_of(doc, "#show-busy", "value") == ["busy"]
+  end
+
   test "sends its fixed values with every option, beside the chosen one" do
     doc = render_control("30d", %{values: %{group: "background", range: "ignored"}})
 
@@ -117,5 +137,13 @@ defmodule TymeslotWeb.Components.CoreComponentsSegmentedControlTest do
     assert class =~ "overflow-x-auto"
     assert class =~ "flex-nowrap"
     assert attr_of(doc, "#range", "phx-hook") == ["ScrollStrip"]
+  end
+
+  test "every option of the default size is a 44px target on a touch screen" do
+    doc = render_control("30d")
+
+    classes = attr_of(doc, "#range button", "class")
+    assert length(classes) == 3
+    assert Enum.all?(classes, &(&1 =~ "pointer-coarse:min-h-11"))
   end
 end

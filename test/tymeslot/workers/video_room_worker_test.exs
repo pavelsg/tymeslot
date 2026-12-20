@@ -2,6 +2,7 @@ defmodule Tymeslot.Workers.VideoRoomWorkerTest do
   use Tymeslot.DataCase, async: false
 
   @moduletag :workers
+  @moduletag sync: :logger
 
   use Oban.Testing, repo: Tymeslot.Repo
   import Mox
@@ -313,20 +314,15 @@ defmodule Tymeslot.Workers.VideoRoomWorkerTest do
       assert {:error, _reason} = perform_job(VideoRoomWorker, %{"meeting_id" => meeting.id})
     end
 
-    test "handles rate limiting by generic error retry" do
+    test "snoozes a provider's 429 instead of spending an attempt on it" do
       %{meeting: meeting} = setup_video_scenario()
 
       expect(Tymeslot.HTTPClientMock, :post, fn _url, _body, _headers, _opts ->
         {:ok, %Req.Response{status: 429, body: "Too Many Requests"}}
       end)
 
-      # The 429 now surfaces from the room-creation request itself, as a
-      # structured error, rather than from the connection test that used to
-      # pre-flight it and reported a string.
-      assert {:error, {:http_error, 429, message}} =
-               perform_job(VideoRoomWorker, %{"meeting_id" => meeting.id})
-
-      assert message =~ "MiroTalk API error"
+      assert {:snooze, 60} = perform_job(VideoRoomWorker, %{"meeting_id" => meeting.id})
+      refute Repo.get!(MeetingSchema, meeting.id).video_room_id
     end
 
     test "successfully creates a Zoom video room" do
@@ -383,6 +379,12 @@ defmodule Tymeslot.Workers.VideoRoomWorkerTest do
           video_integration_id: integration.id
         )
 
+      # Booked to no calendar, so the Meet is a space of its own rather than
+      # the conference Google makes on a booking's Google event.
+      stub(Tymeslot.CalendarMock, :get_booking_integration_info, fn _meeting ->
+        {:error, :no_integration}
+      end)
+
       expect(Tymeslot.HTTPClientMock, :request, fn :post, _url, _body, _headers, _opts ->
         body = %{
           "name" => "spaces/NgPxrxVDQF8B",
@@ -424,11 +426,15 @@ defmodule Tymeslot.Workers.VideoRoomWorkerTest do
       scenario = setup_video_scenario()
 
       {:ok, webhook} =
-        Webhooks.create_webhook(scenario.user.id, %{
-          name: "Bookings",
-          url: "https://example.com/hooks/bookings",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          scenario.user.id,
+          %{
+            name: "Bookings",
+            url: "https://example.com/hooks/bookings",
+            events: ["meeting.created"]
+          },
+          recent_auth(scenario.user.id)
+        )
 
       Map.put(scenario, :webhook, webhook)
     end

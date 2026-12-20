@@ -21,6 +21,7 @@ defmodule Tymeslot.Integrations.HealthCheck.SyncGating do
   doesn't halt sync for hours.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries
 
   @default_threshold 10
@@ -31,8 +32,7 @@ defmodule Tymeslot.Integrations.HealthCheck.SyncGating do
   Returns the set of integration IDs of the given type whose health state is
   marked as having enough sustained hard failures that periodic sync should
   be skipped until the user reauthorises. The set is intended to be used as
-  a filter against the output of `list_active_page` / `list_all_active`
-  in the fallback sweep.
+  a filter against the output of `list_active_page` in the fallback sweep.
   """
   @spec paused_integration_ids(integration_type()) :: MapSet.t(integer())
   def paused_integration_ids(type) do
@@ -47,6 +47,6 @@ defmodule Tymeslot.Integrations.HealthCheck.SyncGating do
   """
   @spec threshold() :: pos_integer()
   def threshold do
-    Application.get_env(:tymeslot, :sync_pause_hard_failure_threshold, @default_threshold)
+    AppEnv.get_env(:tymeslot, :sync_pause_hard_failure_threshold, @default_threshold)
   end
 end

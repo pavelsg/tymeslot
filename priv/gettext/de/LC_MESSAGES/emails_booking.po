@@ -174,6 +174,7 @@ msgstr "Meeting beitreten"
 
 #: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #: lib/tymeslot/emails/templates/appointment_rescheduled.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
 msgid "Join Video Meeting"
 msgstr "Video-Meeting beitreten"
@@ -194,7 +195,7 @@ msgstr "Ich freue mich auf unseren Termin!"
 #: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #: lib/tymeslot/emails/templates/appointment_reminder.ex
 #: lib/tymeslot/emails/templates/meeting_end_changed.ex
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
 msgid "MEETING DETAILS:"
 msgstr "TERMIN-DETAILS:"
@@ -218,6 +219,7 @@ msgstr "Termin verschoben"
 #: lib/tymeslot/emails/templates/appointment_reminder.ex
 #: lib/tymeslot/emails/templates/appointment_rescheduled.ex
 #: lib/tymeslot/emails/templates/meeting_end_changed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting with %{name}"
 msgstr "Termin mit %{name}"
@@ -283,11 +285,6 @@ msgstr "ZAHLUNGSBELEG:"
 msgid "PAYMENT RECEIVED:"
 msgstr "ZAHLUNG ERHALTEN:"
 
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "PREPARATION REMINDERS:"
-msgstr "VORBEREITUNGSHINWEISE:"
-
 #: lib/tymeslot/emails/templates/appointment_confirmation/payment_blocks.ex
 #, elixir-autogen, elixir-format
 msgid "Payment receipt"
@@ -302,11 +299,6 @@ msgstr "Ursprünglich geplant für"
 #, elixir-autogen, elixir-format
 msgid "QUESTIONS?"
 msgstr "FRAGEN?"
-
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "QUICK PREP:"
-msgstr "KURZE VORBEREITUNG:"
 
 #: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #, elixir-autogen, elixir-format
@@ -329,6 +321,7 @@ msgid "REMINDER: the meeting is in %{time_until}"
 msgstr "ERINNERUNG: Der Termin beginnt in %{time_until}"
 
 #: lib/tymeslot/emails/templates/appointment_confirmation.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
 msgid "Ready to join when it's time?"
 msgstr "Bereit, pünktlich beizutreten?"
@@ -561,7 +554,6 @@ msgstr "Der Termin, zu dem %{organizer} Sie eingeladen hat, wurde auf eine neue 
 #: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #: lib/tymeslot/emails/templates/appointment_reminder.ex
 #: lib/tymeslot/emails/templates/appointment_rescheduled.ex
-#: lib/tymeslot/emails/templates/registration_closed.ex
 #, elixir-autogen, elixir-format
 msgid "Open in dashboard"
 msgstr "Im Dashboard öffnen"
@@ -631,61 +623,6 @@ msgstr "Gleicher Link, neue Endzeit"
 msgid "The meeting now ends at %{time}."
 msgstr "Der Termin endet jetzt um %{time}."
 
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "Agenda ready"
-msgstr "Agenda bereit"
-
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "Camera & mic ready"
-msgstr "Kamera & Mikrofon bereit"
-
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "Location confirmed"
-msgstr "Ort bestätigt"
-
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "Materials prepared"
-msgstr "Materialien vorbereitet"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "No reminder emails are scheduled for this appointment"
-msgstr "Für diesen Termin sind keine Erinnerungs-E-Mails geplant"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "Preparation reminders"
-msgstr "Vorbereitungshinweise"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "Prepare an agenda if needed"
-msgstr "Bei Bedarf eine Agenda vorbereiten"
-
-#: lib/tymeslot/emails/templates/appointment_reminder.ex
-#, elixir-autogen, elixir-format
-msgid "Quick prep"
-msgstr "Kurze Vorbereitung"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "Review any relevant materials"
-msgstr "Relevante Unterlagen durchsehen"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "Set a reminder %{time} before"
-msgstr "Eine Erinnerung %{time} vorher einstellen"
-
-#: lib/tymeslot/emails/templates/appointment_confirmation.ex
-#, elixir-autogen, elixir-format
-msgid "Test video/audio setup if virtual"
-msgstr "Video-/Audio-Einrichtung testen, falls virtuell"
-
 #: lib/tymeslot/emails/templates/appointment_confirmation/payment_blocks.ex
 #, elixir-autogen, elixir-format
 msgid "You received: %{amount} (before Stripe processing fees)"
@@ -736,86 +673,84 @@ msgstr "Hallo %{guest} - der Termin, zu dem %{organizer} Sie eingeladen hat, ste
 msgid "The meeting %{organizer} invited you to is coming up."
 msgstr "Der Termin, zu dem %{organizer} Sie eingeladen hat, steht bevor."
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/appointment_confirmation/payment_blocks.ex
 #, elixir-autogen, elixir-format
-msgid "%{count} person signed up for %{event}. Here is who is coming."
-msgid_plural "%{count} people signed up for %{event}. Here is who is coming."
-msgstr[0] "%{count} Person hat sich für %{event} angemeldet. Hier sehen Sie, wer kommt."
-msgstr[1] "%{count} Personen haben sich für %{event} angemeldet. Hier sehen Sie, wer kommt."
+msgid "For %{count} seat"
+msgid_plural "For %{count} seats"
+msgstr[0] "Für %{count} Platz"
+msgstr[1] "Für %{count} Plätze"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "%{taken} of %{count} spot taken"
-msgid_plural "%{taken} of %{count} spots taken"
-msgstr[0] "%{taken} von %{count} Platz belegt"
-msgstr[1] "%{taken} von %{count} Plätzen belegt"
+msgid "ADD IT TO YOUR CALENDAR:"
+msgstr "TERMIN IN IHREN KALENDER EINTRAGEN:"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "Company"
-msgstr "Unternehmen"
+msgid "ADD THE NEW TIME TO YOUR CALENDAR:"
+msgstr "NEUE ZEIT IN IHREN KALENDER EINTRAGEN:"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "Email"
-msgstr "E-Mail"
+msgid "Add it to your calendar"
+msgstr "Termin in Ihren Kalender eintragen"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "Guests"
-msgstr "Gäste"
+msgid "Add the new time to your calendar"
+msgstr "Neue Zeit in Ihren Kalender eintragen"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "Guests: %{guests}"
-msgstr "Gäste: %{guests}"
+msgid "Add to Google Calendar"
+msgstr "Zu Google Calendar hinzufügen"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/shared/meeting/calendar_links.ex
 #, elixir-autogen, elixir-format
-msgid "Message"
-msgstr "Nachricht"
+msgid "Add to calendar"
+msgstr "Zum Kalender hinzufügen"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #, elixir-autogen, elixir-format
-msgid "Message: %{message}"
-msgstr "Nachricht: %{message}"
+msgid "Meeting scheduled"
+msgstr "Termin angelegt"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #, elixir-autogen, elixir-format
-msgid "Name"
-msgstr "Name"
+msgid "Meeting scheduled: %{title} - %{date}"
+msgstr "Termin angelegt: %{title} – %{date}"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/appointment_confirmation.ex
 #, elixir-autogen, elixir-format
-msgid "Nobody signed up for %{event}. If it is not going ahead, you can cancel it in your dashboard."
-msgstr "Niemand hat sich für %{event} angemeldet. Falls die Veranstaltung nicht stattfindet, können Sie sie in Ihrem Dashboard absagen."
+msgid "Your meeting is set, and everyone on it is invited."
+msgstr "Ihr Termin steht, und alle Teilnehmenden sind eingeladen."
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "Participants"
-msgstr "Teilnehmer"
+msgid "Hi %{guest} - the video link for the meeting with %{organizer} wasn't ready earlier, so here it is."
+msgstr "Hallo %{guest} - der Videolink für den Termin mit %{organizer} war bisher noch nicht verfügbar, hier ist er nun."
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "Phone"
-msgstr "Telefon"
+msgid "Hi %{name} - the video link for our meeting wasn't ready earlier, so here it is."
+msgstr "Hallo %{name} - der Videolink für unseren Termin war bisher noch nicht verfügbar, hier ist er nun."
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "Registration closed"
-msgstr "Anmeldung geschlossen"
+msgid "The time hasn't changed. Open the attached calendar file to add the link to your calendar entry."
+msgstr "Die Zeit bleibt unverändert. Öffnen Sie die angehängte Kalenderdatei, um den Link in Ihren Kalendereintrag zu übernehmen."
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "Registration closed: %{event} - %{date}"
-msgstr "Anmeldung geschlossen: %{event} - %{date}"
+msgid "Video link"
+msgstr "Videolink"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "Registration has closed"
-msgstr "Die Anmeldung ist geschlossen"
+msgid "Your video link - %{date} with %{name}"
+msgstr "Ihr Videolink – %{date} mit %{name}"
 
-#: lib/tymeslot/emails/templates/registration_closed.ex
+#: lib/tymeslot/emails/templates/video_link_ready.ex
 #, elixir-autogen, elixir-format
-msgid "The list is also attached as a CSV file for a spreadsheet."
-msgstr "Die Liste hängt zusätzlich als CSV-Datei für eine Tabellenkalkulation an."
+msgid "Your video link is ready."
+msgstr "Ihr Videolink ist bereit."

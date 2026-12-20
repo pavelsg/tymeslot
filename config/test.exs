@@ -3,8 +3,22 @@ import Config
 # Configure environment
 config :tymeslot, environment: :test, video_room_backoff_base_ms: 0
 
-# Lets a test freeze the clock a mounted LiveView reads (see Tymeslot.Clock).
-config :tymeslot, :clock_follows_callers, true
+# The verify-email resend countdown is driven by tests sending its tick
+# message; a real one-second tick firing alongside makes counts flaky.
+config :tymeslot, :verification_resend_tick_ms, :timer.hours(1)
+
+# Scopes app env overrides, rate-limit buckets and the frozen clock to the
+# test that owns a process, so tests touching them can run concurrently (see
+# Tymeslot.ProcessScope).
+config :tymeslot, :process_scoped_test_state, true
+
+# A booking page refreshes on the first seat update in a quiet period and
+# coalesces the rest of the window into one trailing refresh. The window is
+# measured from before the first refresh's refetch, which a loaded machine
+# can stretch past the production half second, so a burst a test sends
+# straight after would be taken for a new quiet period. No test waits for
+# the trailing refresh itself.
+config :tymeslot, :seat_update_debounce_ms, :timer.minutes(1)
 
 # Reduce bcrypt cost for tests — default log_rounds (12) adds ~200-400ms per
 # password hash, which compounds across hundreds of factory user inserts.
@@ -21,8 +35,10 @@ config :tymeslot, :poll_email_limits,
   per_recipient_day: 1_000,
   link_requests_per_poll_hour: 1_000
 
-# Core uses Tymeslot.PubSub in tests
-config :tymeslot, :pubsub_name, Tymeslot.PubSub
+# Accounts younger than this are `:new` (Tymeslot.AccountLimits.AccountStanding),
+# so the suite exercises the tightest sending budget a deployment can set.
+# AccountStandingTest covers the default of none.
+config :tymeslot, :new_account_days, 7
 
 # Force core router for tests
 config :tymeslot, :router, TymeslotWeb.Router
@@ -107,6 +123,17 @@ config :tymeslot,
        :upload_directory,
        Path.join(System.tmp_dir!(), "tymeslot_test_uploads#{test_run_suffix}")
 
+# Where ExUnit records failed tests for `mix test --failed`. Partitions running
+# side by side would overwrite one shared manifest, so a partitioned run names
+# one per partition in MIX_TEST_FAILURES_MANIFEST and gathers them into this
+# default afterwards (Tymeslot.Precommit.FailedTests, which holds the same
+# default path). Relative to the project being tested, which in the SaaS
+# build, importing this file, is the SaaS repository.
+config :ex_unit,
+  failures_manifest_path:
+    System.get_env("MIX_TEST_FAILURES_MANIFEST") ||
+      Path.expand("_build/test/.mix_test_failures")
+
 config :tymeslot, TymeslotWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}, port: String.to_integer(System.get_env("TEST_PORT") || "4002")],
   url: [
@@ -121,6 +148,15 @@ config :tymeslot, TymeslotWeb.Endpoint,
   session_signing_salt: "test_session_signing_salt",
   server: false
 
+# Cheap proof-of-work so tests solve challenges instantly: Argon2's smallest
+# memory, and one pass (two for "high", so the presets stay distinguishable).
+# Enough verification slots that async tests verifying at once never find
+# them all taken.
+config :tymeslot, Tymeslot.Captcha.Altcha,
+  costs: %{"low" => 1, "standard" => 1, "high" => 2},
+  memory_cost: 8,
+  max_concurrent_verifications: 64
+
 # Data-at-rest encryption key, decoupled from SECRET_KEY_BASE. A fixed default is
 # used in test; production supplies DATA_ENCRYPTION_KEY via runtime.exs.
 config :tymeslot, Tymeslot.Security.Encryption,
@@ -131,12 +167,25 @@ config :tymeslot, Tymeslot.Security.Encryption,
 # Configure the database.
 # An async test holds exactly one sandbox connection for its whole lifetime
 # (see Tymeslot.DataCase.setup_sandbox/1), so the pool is the hard ceiling on
-# suite parallelism: `max_cases` can never usefully exceed it. Sizing it one
-# per scheduler plus a small margin lets Tymeslot.Test.SuiteConfig derive a
-# `max_cases` that actually fills the machine, while the floor keeps small
-# hosts at the previous fixed value rather than below it. TEST_DB_POOL_SIZE
-# overrides it.
-default_pool_size = max(System.schedulers_online() + 4, 10)
+# suite parallelism: Tymeslot.Test.SuiteConfig derives `max_cases` as
+# `min(2 * schedulers, pool_size - 2)`, keeping two connections spare for
+# checkouts made outside a case's own. The pool is therefore sized from the
+# cases a run is meant to have: two per scheduler on a small host, and one per
+# scheduler plus two (at least eight) on a larger one, where Postgres rather
+# than the schedulers is what binds. Every pool connection is opened at boot,
+# so a larger pool would only hold idle connections, once per test partition.
+#
+# The floor is for the synchronous race tests (Tymeslot.Test.RaceConductor):
+# each contender commits on a connection of its own while the test holds its
+# sandbox one, and the conductor checks out one more to count the contenders
+# waiting on a lock. The largest race has five contenders, so seven at once,
+# and a race left queueing for the pool can never reach the point it is
+# staged at; the floor leaves headroom above that.
+#
+# TEST_DB_POOL_SIZE overrides it; `max_cases` then follows the override.
+schedulers = System.schedulers_online()
+async_cases = min(2 * schedulers, max(schedulers + 2, 8))
+default_pool_size = max(async_cases + 2, 10)
 
 test_pool_size =
   case System.get_env("TEST_DB_POOL_SIZE") do
@@ -168,7 +217,12 @@ config :tymeslot, Tymeslot.Repo,
   # the same reason: a case that queues repeatedly can exhaust the 60_000 ms
   # default and surface it as a confusing "owner exited" error instead.
   timeout: 30_000,
-  ownership_timeout: 120_000
+  ownership_timeout: 120_000,
+  # Test data is thrown away, so a commit need not wait for its WAL flush. The
+  # commits that remain (race-test contenders, unboxed runs, migrations) then
+  # release their locks without a disk round trip. Per connection, so the dev
+  # databases in the same cluster keep full durability.
+  parameters: [synchronous_commit: "off"]
 
 # Configure Oban for testing
 # Queues are loaded at runtime in application.ex from :oban_queues config
@@ -216,19 +270,17 @@ config :tymeslot, :teams_oauth_helper, Tymeslot.TeamsOAuthHelperMock
 config :tymeslot, :zoom_oauth_helper, Tymeslot.ZoomOAuthHelperMock
 config :tymeslot, :http_client_module, Tymeslot.HTTPClientMock
 config :tymeslot, :req_test_plug, {Req.Test, :tymeslot_http}
-config :tymeslot, :email_service, Tymeslot.EmailServiceMock
 config :tymeslot, :transcoder, Tymeslot.Media.TranscoderMock
 config :tymeslot, :health_check_module, Tymeslot.Integrations.HealthCheckMock
 
-# Flag a CalDAV integration on the first rejected sync, as before the
-# threshold existed, so tests about what flagging does need not first fail
-# the sync three times. The threshold itself is tested with its own value.
-config :tymeslot, :caldav_reauth_after_failed_cycles, 1
+# Further stubs `TestMocks.setup_subscription_mocks/1` runs, as
+# `{module, function}` pairs called with its opts. None for Core alone.
+config :tymeslot, :test_subscription_mock_hooks, []
 
-# MiroTalk test configuration
-config :tymeslot, :mirotalk_api,
-  api_key: "test-api-key",
-  base_url: "https://test.mirotalk.com"
+# Flag a CalDAV integration on the first rejected sync, so tests about what
+# flagging does need not first fail the sync three times. The threshold itself
+# is tested with its own value.
+config :tymeslot, :caldav_reauth_after_failed_cycles, 1
 
 # Configure email settings for test
 from_email = System.get_env("EMAIL_FROM_ADDRESS") || "hello@tymeslot.app"
@@ -236,16 +288,8 @@ from_email = System.get_env("EMAIL_FROM_ADDRESS") || "hello@tymeslot.app"
 config :tymeslot, :email,
   from_name: System.get_env("EMAIL_FROM_NAME") || "Tymeslot",
   from_email: from_email,
-  support_email: System.get_env("EMAIL_SUPPORT_ADDRESS") || from_email,
   contact_recipient: System.get_env("EMAIL_CONTACT_RECIPIENT") || from_email,
   domain: System.get_env("PHX_HOST") || "tymeslot.app"
-
-# Configure radicale for test
-config :tymeslot, :radicale,
-  url: "http://localhost:5232",
-  username: "test",
-  password: "test",
-  calendar_path: "/test/calendar.ics/"
 
 # Every SSO provider off, whatever the shell exports: config/runtime.exs
 # does not read ENABLE_*_AUTH in test. Tests that need a provider on set
@@ -289,6 +333,7 @@ config :tymeslot, :video_providers, %{
   kmeet: [enabled: true],
   jitsi: [enabled: true],
   nextcloud_talk: [enabled: true],
+  whereby: [enabled: true],
   custom: [enabled: true]
 }
 
@@ -307,52 +352,60 @@ config :tymeslot, :calendar_providers, %{
   debug: [enabled: false]
 }
 
-# Configure reCAPTCHA for tests
-config :tymeslot, :recaptcha, signup_enabled: false, booking_enabled: false
+# Bot protection is off in tests unless a test turns it on
+# Tests that exercise a provider set it themselves.
+config :tymeslot, :captcha, signup_enabled: false, booking_enabled: false, provider: "none"
 
-# Payment system configuration for tests
-config :tymeslot, :stripe_provider, Tymeslot.Payments.StripeMock
-config :tymeslot, :subscription_manager, Tymeslot.Payments.SubscriptionManagerMock
+# The time-to-submit check is off in tests, which submit forms the moment they
+# render; tests of the check turn it on themselves.
+config :tymeslot, Tymeslot.Security.SubmitTiming, min_ms: 0
 
-config :tymeslot, :stripe_adapter, Tymeslot.MeetingPayments.StripeAdapterMock
+# The browser suite signs up in headless Chromium, so headless browsers are let
+# through in tests; tests of the check turn it on themselves.
+config :tymeslot, refuse_headless_signups: false
+
 config :tymeslot, :stripe_connect_client_id, "ca_test"
-config :tymeslot, :show_branding, true
 
-# Pricing configuration for tests
-config :tymeslot, :pricing,
-  pro_monthly_cents: 500,
-  pro_annual_cents: 5000
+# Stripe calls go to their own Req.Test stub, never retry with a delay, and
+# name their operation in a header the test stubs match on.
+config :tymeslot, Tymeslot.Integrations.Stripe,
+  retry_base_ms: 0,
+  req_options: [plug: {Req.Test, Tymeslot.Integrations.Stripe}],
+  tag_requests: true
 
-# Health check timeouts for faster testing
-config :tymeslot, Tymeslot.Integrations.HealthCheck,
-  yield_timeout: 100,
-  stream_timeout: 200
+config :tymeslot, show_branding: true, branding_policy: Tymeslot.Branding.PolicyMock
 
-# Wallaby E2E browser test configuration
-# otp_app + ecto_repos let Wallaby.Feature auto-checkout the sandbox and pass
-# the token in request headers so Phoenix.Ecto.SQL.Sandbox can allow the browser
-# request process to share the test's DB connection.
-# base_url is set dynamically in test_helper.exs via TymeslotWeb.Endpoint.url/0
-# so it respects the TEST_PORT env var.
-# Failure screenshots go to the system temp directory, not into the checkout:
-# they are disposable artefacts of a failed run, and writing them under test/
-# left untracked PNGs behind after every red e2e run. Wallaby mkdir_p's the
-# directory itself, so nothing has to create it.
-# CHROME_BINARY names the browser on machines without the snap, as in SaaS.
-# Wallaby's own lookup of google-chrome on PATH does not help: a configured
-# binary replaces whatever it found, even when the path does not exist.
-config :wallaby,
+# Browser suite (PhoenixTest.Playwright). otp_app names the app whose
+# ecto_repos the case checks out; it passes the sandbox metadata to the
+# browser in the user agent, so Phoenix.Ecto.SQL.Sandbox in the endpoint can
+# route the browser's requests to the test's connection. base_url is set in
+# test_helper.exs from TymeslotWeb.Endpoint.url/0, so it follows TEST_PORT.
+#
+# The Playwright driver and the Chromium build it drives come from
+# assets/node_modules (`npm ci` in assets/, then `npx playwright install
+# chromium`); `mix test.e2e` does both when they are missing. Screenshots and
+# traces, which a test asks for with `@tag screenshot: true` or
+# `@tag trace: true`, go to the system temp directory rather than into the
+# checkout, where they would be left behind as untracked files. On CI every
+# test records a trace, which is what the workflow's failure artefacts upload
+# (there is no screenshot-on-failure mode); local runs record none unless a
+# test asks. The timeout applies to every action and every waiting assertion.
+config :phoenix_test,
   otp_app: :tymeslot,
-  ecto_repos: [Tymeslot.Repo],
-  driver: Wallaby.Chrome,
-  screenshot_on_failure: true,
-  screenshot_dir: Path.join(System.tmp_dir!(), "tymeslot-screenshots"),
-  chromedriver: [
-    headless: true,
-    binary:
-      System.get_env("CHROME_BINARY", "/snap/chromium/current/usr/lib/chromium-browser/chrome")
+  endpoint: TymeslotWeb.Endpoint,
+  playwright: [
+    assets_dir: Path.expand("../assets", __DIR__),
+    timeout: 5_000,
+    js_logger: TymeslotWeb.E2E.ConsoleLog,
+    trace: System.get_env("CI") == "true",
+    screenshot_dir: Path.join(System.tmp_dir!(), "tymeslot-screenshots"),
+    trace_dir: Path.join(System.tmp_dir!(), "tymeslot-traces")
   ]
 
 # A calendar grid write guardian left driving after its test's LiveView has
 # gone gives up on writes that never answer within seconds, not minutes.
-config :tymeslot, Tymeslot.CalendarGrid.WriteGuardian, drain_timeout: 3_000
+# `LeftoverProcesses` kills a test's guardians when it ends, so this only
+# has to outlast the longest stretch a test holds a write unanswered, on a
+# loaded machine too: a guardian that gives up early releases the events it
+# lends, and the lending tests then see a kept edit start too soon.
+config :tymeslot, Tymeslot.CalendarGrid.WriteGuardian, drain_timeout: 30_000

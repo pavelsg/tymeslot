@@ -127,7 +127,9 @@ defmodule TymeslotWeb.Components.FlagHelpers do
     "cs" => :cze,
     "pl" => :pol,
     "pt" => :bra,
-    "es" => :esp
+    "pt_PT" => :prt,
+    "es" => :esp,
+    "nl" => :nld
   }
 
   defp locale_to_country_code(locale), do: Map.get(@locale_countries, locale)

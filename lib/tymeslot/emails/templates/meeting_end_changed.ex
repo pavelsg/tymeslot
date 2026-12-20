@@ -18,7 +18,7 @@ defmodule Tymeslot.Emails.Templates.MeetingEndChanged do
   import Swoosh.Email
 
   alias Tymeslot.Emails.RecipientLocale
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   alias Tymeslot.Emails.Shared.{
     Callouts,
@@ -26,12 +26,14 @@ defmodule Tymeslot.Emails.Templates.MeetingEndChanged do
     JoinUrl,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     TemplateHelper,
     Text,
     TextBodyHelper
   }
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   @intent :alert
 
@@ -94,6 +96,7 @@ defmodule Tymeslot.Emails.Templates.MeetingEndChanged do
   end
 
   defp email(recipient, audience, appointment_details, locale, {intro, video_url}) do
+    report_url = ReportLine.url(appointment_details)
     {to, from} = end_times(appointment_details, locale)
 
     meeting_details = TemplateHelper.attendee_meeting_details(appointment_details, audience)
@@ -114,6 +117,7 @@ defmodule Tymeslot.Emails.Templates.MeetingEndChanged do
 
     header =
       TemplateHelper.build_organizer_details(appointment_details,
+        report_url: report_url,
         intent: @intent,
         eyebrow: dgettext("emails_booking", "New end time"),
         stage_title: dgettext("emails_booking", "The meeting now ends at %{time}.", time: to),
@@ -136,6 +140,7 @@ defmodule Tymeslot.Emails.Templates.MeetingEndChanged do
     |> text_body(
       text_body(appointment_details, meeting_details, intro, {to, from}, video_url, locale)
     )
+    |> ReportLine.put_text(report_url)
     |> attachment(
       IcsGenerator.generate_ics_update_attachment(
         appointment_details,

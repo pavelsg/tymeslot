@@ -33,7 +33,20 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   `Tymeslot.CalendarGrid.ProviderPayload`: timing (dates for an all-day
   event), description, location, attendees, reminders and colour. A video
   link travels in the description it was written into, and the cached link
-  and video integration are carried onto the destination's row.
+  and video integration are carried onto the destination's row. The colour
+  the organiser chose in Tymeslot is an override keyed by the event's uid, so
+  it is moved to the new one (`ColourOverrides.move_event_colour/3`), or
+  copied when the original could not be deleted and stays on its calendar
+  (`ColourOverrides.copy_event_colour/3`).
+
+  An Exchange item's notes are not in the cache, so they are read from the
+  server before anything is written, and the move is refused when they cannot
+  be: the original is deleted at the end of it, and the notes with it.
+
+  The reminders are those the destination keeps
+  (`CreateParams.fit_reminders/2`): one notification on Outlook or Exchange,
+  at most `CreateParams.max_reminders/0` elsewhere. The create and the cached
+  row get the same list, so the panel shows what the destination holds.
 
   ## Recurring events
 
@@ -44,7 +57,7 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   member is therefore a move of the whole series, which
   `Tymeslot.CalendarGrid.SeriesTransfer` does on Google, Outlook and the
   CalDAV family. Whether an event is a member is read off its cached row,
-  as a delete reads it (`Tymeslot.CalendarGrid.Occurrence.cached_row/1`),
+  as a delete reads it (`Tymeslot.Integrations.Calendar.Recurrence.Occurrence.cached_row/1`),
   since the event handed in may be an optimistic copy.
 
   An occurrence edited on its own needs its own check on the iCalendar
@@ -61,18 +74,23 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   """
 
   alias Tymeslot.Availability
+  alias Tymeslot.CalendarGrid.CreateParams
+  alias Tymeslot.CalendarGrid.EditGuard
   alias Tymeslot.CalendarGrid.EventVideoRooms
-  alias Tymeslot.CalendarGrid.Occurrence
+  alias Tymeslot.CalendarGrid.ExchangeItem
   alias Tymeslot.CalendarGrid.ProviderPayload
   alias Tymeslot.CalendarGrid.SeriesTransfer
   alias Tymeslot.Clock
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar
+  alias Tymeslot.Integrations.Calendar.ColourOverrides
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.Defaults
   alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
   alias Tymeslot.Integrations.Calendar.ICalBuilder
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
+  alias Tymeslot.Integrations.Calendar.Recurrence.Occurrence
+  alias Tymeslot.Integrations.Calendar.Reminder
 
   require Logger
 
@@ -130,6 +148,40 @@ defmodule Tymeslot.CalendarGrid.EventMove do
     do: event |> Occurrence.cached_row() |> SeriesTransfer.notes(integration)
 
   @doc """
+  Whether a calendar of `integration` keeps every reminder `event` has, so a
+  move there carries them all (`CreateParams.fit_reminders/2`). Outlook and
+  Exchange keep one notification, so an event with more, or with an email
+  reminder, loses the rest when it moves there. A series always keeps them:
+  it moves only within its provider's family, copied as the provider holds
+  it (`SeriesTransfer`). Reads the cached row, as `move_event/3` does.
+  """
+  @spec keeps_reminders?(map(), map()) :: boolean()
+  def keeps_reminders?(event, %{provider: provider}) do
+    stored = Occurrence.cached_row(event)
+
+    case movable(stored) do
+      {:ok, :series} ->
+        true
+
+      _single_or_refused ->
+        reminders = Map.get(stored, :reminders)
+        fit_reminders(reminders, provider) == reminders
+    end
+  end
+
+  # `reminders` as a calendar of `provider` keeps them, left exactly as they
+  # are when it keeps them all: a cached list is string-keyed, and is only
+  # rewritten in the canonical shape when something had to go.
+  defp fit_reminders(reminders, provider) do
+    normalised = reminders |> List.wrap() |> Enum.map(&Reminder.normalise/1)
+
+    case CreateParams.fit_reminders(normalised, provider) do
+      ^normalised -> reminders
+      fitted -> fitted
+    end
+  end
+
+  @doc """
   Moves `event` to `destination`'s integration, on the calendar named by
   `:calendar_id` or that integration's default when it is `nil`. A member
   of a series moves the whole series (see
@@ -145,7 +197,10 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   `{:error, reason}`, with nothing written anywhere, when the event cannot be
   moved or the destination refused it, including
   `{:error, :no_destination_calendar}` when the destination integration has no
-  calendar to write to.
+  calendar to write to. An event `EditGuard.write_gates/3` refuses as a
+  change of timing is refused with its reason before anything else: one not
+  on a writable calendar of the organiser's own, the calendar copy of a
+  booking, or one held by live seats.
   """
   @spec move_event(pos_integer(), map(), destination()) ::
           {:ok, moved()}
@@ -157,19 +212,62 @@ defmodule Tymeslot.CalendarGrid.EventMove do
              | :invalid_timing
              | term()}
   def move_event(user_id, event, destination) do
-    stored = Occurrence.cached_row(event)
+    with :ok <- EditGuard.write_gates(user_id, event, :timing) do
+      stored = Occurrence.cached_row(event)
 
-    case movable(stored) do
-      :ok -> move_single(user_id, event, stored, destination)
-      {:ok, :series} -> SeriesTransfer.move(user_id, stored, destination)
-      {:error, _reason} = refused -> refused
+      case movable(stored) do
+        :ok -> move_single(user_id, event, stored, destination)
+        {:ok, :series} -> SeriesTransfer.move(user_id, stored, destination)
+        {:error, _reason} = refused -> refused
+      end
     end
   end
+
+  @doc """
+  `move_event/3`, answered in the shape a calendar LiveView and its
+  `Tymeslot.CalendarGrid.WriteGuardian` read a move's result in, the
+  message `{:event_move_result, result}`: `{:ok, keyword}` with the moved
+  event's `:uid` and `:integration_id`, the `:source` note `move_event/3`
+  gave (or `nil`), and the `:original_event`; or `{:error, keyword}` with
+  the `:original_event` and the `:reason`.
+
+  `series_to` is the destination calendar's name for a whole series' move,
+  `nil` for a single event. It rides along as `:series_to`, which tells the
+  guardian a series was held for the move and the calendars which toast to
+  show.
+  """
+  @spec reported(pos_integer(), map(), destination(), String.t() | nil) ::
+          {:ok, keyword()} | {:error, keyword()}
+  def reported(user_id, event, destination, series_to) do
+    case move_event(user_id, event, destination) do
+      {:ok, moved} ->
+        {:ok,
+         [
+           uid: moved.uid,
+           integration_id: moved.integration_id,
+           source: moved[:source],
+           original_event: event
+         ] ++ series(series_to)}
+
+      {:error, reason} ->
+        {:error, [original_event: event, reason: reason] ++ series(series_to)}
+    end
+  end
+
+  @doc "What a move of `event` answers when its task crashes, in `reported/4`'s shape."
+  @spec crash_report(map(), String.t() | nil) :: {:error, keyword()}
+  def crash_report(event, series_to),
+    do: {:error, [original_event: event, reason: :crashed] ++ series(series_to)}
+
+  defp series(nil), do: []
+  defp series(calendar), do: [series_to: calendar]
 
   defp move_single(user_id, event, stored, %{integration: integration} = destination) do
     moved = moved_event(event, stored, integration, Map.get(destination, :calendar_id))
 
     with :ok <- ensure_destination(moved),
+         {:ok, %{description: description}} <- ExchangeItem.with_notes(user_id, event),
+         moved = %{moved | description: description},
          {:ok, payload} <- ProviderPayload.from_event(moved),
          {:ok, created} <- create_on_destination(user_id, moved, payload) do
       settle_move(user_id, event, moved, created)
@@ -180,7 +278,7 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   # nothing from here on may report that it was not moved: a raise past this
   # point is reported as `source: :unknown`, since the original may or may not
   # have been deleted by then. A raise before the create returned escapes to
-  # the caller as before, where "nothing moved" is the truth.
+  # the caller, where "nothing moved" is the truth.
   defp settle_move(user_id, event, moved, %CreatedEvent{} = created) do
     integration_id = moved.calendar_integration_id
     cached_uid = CreatedEvent.cache_uid(created) || moved.uid
@@ -219,16 +317,31 @@ defmodule Tymeslot.CalendarGrid.EventMove do
     # Cached under the key the destination's sync will look the event up by,
     # so the next sync updates this row instead of adding a second one.
     cache_destination(%{moved | uid: cached_uid}, created)
+    source = remove_source(user_id, event)
+    carry_colour(user_id, event, {moved.calendar_integration_id, cached_uid}, source)
     result = %{uid: cached_uid, integration_id: moved.calendar_integration_id}
-
-    result =
-      case remove_source(user_id, event) do
-        :removed -> result
-        left -> Map.put(result, :source, left)
-      end
+    result = if source == :removed, do: result, else: Map.put(result, :source, source)
 
     Availability.changed(user_id)
     {:ok, result}
+  end
+
+  # Carried once the source's fate is known: an original left behind on its
+  # calendar keeps its colour beside the copy's, while one deleted, or queued
+  # to be, gives its colour up. A colour that cannot follow is logged, never a
+  # reason to leave the original in place.
+  defp carry_colour(user_id, event, to, source) do
+    from = {event.calendar_integration_id, event.uid}
+
+    if source == :left_behind,
+      do: ColourOverrides.copy_event_colour(user_id, from, to),
+      else: ColourOverrides.move_event_colour(user_id, from, to)
+  rescue
+    error ->
+      Logger.warning("Moved calendar event lost its chosen colour",
+        calendar_integration_id: event.calendar_integration_id,
+        reason: failure_label(:error, error)
+      )
   end
 
   # The exception's type, never its message: a failed match carries the row
@@ -252,6 +365,7 @@ defmodule Tymeslot.CalendarGrid.EventMove do
       | uid: ICalBuilder.generate_uid(if(owned?, do: :tymeslot, else: :foreign)),
         calendar_integration_id: integration.id,
         provider: integration.provider,
+        reminders: fit_reminders(event.reminders, integration.provider),
         provider_calendar_id: destination_calendar_id(integration, calendar_id),
         provider_event_id: nil
     }
@@ -264,9 +378,9 @@ defmodule Tymeslot.CalendarGrid.EventMove do
   all, every collection is read-only, or none is selected.
   """
   @spec destination_calendar_id(map(), String.t() | nil) :: String.t() | nil
-  # The chosen calendar first, for every provider: CalDAV writes now honour
-  # `event_data[:calendar_id]` when it names a writable collection, so filing
-  # the row under the booking collection regardless is no longer the truth.
+  # The chosen calendar first, for every provider: CalDAV writes honour
+  # `event_data[:calendar_id]` when it names a writable collection, so the row
+  # is filed under the chosen collection, not the booking one.
   # `booking_calendar_path/1` resolves nothing when the stored booking calendar
   # id matches no discovered collection, which is the state a rediscovery
   # leaves behind; the move then goes to the first writable collection, which
@@ -323,14 +437,15 @@ defmodule Tymeslot.CalendarGrid.EventMove do
         synced_at: Clock.utc_now()
       })
 
-    {:ok, _count} = ProviderCalendarEventQueries.upsert_batch([row])
+    {:ok, _count} = ProviderCalendarEventQueries.upsert_batch([ExchangeItem.put_role(row)])
     :ok
   end
 
   defp remove_source(user_id, event) do
-    # The source's own calendar, not the integration's default: a move away
-    # from a secondary Google or Outlook calendar used to address the default
-    # one and 404, leaving the original behind beside the copy.
+    # The source's own calendar, not the integration's default: the event
+    # lives on its source calendar, which on a secondary Google or Outlook
+    # calendar is not the default, so addressing the default would 404 and
+    # leave the original behind beside the copy.
     opts =
       Enum.reject(
         [provider_event_id: event.provider_event_id, calendar_id: event.provider_calendar_id],
@@ -341,6 +456,8 @@ defmodule Tymeslot.CalendarGrid.EventMove do
 
     case CalendarEvents.delete_event(event.uid, context, opts) do
       :ok ->
+        ExchangeItem.free_old_time(event)
+
         {:ok, _deleted} =
           ProviderCalendarEventQueries.delete_by_uid(event.calendar_integration_id, event.uid)
 

@@ -1,5 +1,5 @@
 defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :payments
@@ -12,7 +12,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
   import Ecto.Query, only: [from: 2]
   import Tymeslot.Factory
 
-  alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.Checkout
   alias Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpired
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
@@ -155,7 +155,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
         })
 
       assert :ok = CheckoutSessionExpired.handle(event)
-      assert_receive :expired, 1_000
+      assert_receive :expired
     end
 
     # An organiser can cancel a booking still awaiting payment, and that
@@ -172,7 +172,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
           stripe_checkout_session_id: "cs_CANCELLED_PENDING"
         )
 
-      Phoenix.PubSub.subscribe(Tymeslot.PubSub, MeetingPayments.payment_topic(meeting.id))
+      Phoenix.PubSub.subscribe(Tymeslot.PubSub, Checkout.payment_topic(meeting.id))
 
       event =
         expired_event("evt_CANCELLED_PENDING", %{
@@ -181,7 +181,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
         })
 
       assert :ok = CheckoutSessionExpired.handle(event)
-      assert_receive :expired, 1_000
+      assert_receive :expired
 
       assert Repo.reload!(bp).status == :failed
       assert {:ok, %{status: :cancelled}} = MeetingQueries.get_meeting(meeting.id)
@@ -210,7 +210,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionExpiredTest do
       assert :ok = CheckoutSessionExpired.handle(expired_event("evt_FAILED_HELD", object))
 
       assert {:ok, %{status: :expired}} = MeetingQueries.get_meeting(meeting.id)
-      assert_receive :expired, 1_000
+      assert_receive :expired
 
       reloaded = Repo.reload!(bp)
       assert reloaded.status == :failed

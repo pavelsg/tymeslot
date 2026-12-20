@@ -10,6 +10,11 @@ defmodule Tymeslot.Emails.EmailServiceBehaviour do
               {:ok, any()} | {:error, any()}
   @callback send_booking_request_received(struct()) :: {:ok, any()} | {:error, any()}
   @callback send_booking_request_received(struct(), keyword()) :: {:ok, any()} | {:error, any()}
+  @callback send_booking_email_verification(struct(), String.t()) ::
+              {:ok, any()} | {:error, any()}
+
+  @callback send_seat_email_verification(struct(), struct(), String.t()) ::
+              {:ok, any()} | {:error, any()}
 
   @callback send_booking_approval_request(atom(), struct(), map(), String.t(), keyword()) ::
               {:ok, any()} | {:error, any()}
@@ -27,10 +32,18 @@ defmodule Tymeslot.Emails.EmailServiceBehaviour do
   @callback send_seat_reschedule_to_participant(String.t(), appointment_details(), map()) ::
               {:ok, any()} | {:error, any()}
   @callback send_seat_update_to_organizer(
-              :booked | :cancelled | :moved,
+              :booked | :revived | :cancelled | :moved,
               String.t(),
               appointment_details()
             ) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_series_confirmation(:attendee | :organizer, String.t(), map()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_series_cancellation(:attendee | :organizer, String.t(), map()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_series_request(:attendee | :organizer, String.t(), map()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_series_request_outcome(:declined | :expired, String.t(), map()) ::
               {:ok, any()} | {:error, any()}
   @callback send_registration_closed(
               String.t(),
@@ -42,11 +55,13 @@ defmodule Tymeslot.Emails.EmailServiceBehaviour do
               {:ok, any()} | {:error, any()}
   @callback send_guest_cancellation(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
-  @callback send_appointment_confirmations(appointment_details()) ::
-              {{:ok, any()} | {:error, any()}, {:ok, any()} | {:error, any()}}
   @callback send_reschedule_email_to_organizer(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
   @callback send_reschedule_email_to_attendee(String.t(), appointment_details()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_video_link_to_attendee(String.t(), appointment_details()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_guest_video_link(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
   @callback send_end_change_to_attendee(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
@@ -60,8 +75,6 @@ defmodule Tymeslot.Emails.EmailServiceBehaviour do
               {:ok, any()} | {:error, any()}
   @callback send_appointment_reminder_to_attendee(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
-  @callback send_appointment_reminders(appointment_details(), String.t()) ::
-              {{:ok, any()} | {:error, any()}, {:ok, any()} | {:error, any()}}
   @callback send_cancellation_email_to_attendee(String.t(), appointment_details()) ::
               {:ok, any()} | {:error, any()}
   @callback send_cancellation_email_to_organizer(String.t(), appointment_details()) ::
@@ -83,9 +96,16 @@ defmodule Tymeslot.Emails.EmailServiceBehaviour do
               {:ok, any()} | {:error, any()}
   @callback send_email_change_notification(user_map(), String.t()) ::
               {:ok, any()} | {:error, any()}
+  @callback send_custom_sender_failing(user_map(), String.t()) :: {:ok, any()} | {:error, any()}
+  @callback send_bookings_refused_by_sending_limit(user_map()) :: {:ok, any()} | {:error, any()}
+  @callback send_custom_sender_changed(user_map(), String.t(), DateTime.t()) ::
+              {:ok, any()} | {:error, any()}
   @callback send_email_change_confirmations(user_map(), String.t(), String.t()) ::
               {{:ok, any()} | {:error, any()}, {:ok, any()} | {:error, any()}}
   @callback send_reschedule_request(map()) :: {:ok, any()} | {:error, any()}
+  @callback send_reschedule_request_unanswered(map(), String.t()) ::
+              {:ok, any()} | {:error, any()}
+  @callback send_reschedule_request_lapsed(map()) :: {:ok, any()} | {:error, any()}
   @callback send_integration_unhealthy_notification(
               user_map(),
               %{required(:provider) => atom(), optional(atom()) => term()},

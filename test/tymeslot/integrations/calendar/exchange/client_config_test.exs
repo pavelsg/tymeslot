@@ -1,11 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.Exchange.ClientConfigTest do
-  # async: false because `Tymeslot.HttpTransportCase` (behind `ExchangeCase`)
-  # points the global `:http_client_module` at the real HTTP client for the
-  # duration of the module. That is application env, not process state, so an
-  # async module running it takes the Mox stub away from every other async
-  # test running beside it. Every other user of these templates is sync for
-  # the same reason.
-  use Tymeslot.ExchangeCase, async: false
+  use Tymeslot.ExchangeCase, async: true
 
   @moduletag :integrations
   @moduletag :security
@@ -69,6 +63,27 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ClientConfigTest do
 
       assert built.verify_ssl == false
       assert built.provider_account_email == "room@example.com"
+    end
+
+    test "carries the other mailboxes the login can open" do
+      built = ClientConfig.new(integration(%{delegated_mailboxes: ["a@x.com", "b@x.com"]}))
+
+      assert built.delegated_mailboxes == ["a@x.com", "b@x.com"]
+    end
+
+    test "has no other mailboxes on a config built from form input" do
+      assert ClientConfig.new(config()).delegated_mailboxes == []
+    end
+
+    test "accepts the other mailboxes on a config built from form input" do
+      assert ClientConfig.new(config(delegated_mailboxes: ["a@x.com"])).delegated_mailboxes ==
+               ["a@x.com"]
+    end
+
+    test "carries the calendar list, which names the other mailboxes availability reads" do
+      integration = integration()
+
+      assert ClientConfig.new(integration).calendar_list == integration.calendar_list
     end
 
     test "decrypts the credentials the schema stores encrypted" do

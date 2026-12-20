@@ -151,11 +151,6 @@ msgstr "Platba byla zrušena. Zkuste prosím rezervaci znovu."
 msgid "Please correct the errors below."
 msgstr "Opravte prosím chyby níže."
 
-#: lib/tymeslot_web/themes/quill/scheduling/components/booking_component.ex
-#, elixir-autogen, elixir-format
-msgid "Please fill in all required fields"
-msgstr "Vyplňte prosím všechna povinná pole"
-
 #: lib/tymeslot_web/themes/shared/components/slot_list.ex
 #, elixir-autogen, elixir-format
 msgid "Please select a date to see available times"
@@ -240,6 +235,7 @@ msgstr "Tento web je chráněn službou reCAPTCHA a platí %{privacy_link} a %
 #: lib/tymeslot_web/themes/folio/scheduling/components/you_moment.ex
 #: lib/tymeslot_web/themes/quill/scheduling/components/booking_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/booking_component.ex
+#: lib/tymeslot_web/themes/shared/security_fields.ex
 #, elixir-autogen, elixir-format
 msgid "Verifying..."
 msgstr "Ověřování…"
@@ -321,9 +317,11 @@ msgstr "Jméno"
 
 #: lib/tymeslot_web/themes/quill/scheduling/components/custom_questions_component.ex
 #: lib/tymeslot_web/themes/quill/scheduling/components/length_component.ex
+#: lib/tymeslot_web/themes/quill/scheduling/components/series_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/custom_questions_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/length_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/schedule_component.ex
+#: lib/tymeslot_web/themes/rhythm/scheduling/components/series_component.ex
 #, elixir-autogen, elixir-format
 msgid "Next"
 msgstr "Další"
@@ -504,10 +502,12 @@ msgstr "%{organizer} musí tento termín ještě potvrdit. Napíšeme vám tak �
 #: lib/tymeslot_web/themes/quill/scheduling/components/custom_questions_component.ex
 #: lib/tymeslot_web/themes/quill/scheduling/components/length_component.ex
 #: lib/tymeslot_web/themes/quill/scheduling/components/schedule_component.ex
+#: lib/tymeslot_web/themes/quill/scheduling/components/series_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/booking_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/custom_questions_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/length_component.ex
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/schedule_component.ex
+#: lib/tymeslot_web/themes/rhythm/scheduling/components/series_component.ex
 #, elixir-autogen, elixir-format
 msgid "Back"
 msgstr "Zpět"
@@ -660,11 +660,6 @@ msgstr[0] "Skupinové setkání: máte jedno z %{count} míst."
 msgstr[1] "Skupinové setkání: máte jedno z %{count} míst."
 msgstr[2] "Skupinové setkání: máte jedno z %{count} míst."
 
-#: lib/tymeslot_web/themes/shared/components/group_session.ex
-#, elixir-autogen, elixir-format
-msgid "Moving your spot on %{datetime}. Pick a new time below."
-msgstr "Přesouváte své místo z termínu %{datetime}. Níže vyberte nový čas."
-
 #: lib/tymeslot_web/themes/shared/seat_move_link.ex
 #, elixir-autogen, elixir-format
 msgid "This link to move your spot has already been used. You can book a new time below."
@@ -728,6 +723,7 @@ msgstr "Vaši poslední akci se nepodařilo dokončit. Zkuste to prosím znovu."
 #: lib/tymeslot_web/themes/shared/blocks/agenda_index.ex
 #: lib/tymeslot_web/themes/shared/blocks/next_slots.ex
 #: lib/tymeslot_web/themes/shared/components/week_grid.ex
+#: lib/tymeslot_web/themes/shared/series_chooser.ex
 #, elixir-autogen, elixir-format
 msgid "Next week"
 msgstr "Následující týden"
@@ -744,6 +740,7 @@ msgstr "Žádné volné termíny"
 #: lib/tymeslot_web/themes/rhythm/scheduling/components/schedule_component.ex
 #: lib/tymeslot_web/themes/shared/blocks/agenda_index.ex
 #: lib/tymeslot_web/themes/shared/components/week_grid.ex
+#: lib/tymeslot_web/themes/shared/series_chooser.ex
 #, elixir-autogen, elixir-format
 msgid "Previous week"
 msgstr "Předchozí týden"
@@ -904,3 +901,101 @@ msgstr "Tento typ schůzky teď nemá žádné volné termíny k rezervaci."
 #, elixir-autogen, elixir-format
 msgid "%{page} with %{name}"
 msgstr "%{page} s %{name}"
+
+#: lib/tymeslot_web/themes/shared/components/verification_notice.ex
+#, elixir-autogen, elixir-format
+msgid "We'll email you a link to confirm this booking."
+msgstr "E-mailem vám pošleme odkaz k potvrzení této rezervace."
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "I'm not a robot"
+msgstr "Nejsem robot"
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "Verification expired. Try again."
+msgstr "Platnost ověření vypršela. Zkuste to prosím znovu."
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "Verification failed. Try again later."
+msgstr "Ověření se nezdařilo. Zkuste to prosím později."
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "Verification required!"
+msgstr "Vyžaduje se ověření!"
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "Verified"
+msgstr "Ověřeno"
+
+#: lib/tymeslot_web/themes/shared/security_fields.ex
+#, elixir-autogen, elixir-format
+msgid "Verifying... please wait."
+msgstr "Ověřování… chvíli strpení."
+
+#: lib/tymeslot_web/themes/shared/components/group_session.ex
+#, elixir-autogen, elixir-format
+msgid "Moving your spot on %{on_datetime}. Pick a new time below."
+msgstr "Přesouváte své místo z termínu %{on_datetime}. Níže vyberte nový čas."
+
+#: lib/tymeslot_web/themes/shared/booking_text.ex
+#, elixir-autogen, elixir-format
+msgid "%{price} per person"
+msgstr "%{price} za osobu"
+
+#: lib/tymeslot_web/themes/shared/components/submit_price.ex
+#, elixir-autogen, elixir-format
+msgid "%{total} for %{count} seat"
+msgid_plural "%{total} for %{count} seats"
+msgstr[0] "%{total} za %{count} místo"
+msgstr[1] "%{total} za %{count} místa"
+msgstr[2] "%{total} za %{count} míst"
+
+#: lib/tymeslot_web/components/step_navigation.ex
+#, elixir-autogen, elixir-format
+msgid "Confirmation"
+msgstr "Potvrzení"
+
+#: lib/tymeslot_web/components/step_navigation.ex
+#, elixir-autogen, elixir-format
+msgid "Date & Time"
+msgstr "Datum a čas"
+
+#: lib/tymeslot_web/components/step_navigation.ex
+#, elixir-autogen, elixir-format
+msgid "Details"
+msgstr "Podrobnosti"
+
+#: lib/tymeslot_web/components/step_navigation.ex
+#, elixir-autogen, elixir-format
+msgid "Duration"
+msgstr "Délka"
+
+#: lib/tymeslot_web/live/scheduling/handlers/booking_guards.ex
+#, elixir-autogen, elixir-format
+msgid "Security verification needs a secure (HTTPS) connection, and this page was not loaded over one, so the form cannot be sent. Please let the site owner know."
+msgstr "Bezpečnostní ověření vyžaduje zabezpečené připojení (HTTPS), tato stránka však přes něj načtena nebyla, takže formulář nelze odeslat. Informujte prosím provozovatele webu."
+
+#: lib/tymeslot_web/themes/shared/components/slot_list.ex
+#, elixir-autogen, elixir-format
+msgid "No times available this month"
+msgstr "Tento měsíc nejsou volné termíny"
+
+#: lib/tymeslot_web/themes/shared/components/slot_list.ex
+#, elixir-autogen, elixir-format
+msgid "No times available this week"
+msgstr "Tento týden nejsou volné termíny"
+
+#: lib/tymeslot_web/live/scheduling/handlers/booking_guards.ex
+#, elixir-autogen, elixir-format
+msgid "This booking form cannot run its security check here, because the website it is part of does not use a secure (HTTPS) connection. You can book on the booking page itself: %{url}"
+msgstr "Tento rezervační formulář zde nemůže provést bezpečnostní ověření, protože web, jehož je součástí, nepoužívá zabezpečené připojení (HTTPS). Rezervovat si můžete přímo na rezervační stránce: %{url}"
+
+#: lib/tymeslot_web/themes/shared/components/legal_links.ex
+#, elixir-autogen, elixir-format
+msgid "Report this page"
+msgstr "Nahlásit tuto stránku"

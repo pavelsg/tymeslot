@@ -22,17 +22,20 @@ defmodule Tymeslot.Workers.EmailWorker do
     # Higher priority (0-3, lower number = higher priority)
     priority: 1
 
+  alias Tymeslot.AppEnv
+  alias Tymeslot.Clock
   alias Tymeslot.Emails.Delivery
-  alias Tymeslot.Emails.EmailActions
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Meetings.Guests
+  alias Tymeslot.Notifications.EmailActions
   alias Tymeslot.Notifications.EmailHandlers
+  alias Tymeslot.Notifications.Telemetry
   alias Tymeslot.Polls.PollSchema
   alias Tymeslot.Workers.Backoff
   alias Tymeslot.Workers.Bounded
-  alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.EmailWorker.AdminAlertScheduler
   alias Tymeslot.Workers.SnoozePolicy
   alias Tymeslot.Workers.TransactionalEmailDelivery
@@ -40,11 +43,11 @@ defmodule Tymeslot.Workers.EmailWorker do
 
   # Every send is bounded by `Delivery.send_deadline_ms/0`, so the job timeout
   # is a backstop for a wedged job rather than a send timeout, and it must
-  # outlast the longest legitimate job: a booking confirmation to the
-  # organiser, the attendee and every guest, each allowed the full send
-  # deadline, plus one deadline's headroom for building the emails. A fixed
-  # 30 seconds let two stalled sends exhaust it, and a timed-out job is
-  # discarded, so the recipients after them were never emailed.
+  # outlast the longest legitimate job: a booking confirmation to the organiser,
+  # the attendee and every guest, each allowed the full send deadline, plus one
+  # deadline's headroom for building the emails. A timed-out job is discarded,
+  # so a limit that two stalled sends could exhaust would leave the recipients
+  # after them never emailed.
   # The largest usual job is a poll's: its cancellation, or the confirmation of the
   # meeting it made, goes to every participant, more than a booking's guests.
   # Most job args do not say how many, so the larger limit is allowed for.
@@ -73,11 +76,12 @@ defmodule Tymeslot.Workers.EmailWorker do
   # actions are recorded.
   @meeting_gone "Meeting not found"
   @meeting_cancelled "Meeting cancelled"
+  @no_longer_relevant "No longer relevant"
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason),
     do:
-      reason in [@meeting_gone, @meeting_cancelled] or
+      reason in [@meeting_gone, @meeting_cancelled, @no_longer_relevant] or
         EmailHandlers.expected_discard?(reason) or
         TransactionalEmailDelivery.recipient_rejected?(reason) or
         reason == ReauthHandling.discard_reason()
@@ -93,15 +97,28 @@ defmodule Tymeslot.Workers.EmailWorker do
   end
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"action" => action} = args, attempt: attempt} = job) do
+  def perform(%Oban.Job{args: args} = job) do
+    Telemetry.track_email_job(job, args["action"], fn -> run(job) end)
+  end
+
+  defp run(%Oban.Job{args: %{"action" => action} = args, attempt: attempt} = job) do
     # `user_id` in the args is already Logger metadata and error context:
     # `Tymeslot.Infrastructure.ObanLogger` sets it at job start.
     Logger.metadata(job_id: job.id, attempt: attempt)
 
-    execute_email_job_with_timeout(action, args, job)
+    if EmailActions.relevant?(args, Clock.utc_now()) do
+      execute_email_job_with_timeout(action, args, job)
+    else
+      Logger.info("Email no longer relevant, not sent",
+        action: action,
+        relevant_until: args["relevant_until"]
+      )
+
+      {:discard, @no_longer_relevant}
+    end
   end
 
-  def perform(%Oban.Job{args: args, attempt: attempt} = job) do
+  defp run(%Oban.Job{args: args, attempt: attempt} = job) do
     Logger.metadata(job_id: job.id, attempt: attempt)
 
     Logger.error("EmailWorker job missing action parameter",
@@ -196,11 +213,13 @@ defmodule Tymeslot.Workers.EmailWorker do
 
     case Bounded.run(
            fn ->
-             Delivery.with_ambiguous_timeouts(
-               policy,
-               fn -> EmailHandlers.execute_email_action(action, args, job.id) end,
-               on_ambiguous: fn -> record_ambiguous_retry(job, action) end
-             )
+             Delivery.within_job(job, fn ->
+               Delivery.with_ambiguous_timeouts(
+                 policy,
+                 fn -> EmailHandlers.execute_email_action(action, args, job) end,
+                 on_ambiguous: fn -> record_ambiguous_retry(job, action) end
+               )
+             end)
            end,
            timeout_ms
          ) do
@@ -222,8 +241,8 @@ defmodule Tymeslot.Workers.EmailWorker do
   end
 
   # A send that timed out after the message may have been handed over is
-  # retried once, never more (decision of 2026-10-07: a rare duplicate over a
-  # lost email, at most one extra copy). The first such timeout records it on
+  # retried once, never more: a rare duplicate is preferred over a lost email,
+  # at most one extra copy. The first such timeout records it on
   # the job as it happens, from inside the run, so the record stands even if
   # the run then crashes; every later run assumes such a send delivered. The
   # record is per job, not per copy: once one copy has had its retry, an
@@ -282,7 +301,7 @@ defmodule Tymeslot.Workers.EmailWorker do
   """
   @spec email_timeout_ms(map()) :: pos_integer()
   def email_timeout_ms(args \\ %{}) when is_map(args) do
-    Application.get_env(:tymeslot, :email_timeout_ms) ||
+    AppEnv.get_env(:tymeslot, :email_timeout_ms) ||
       (max(max_recipients() + @sends_beyond_guests, calendar_recipients(args)) +
          @headroom_deadlines) * Delivery.send_budget_ms()
   end

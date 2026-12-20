@@ -30,11 +30,6 @@ defmodule Tymeslot.Integrations.Calendar.Nextcloud.Provider do
   @impl Tymeslot.Integrations.Calendar.Provider
   def connection_test_bucket, do: :nextcloud
 
-  @doc "Returns the component module that renders the CalDAV-family configuration form"
-  @spec setup_component() :: module()
-  def setup_component,
-    do: TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyConfig
-
   @impl Tymeslot.Integrations.Calendar.Provider
   def config_schema do
     %{
@@ -126,18 +121,17 @@ defmodule Tymeslot.Integrations.Calendar.Nextcloud.Provider do
     # Extract username from URL if it's a calendar URL
     config = maybe_extract_username_from_url(config)
 
-    # Convert Nextcloud config to CalDAV config with Nextcloud-specific paths
-    caldav_config = %{
+    # Only the Nextcloud-specific keys are overridden; everything else in the
+    # config (free-busy paths, writable paths, the integration id) passes
+    # through to `CalDAVProvider.new/1` untouched, so a key the path config
+    # gains reaches the client without being listed here.
+    config
+    |> Map.merge(%{
       base_url: normalize_base_url(config[:base_url]),
-      username: config[:username],
-      password: config[:password],
       calendar_paths: build_nextcloud_calendar_paths(config),
-      writable_calendar_paths: config[:writable_calendar_paths],
-      skip_breaker: config[:skip_breaker] || false,
       provider: :nextcloud
-    }
-
-    CalDAVProvider.new(caldav_config)
+    })
+    |> CalDAVProvider.new()
   end
 
   @doc """
@@ -227,7 +221,8 @@ defmodule Tymeslot.Integrations.Calendar.Nextcloud.Provider do
       base_url: integration.base_url,
       username: decrypted.username,
       password: decrypted.password,
-      calendar_paths: integration.calendar_paths
+      calendar_paths: integration.calendar_paths,
+      known_calendars: integration.calendar_list
     }
 
     case discover_calendars(new(config)) do

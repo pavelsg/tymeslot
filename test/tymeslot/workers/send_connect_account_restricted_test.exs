@@ -1,5 +1,5 @@
 defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :emails
@@ -7,20 +7,16 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
 
   alias Ecto.UUID
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
+  alias Tymeslot.Profiles
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.SendConnectAccountRestricted
 
-  # Swoosh's test adapter posts {:email, ...} to whichever process calls
-  # Mailer.deliver/1, which is the CircuitBreaker GenServer, not the test
-  # process. Pointing the adapter here collects the delivered email instead.
-  # Safe because the module is `async: false`.
-  setup do
-    Application.put_env(:swoosh, :shared_test_process, self())
-    on_exit(fn -> Application.delete_env(:swoosh, :shared_test_process) end)
-    :ok
-  end
-
   defp insert_account(attrs \\ %{}, user_attrs \\ %{}) do
-    user = insert(:user, Map.merge(%{email: "host@example.com", name: "Bob Host"}, user_attrs))
+    user =
+      insert(
+        :user,
+        Map.merge(%{email: "restricted-host@example.com", name: "Bob Host"}, user_attrs)
+      )
 
     defaults = %{
       user: user,
@@ -50,6 +46,30 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
                })
     end
 
+    test "reports a delivered email and a discarded one by the worker's own action" do
+      ref = TelemetryCapture.attach([[:tymeslot, :email, :job]])
+      account = insert_account()
+
+      assert :ok =
+               perform_job(SendConnectAccountRestricted, %{
+                 "connect_account_id" => account.id,
+                 "user_id" => account.user_id,
+                 "stripe_account_id" => account.stripe_account_id,
+                 "disabled_reason" => "requirements.past_due"
+               })
+
+      assert_received {[:tymeslot, :email, :job], ^ref, %{count: 1},
+                       %{action: "send_connect_account_restricted", result: :delivered}}
+
+      assert {:discard, _reason} =
+               perform_job(SendConnectAccountRestricted, %{
+                 "connect_account_id" => UUID.generate()
+               })
+
+      assert_received {[:tymeslot, :email, :job], ^ref, %{count: 1},
+                       %{action: "send_connect_account_restricted", result: :discarded}}
+    end
+
     test "writes the delivered alert in the host's own language" do
       account = insert_account(%{}, %{locale: "de"})
 
@@ -62,10 +82,28 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
                })
 
       assert_received {:email, email}
-      assert email.to == [{"Bob Host", "host@example.com"}]
+      assert email.to == [{"Bob Host", "restricted-host@example.com"}]
       assert email.subject == "Stripe-Konto eingeschränkt: Handlungsbedarf"
       assert email.text_body =~ "Hallo Bob Host,"
       refute email.text_body =~ "RESTORE YOUR ACCOUNT"
+    end
+
+    test "greets the host by their profile name when the account has none" do
+      account = insert_account(%{}, %{name: nil})
+      {:ok, profile} = Profiles.get_or_create_profile(account.user_id)
+      {:ok, _profile} = Profiles.update_full_name(profile, "Bob Profile")
+
+      assert :ok =
+               perform_job(SendConnectAccountRestricted, %{
+                 "connect_account_id" => account.id,
+                 "user_id" => account.user_id,
+                 "stripe_account_id" => account.stripe_account_id,
+                 "disabled_reason" => "requirements.past_due"
+               })
+
+      assert_received {:email, email}
+      assert email.to == [{"Bob Profile", "restricted-host@example.com"}]
+      assert email.text_body =~ "Bob Profile,"
     end
 
     test "discards when connect_account is missing" do

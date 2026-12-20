@@ -6,7 +6,7 @@ defmodule Tymeslot.Workers.RegistrationClosedEmailTest do
   a CSV attachment), or not at all for a session that has been cancelled.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :workers
@@ -15,12 +15,12 @@ defmodule Tymeslot.Workers.RegistrationClosedEmailTest do
   import Mox
   import Swoosh.TestAssertions
   import Tymeslot.Factory
+  import Tymeslot.Test.DirectEmailSends
 
   alias Ecto.Changeset
   alias Swoosh.Attachment
   alias Tymeslot.Emails.Shared.Formatting
   alias Tymeslot.Emails.Templates.RegistrationClosed
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings.GuestSchema
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.PlannedSessions
@@ -30,22 +30,21 @@ defmodule Tymeslot.Workers.RegistrationClosedEmailTest do
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
 
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
+
   setup :verify_on_exit!
-  # Delivery runs inside the CircuitBreaker GenServer; global mode routes the
-  # test adapter's messages to this process. It requires `async: false`.
-  setup :set_swoosh_global
 
   setup do
     TestMocks.setup_calendar_mocks()
     # The list renders and goes out through the real email service.
     stub_with(Tymeslot.EmailServiceMock, Tymeslot.Emails.EmailService)
-    AvailabilityCache.clear_all()
 
     stub(Tymeslot.CalendarMock, :get_events_for_range_fresh, fn _user_id, _start, _end ->
       {:ok, []}
     end)
 
-    user = insert(:user, email: "host@example.com", name: "Host")
+    user = insert(:user, email: "closed-host@example.com", name: "Host")
     insert(:profile, user: user, timezone: "Etc/UTC")
     venue = insert(:venue, user: user, name: "Main Hall")
 
@@ -241,7 +240,7 @@ defmodule Tymeslot.Workers.RegistrationClosedEmailTest do
       assert :ok = after_close(ctx, fn -> run_list_job(ctx.session) end)
 
       assert_email_sent(fn email ->
-        assert email.to == [{"Host", "host@example.com"}]
+        assert email.to == [{"Host", "closed-host@example.com"}]
         assert email.subject =~ "Registration closed: Introduction to X"
         assert email.text_body =~ "2 people signed up for Introduction to X"
         assert email.text_body =~ "3 of 10 spots taken"

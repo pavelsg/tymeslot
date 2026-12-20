@@ -5,6 +5,11 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
 
   @moduletag :emails
   @moduletag :integration
+  @moduletag sync: [:app_env, :logger]
+
+  import Tymeslot.Test.DirectEmailSends
+
+  setup :allow_direct_sends
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
@@ -17,12 +22,12 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Emails.Delivery
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.{DeliveryStatus, Sender, Settings, UserSmtpSettingsSchema}
+  alias Tymeslot.EmailSending.{DeliveryStatus, Sender, SendingIdentitySchema, Settings}
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.Infrastructure.Tasks
-  alias Tymeslot.Security.Encryption
+  alias Tymeslot.Jobs.DeliveryClaims
+  alias Tymeslot.Jobs.DeliveryClaims.DeliveryClaimSchema
   alias Tymeslot.Test.FakeSmtpRelay
-  alias Tymeslot.Workers.DeliveryClaims
-  alias Tymeslot.Workers.DeliveryClaims.DeliveryClaimSchema
   alias Tymeslot.Workers.EmailWorker
 
   @now ~U[2026-11-09 12:00:00.000000Z]
@@ -44,13 +49,13 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
 
   setup %{certificates: certificates} do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: Destination,
-      user_smtp_cacertfile: certificates.cacertfile
+      custom_sender_enabled: true,
+      custom_sender_destination_module: Destination,
+      custom_sender_cacertfile: certificates.cacertfile
     )
 
     freeze_clock(@now)
-    owner = insert(:user)
+    owner = EmailSendingTestHelpers.custom_sender_owner()
     settings = settings(owner)
     %{owner: owner, settings: settings, sender: Sender.from_settings(settings)}
   end
@@ -198,9 +203,9 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
           Repo.delete!(context.settings)
       end
 
-      before = Repo.get(UserSmtpSettingsSchema, context.settings.id)
+      before = Repo.get(SendingIdentitySchema, context.settings.id)
       report(context.sender, :authentication_failed)
-      assert Repo.get(UserSmtpSettingsSchema, context.settings.id) == before
+      assert Repo.get(SendingIdentitySchema, context.settings.id) == before
     end
   end
 
@@ -238,7 +243,7 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
         end
       end)
 
-    assert log =~ "User SMTP delivery status unavailable"
+    assert log =~ "Custom sender delivery status unavailable"
     refute log =~ "raw-relay-password-secret"
     assert Repo.reload!(context.settings) == context.settings
   end
@@ -293,7 +298,8 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
              EmailSending.test_and_save_settings(
                context.owner,
                %{},
-               Settings.version(Settings.from_schema(context.settings))
+               Settings.version(Settings.from_schema(context.settings)),
+               recent_auth(context.owner)
              )
 
     assert updated.last_error == nil
@@ -313,7 +319,8 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
         EmailSending.test_and_save_settings(
           context.owner,
           %{},
-          {context.settings.id, context.settings.revision}
+          {context.settings.id, context.settings.revision},
+          recent_auth(context.owner)
         )
       end)
 
@@ -333,7 +340,7 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
     use_relay(context.certificates)
 
     with_connection_pool(2, fn pool ->
-      owner = insert(:user)
+      owner = EmailSendingTestHelpers.custom_sender_owner()
       on_exit(fn -> delete_committed_user(owner.id) end)
 
       settings =
@@ -354,7 +361,7 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
       holder =
         hold_connection(pool, fn ->
           Repo.one!(
-            from(s in UserSmtpSettingsSchema, where: s.id == ^settings.id, lock: "FOR UPDATE")
+            from(s in SendingIdentitySchema, where: s.id == ^settings.id, lock: "FOR UPDATE")
           )
         end)
 
@@ -370,7 +377,7 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
           end)
 
         assert System.monotonic_time(:millisecond) - started < 2_000
-        assert log =~ "User SMTP delivery status unavailable"
+        assert log =~ "Custom sender delivery status unavailable"
         refute log =~ "smtp-password-secret"
         assert_receive {:smtp_relay, {:message, _body}}
 
@@ -400,13 +407,20 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
           end)
 
         assert System.monotonic_time(:millisecond) - started < 1_000
-        assert log =~ "User SMTP delivery status unavailable"
+        assert log =~ "Custom sender delivery status unavailable"
       after
         release_connection(holder)
       end
     end)
 
     assert Repo.reload!(context.settings) == context.settings
+
+    # The skipped write was this healthy identity's first failure: no notice.
+    refute Repo.exists?(
+             from(j in Job,
+               where: fragment("?->>'action'", j.args) == "send_custom_sender_failing"
+             )
+           )
   end
 
   defp report(sender, reason) do
@@ -487,20 +501,24 @@ defmodule Tymeslot.EmailSending.DeliveryStatusTest do
   end
 
   defp settings(owner) do
-    Repo.insert!(%UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.example.com",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("smtp-login-secret"),
-      password_encrypted: Encryption.encrypt("smtp-password-secret"),
-      from_address: "bookings@example.com",
-      from_name: "Booking brand",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: @now
-    })
+    Repo.insert!(
+      EmailSendingTestHelpers.put_credentials(
+        %SendingIdentitySchema{
+          user_id: owner.id,
+          host: "smtp.example.com",
+          port: 587,
+          security: :starttls,
+          from_address: "bookings@example.com",
+          from_name: "Booking brand",
+          enabled: true,
+          revision: 1,
+          tested_revision: 1,
+          tested_at: @now
+        },
+        "smtp-login-secret",
+        "smtp-password-secret"
+      )
+    )
   end
 
   defp use_relay(certificates, options \\ []) do

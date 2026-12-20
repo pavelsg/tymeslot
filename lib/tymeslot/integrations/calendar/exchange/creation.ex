@@ -10,20 +10,12 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Creation do
   mailbox `GetUserAvailability` is addressed to, and `verify_ssl`, which an
   on-premises server behind a self-signed certificate needs.
 
-  Discovered folders are persisted writable, which is the same thing
-  `Exchange.FolderDiscovery` says by declining to set `read_only` at all:
-  `FindFolder` reports no rights, so a flag either way would assert something
-  the server never said. They were forced `read_only: true` here while the
-  provider refused every write, to keep such a folder out of the booking-target
-  pickers; the write path now exists, so the override is gone and the flag is
-  back to meaning only what a server states.
-
-  What the server does not state is still not known here. A folder the account
-  can read but not write is offered as a booking target like any other, and the
-  refusal arrives when the first booking is written to it. `FindFolder` gives
-  nothing better to go on, and a folder-by-folder rights probe at connection
-  time would cost a round trip each to answer a question that changes without
-  notice anyway.
+  Discovered folders are persisted with the `read_only` flag
+  `Exchange.FolderDiscovery` derives from each folder's `EffectiveRights`: a
+  folder whose `CreateContents` right is `false` is never offered as a booking
+  target. A server that reports no rights leaves the flag `false`, so such a
+  folder is offered like any other and the refusal arrives when the first
+  booking is written to it.
   """
 
   alias Tymeslot.Infrastructure.Logging.LogFormat
@@ -44,24 +36,20 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Creation do
   @doc """
   Validates and creates an Exchange (EWS) integration.
 
-  Returns the same result shapes as
+  Needs a recent sign-in (`Creation.admit_write/2`) and returns the same
+  result shapes as
   `Tymeslot.Integrations.Calendar.Creation.create_with_validation/3`.
   """
   @spec create_with_validation(user_id(), %{String.t() => term()}, keyword()) ::
           {:ok, CalendarIntegrationSchema.t()}
-          | {:error,
-             {:form_errors, %{String.t() => term()}}
-             | {:changeset, Ecto.Changeset.t()}
-             | {:rate_limited, String.t()}
-             | :unattributable
-             | :duplicate_integration}
+          | {:error, Creation.refusal() | :duplicate_integration}
   def create_with_validation(user_id, params, opts \\ [])
       when is_integer(user_id) and is_map(params) do
     metadata = Keyword.get(opts, :metadata, %{})
 
     with {:ok, sanitized} <-
            CalendarInputValidation.validate_exchange_form(params, metadata: metadata),
-         :ok <- Creation.check_write_budget(user_id),
+         :ok <- Creation.admit_write(user_id, opts),
          :ok <- check_no_duplicate(user_id, sanitized),
          attrs <- attrs(user_id, sanitized, params),
          # Ahead of the probe, which reaches an endpoint the organiser typed and
@@ -106,7 +94,8 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Creation do
       "url" => url,
       "username" => username,
       "password" => password,
-      "mailbox" => mailbox
+      "mailbox" => mailbox,
+      "delegated_mailboxes" => delegated_mailboxes
     } = sanitized
 
     %{
@@ -118,6 +107,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Creation do
       password: password,
       provider_account_id: account_id(url, username),
       provider_account_email: mailbox,
+      delegated_mailboxes: delegated_mailboxes,
       verify_ssl: verify_ssl?(params),
       # No paths: an EWS folder has none. The selection lives entirely in
       # `calendar_list`, keyed by `FolderId`.

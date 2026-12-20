@@ -43,14 +43,14 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Client do
   wrong password stop the syncs of everyone else on the same server.
   """
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.Infrastructure.ProviderBreakers
   alias Tymeslot.Infrastructure.ResponseTooLargeError
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Exchange.ClientConfig
   alias Tymeslot.Integrations.Calendar.Exchange.Soap
   alias Tymeslot.Integrations.Calendar.Shared.HttpLogging
+  alias Tymeslot.Integrations.Shared.ProviderBreakers
 
   require Logger
 
@@ -111,8 +111,9 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Client do
   @doc """
   Sends one EWS operation and returns the parsed response document.
 
-  `body` is the operation element, as `Exchange.Requests` builds it; wrapping
-  it in the SOAP envelope is this function's job.
+  `body` is the operation element, as `Exchange.Requests` or
+  `Exchange.WriteRequests` builds it; wrapping it in the SOAP envelope is this
+  function's job.
 
   Answers `{:error, :circuit_open}` without touching the network while the
   host's breaker is open (see the moduledoc).

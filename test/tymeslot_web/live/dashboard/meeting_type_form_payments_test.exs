@@ -10,13 +10,14 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
   disabled with a link to connect Stripe.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :meeting_types
   @moduletag :payments
   @moduletag :live
 
   import Phoenix.LiveViewTest
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.DashboardTestHelpers
   import Tymeslot.Factory
 
@@ -26,27 +27,13 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
   setup do
     # Force the Core default checker so the runtime feature flag drives
-    # access regardless of any SaaS overlay, then restore afterwards.
-    previous_checker = Application.get_env(:tymeslot, :feature_access_checker)
-    previous_flag = Application.get_env(:tymeslot, :meeting_payments_enabled)
-
-    Application.put_env(
-      :tymeslot,
-      :feature_access_checker,
-      Tymeslot.Features.DefaultAccessChecker
-    )
-
-    on_exit(fn ->
-      restore_env(:feature_access_checker, previous_checker)
-      restore_env(:meeting_payments_enabled, previous_flag)
-    end)
-
-    :ok
+    # access regardless of any SaaS overlay.
+    with_scoped_config(:tymeslot, :feature_access_checker, Tymeslot.Features.DefaultAccessChecker)
   end
 
   describe "Payments section gating" do
     test "is hidden when the meeting payments feature is disabled", %{conn: conn, user: user} do
-      Application.put_env(:tymeslot, :meeting_payments_enabled, false)
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, false)
 
       view = open_editor(conn, insert(:meeting_type, user: user))
 
@@ -55,7 +42,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
     test "shows a disabled toggle with a connect link when Stripe is not connected",
          %{conn: conn, user: user} do
-      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
 
       view = open_editor(conn, insert(:meeting_type, user: user))
 
@@ -69,7 +56,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
   describe "Marking a meeting type as paid" do
     setup %{user: user} do
-      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
       insert(:connect_account, user: user, charges_enabled: true, default_currency: "usd")
       :ok
     end
@@ -124,11 +111,66 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
       assert has_element?(view, "[aria-live='polite']", "Couldn't save changes")
     end
+
+    test "payments switched off while the form is open say so beside the toggle",
+         %{conn: conn, user: user} do
+      meeting_type = insert(:meeting_type, user: user, name: "Stale Tab")
+      view = open_editor(conn, meeting_type)
+
+      view
+      |> element("input[phx-click='toggle_payment_required']")
+      |> render_click()
+
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, false)
+
+      view
+      |> element("input[phx-change='change_payment_price']")
+      |> render_change(%{"meeting_type" => %{"price_input" => "25.00"}})
+
+      refute MeetingTypes.get_meeting_type(meeting_type.id, user.id).payment_required
+
+      assert has_element?(
+               view,
+               "#meeting-type-form-tabs-panel-booking",
+               "Meeting payments are not enabled for this account."
+             )
+
+      refute render(view) =~ "Failed to save meeting type"
+    end
+  end
+
+  describe "Email verification" do
+    setup %{user: user} do
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
+      insert(:connect_account, user: user, charges_enabled: true, default_currency: "usd")
+      :ok
+    end
+
+    test "payments are disabled while email verification is on", %{conn: conn, user: user} do
+      meeting_type = insert(:meeting_type, user: user, requires_email_verification: true)
+      view = open_editor(conn, meeting_type)
+
+      assert has_element?(view, "input[phx-click='toggle_payment_required'][disabled]")
+      assert render(view) =~ "Turn off email confirmation to require payment."
+
+      view
+      |> with_target("#meeting-type-form-wrapper-meeting-type-form-edit-#{meeting_type.id}")
+      |> render_click("toggle_payment_required", %{})
+
+      # The changeset would refuse the save too; only the guard keeps the
+      # form's own state, so the toggle stays disabled and unchecked and the
+      # form never asks for a price.
+      assert has_element?(view, "input[phx-click='toggle_payment_required'][disabled]")
+      refute has_element?(view, "input[phx-click='toggle_payment_required'][checked]")
+      refute has_element?(view, "[aria-live='polite']", "Complete the form to save")
+      refute has_element?(view, "[aria-live='polite']", "Couldn't save changes")
+      refute MeetingTypes.get_meeting_type(meeting_type.id, user.id).payment_required
+    end
   end
 
   describe "Turning payment on before entering a price" do
     setup %{user: user} do
-      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
       insert(:connect_account, user: user, charges_enabled: true, default_currency: "usd")
       :ok
     end
@@ -149,7 +191,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
   describe "Editing a paid meeting type" do
     setup %{user: user} do
-      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
       insert(:connect_account, user: user, charges_enabled: true, default_currency: "usd")
       :ok
     end
@@ -187,7 +229,4 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormPaymentsTest do
 
     view
   end
-
-  defp restore_env(key, nil), do: Application.delete_env(:tymeslot, key)
-  defp restore_env(key, value), do: Application.put_env(:tymeslot, key, value)
 end

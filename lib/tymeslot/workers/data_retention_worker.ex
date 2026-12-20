@@ -28,6 +28,18 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       lifetime (48 hours, not a day count), with the name and email they hold
   15. Extra available times on dates that have passed (see
       `Tymeslot.Availability.ExtraAvailability`)
+  16. Bookings that expired or were disowned without ever being verified, a
+      day after their verification deadline (not a day count), deleted with
+      the name, email and answers they hold (see
+      `Tymeslot.Meetings.EmailVerification.prune_unverified/1`)
+  17. Seat holds (what a booker gave while paying for a seat), 30 days
+      after they converted or lapsed; a hold still held is never pruned
+      by age (see `Tymeslot.Meetings.SeatHolds.prune_settled/1`)
+  18. The record of which addresses each account was charged to email about
+      each calendar event, 395 days after it was made (see
+      `Tymeslot.AccountLimits.SendingBudget.prune_records/1`)
+  19. Abuse reports, a year after they were made (see
+      `Tymeslot.AbuseReports.prune_older_than/1`)
 
   Ensures the database doesn't grow indefinitely by removing
   old records based on configured retention periods.
@@ -40,8 +52,10 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
 
   require Logger
 
+  alias Tymeslot.AbuseReports
+  alias Tymeslot.AccountLimits.SendingBudget
   alias Tymeslot.Analytics
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Availability.ExtraAvailability
   alias Tymeslot.Clock
   alias Tymeslot.FinancialRetention
@@ -49,6 +63,8 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
   alias Tymeslot.Integrations.HealthCheck.AvailabilityRefusalQueries
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.InviteeData
+  alias Tymeslot.Meetings.EmailVerification
+  alias Tymeslot.Meetings.SeatHolds
   alias Tymeslot.MeetingTypes.OfferedTimes
   alias Tymeslot.Payments.Webhooks.StripeEventQueries
   alias Tymeslot.Polls
@@ -112,7 +128,7 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       args_key: "unverified_account_retention_days",
       config_key: :unverified_account_days,
       default_days: 30,
-      prune: {Auth, :purge_unverified_accounts}
+      prune: {AccountDeletion, :purge_unverified_accounts}
     },
     %{
       name: "invitee data",
@@ -120,6 +136,27 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       config_key: :invitee_data_days,
       default_days: 730,
       prune: {InviteeData, :anonymise_expired}
+    },
+    %{
+      name: "seat hold",
+      args_key: "seat_hold_retention_days",
+      config_key: :seat_hold_days,
+      default_days: 30,
+      prune: {SeatHolds, :prune_settled}
+    },
+    %{
+      name: "sending budget record",
+      args_key: "sending_budget_record_retention_days",
+      config_key: :sending_budget_record_days,
+      default_days: 395,
+      prune: {SendingBudget, :prune_records}
+    },
+    %{
+      name: "abuse report",
+      args_key: "abuse_report_retention_days",
+      config_key: :abuse_report_days,
+      default_days: 365,
+      prune: {AbuseReports, :prune_older_than}
     }
   ]
 
@@ -133,6 +170,8 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
     prune_unconfirmed_poll_participants()
 
     prune_past_extra_availability()
+
+    EmailVerification.prune_unverified()
 
     prune_past_offered_times()
 

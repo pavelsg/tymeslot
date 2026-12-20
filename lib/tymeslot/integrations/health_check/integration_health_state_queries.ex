@@ -110,6 +110,21 @@ defmodule Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries do
   end
 
   @doc """
+  The consecutive failed sync cycles of a user's integrations of `kind`, by
+  integration id. Integrations with none are left out.
+  """
+  @spec sync_failure_counts(IntegrationTypes.kind(), integer()) :: %{integer() => pos_integer()}
+  def sync_failure_counts(kind, user_id) do
+    from(s in IntegrationHealthStateSchema,
+      where: s.integration_type == ^kind and s.user_id == ^user_id,
+      where: s.consecutive_sync_failures > 0,
+      select: {s.integration_id, s.consecutive_sync_failures}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
   Retrieves or initialises the health state record for an integration.
 
   If no record exists, inserts a default healthy state using `on_conflict: :nothing`
@@ -357,8 +372,8 @@ defmodule Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries do
       mixed in. Catches "token revoked, server is gone, nothing transient is
       happening" cases much earlier than the calendar trigger.
 
-  Used by `Tymeslot.Workers.IntegrationAutoPauseWorker`. Both triggers carry
-  the same outcome (pause + notify) but the worker logs which one fired.
+  Used by `Tymeslot.Integrations.HealthCheck.AutoPause`. Both triggers carry
+  the same outcome (pause + notify) but the pause logs which one fired.
   """
   @spec list_pausable(IntegrationTypes.kind(), DateTime.t(), non_neg_integer()) ::
           [IntegrationHealthStateSchema.t()]

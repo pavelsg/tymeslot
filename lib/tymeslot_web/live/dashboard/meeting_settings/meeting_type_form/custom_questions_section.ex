@@ -14,9 +14,11 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.CustomQuestionsS
 
   alias Ecto.UUID
   alias Phoenix.LiveView
+  alias Tymeslot.AppEnv
   alias Tymeslot.CustomFields.FieldDefinition
   alias TymeslotWeb.Dashboard.Languages.TranslationStatus
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm
+  alias TymeslotWeb.Helpers.ContextErrors
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -37,10 +39,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.CustomQuestionsS
     <section>
       <.card class="text-center">
         <p class="text-token-sm text-tymeslot-500">
-          {dgettext(
-            "dashboard_meeting_questions",
-            "Custom booking questions are not available on your current plan."
-          )}
+          {ContextErrors.custom_questions_not_allowed_message()}
         </p>
       </.card>
     </section>
@@ -258,7 +257,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.CustomQuestionsS
     # (the natural shape when written in Mix config) or a map, so we use
     # bracket access which works for both. SaaS sets this; Core standalone
     # leaves it unset (nil), which short-circuits the locked branch.
-    case Application.get_env(:tymeslot, :feature_placeholder_components) do
+    case AppEnv.get_env(:tymeslot, :feature_placeholder_components) do
       nil -> nil
       placeholders -> placeholders[:custom_questions]
     end

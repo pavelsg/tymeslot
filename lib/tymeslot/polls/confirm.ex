@@ -29,6 +29,7 @@ defmodule Tymeslot.Polls.Confirm do
   alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
   alias Tymeslot.Locales
   alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.Meetings.Telemetry, as: MeetingsTelemetry
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Polls
 
@@ -37,11 +38,13 @@ defmodule Tymeslot.Polls.Confirm do
     PollParticipantSchema,
     PollQueries,
     PollSchema,
-    PollTimeSlotQueries
+    PollTimeSlotQueries,
+    Telemetry
   }
 
   alias Tymeslot.Repo
   alias Tymeslot.Timezones
+  alias Tymeslot.Utils.TextLength
 
   @available_responses [:yes, :if_need_be]
 
@@ -87,7 +90,9 @@ defmodule Tymeslot.Polls.Confirm do
         # told about a confirmation that could still roll back.
         :ok = Activation.after_commit(pending)
         Availability.changed(user_id)
+        MeetingsTelemetry.created_by_host(:poll)
         Polls.broadcast_update(poll_id)
+        Telemetry.activity(:confirmed)
         {:ok, meeting}
 
       {:error, reason} ->
@@ -207,7 +212,7 @@ defmodule Tymeslot.Polls.Confirm do
   # tz database has since dropped, falls back (the attendee's language, the
   # poll's zone) rather than abort the whole confirm.
   defp supported_locale(locale) do
-    if locale in Locales.supported_codes(), do: locale
+    if locale in Locales.supported_codes(:booking), do: locale
   end
 
   defp participant_timezone(%{timezone: timezone}, poll) do
@@ -271,7 +276,7 @@ defmodule Tymeslot.Polls.Confirm do
   # note may. Cut it to fit rather than let an over-long description stop the
   # host confirming the poll at all.
   defp organizer_note(description) when is_binary(description),
-    do: description |> String.trim() |> String.slice(0, MeetingSchema.organizer_note_max_length())
+    do: description |> String.trim() |> TextLength.cut(MeetingSchema.organizer_note_max_length())
 
   defp organizer_note(nil), do: nil
 

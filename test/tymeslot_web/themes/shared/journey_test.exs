@@ -13,7 +13,16 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
   }
 
   alias TymeslotWeb.Themes.Shared.Journey
-  alias TymeslotWeb.Themes.Shared.Journey.Facts.{Answers, Attendee, Length, MeetingType, Slot}
+
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.{
+    Answers,
+    Attendee,
+    Length,
+    MeetingType,
+    Series,
+    Slot
+  }
+
   alias TymeslotWeb.Themes.Shared.Journey.Moment
 
   # A navigator with every callback and no behaviour, so the checks can be
@@ -105,11 +114,12 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
   end
 
   describe "facts/0" do
-    test "holds the five shipped facts by key" do
+    test "holds the six shipped facts by key" do
       assert Journey.facts() == %{
                meeting_type: MeetingType,
                length: Length,
                slot: Slot,
+               series: Series,
                answers: Answers,
                attendee: Attendee
              }
@@ -140,6 +150,18 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
                ],
                outcomes: %{confirmation: ConfirmationStep, awaiting_payment: :shared},
                url: :route
+             ]
+    end
+
+    test "puts a theme's series step after the time and before the questions" do
+      steps = Map.put(@steps, :series, ScheduleStep)
+
+      assert Keyword.fetch!(Journey.classic(steps), :moments) == [
+               {:overview, collects: [:meeting_type], component: OverviewStep},
+               {:schedule, collects: [:slot], component: ScheduleStep},
+               {:series, collects: [:series], component: ScheduleStep},
+               {:questions, collects: [:answers], component: QuestionsStep},
+               {:booking, collects: [:attendee], component: BookingStep}
              ]
     end
   end
@@ -224,6 +246,46 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
                        ])
                      )
                    end
+    end
+
+    test "refuses the attendee asked before the series" do
+      assert_raise CompileError,
+                   ~r/moment :you collects :attendee, which needs :series collected before it/,
+                   fn ->
+                     build!(
+                       journey([
+                         {:offer, collects: [:meeting_type], component: OverviewStep},
+                         {:when, collects: [:slot], component: ScheduleStep},
+                         {:you, collects: [:answers, :attendee], component: BookingStep},
+                         {:more, collects: [:series], component: ScheduleStep}
+                       ])
+                     )
+                   end
+    end
+
+    test "refuses the slot asked before the length" do
+      assert_raise CompileError,
+                   ~r/moment :when collects :slot, which needs :length collected before it/,
+                   fn ->
+                     build!(
+                       journey([
+                         {:offer, collects: [:meeting_type], component: OverviewStep},
+                         {:when, collects: [:slot, :length], component: ScheduleStep},
+                         {:you, collects: [:answers, :attendee], component: BookingStep}
+                       ])
+                     )
+                   end
+    end
+
+    test "builds a journey asking every fact, each after those it may need" do
+      assert %Journey{} =
+               build!(
+                 journey([
+                   {:offer, collects: [:meeting_type, :length], component: OverviewStep},
+                   {:when, collects: [:slot, :series], component: ScheduleStep},
+                   {:you, collects: [:answers, :attendee], component: BookingStep}
+                 ])
+               )
     end
 
     test "refuses a fact collected twice" do

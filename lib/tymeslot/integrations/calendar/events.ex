@@ -7,26 +7,21 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   configured behaviour module (defaults to `Calendar.Runtime.Operations`).
   """
 
-  alias Tymeslot.Availability.Reach
-  alias Tymeslot.Availability.Schedules
-  alias Tymeslot.Clock
-  alias Tymeslot.Infrastructure.ErrorTracking
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalDAV.Client, as: CalDAVClient
   alias Tymeslot.Integrations.Calendar.CalDAV.QueueWiring
   alias Tymeslot.Integrations.Calendar.CalDAV.SeriesWrites
   alias Tymeslot.Integrations.Calendar.CreatedEvent
+  alias Tymeslot.Integrations.Calendar.Exchange.ItemNotes, as: ExchangeItemNotes
   alias Tymeslot.Integrations.Calendar.Google.SeriesTransfer, as: GoogleSeriesTransfer
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.IntegrationLookup
   alias Tymeslot.Integrations.Calendar.Outlook.SeriesTransfer, as: OutlookSeriesTransfer
   alias Tymeslot.Integrations.Calendar.Providers.ProviderAdapter
   alias Tymeslot.Integrations.Calendar.Shared.ProviderCommon
   alias Tymeslot.Integrations.Calendar.Sync
-  alias Tymeslot.Integrations.HealthCheck.Alerting
   alias Tymeslot.Meetings.MeetingSchema
-  alias Tymeslot.MeetingTypes
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
-  alias Tymeslot.Profiles.ProfileQueries
 
   require Logger
 
@@ -46,14 +41,12 @@ defmodule Tymeslot.Integrations.Calendar.Events do
                           :meeting_not_found,
                           :rate_limited,
                           :refused,
+                          :conference_refused,
+                          :booking_calendar_unavailable,
                           :rule_not_supported_by_outlook,
                           :day_missing_in_some_months
                         ] ++
                           @no_calendar_errors
-
-  # A meeting booked on the last bookable date can run for up to a day past
-  # it, plus its after-buffer, so the fetch reaches that much further.
-  defp meeting_reach_days, do: Reach.meeting_days()
 
   @type user_id :: pos_integer()
   @type integration_id :: pos_integer()
@@ -77,62 +70,18 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   # ---------------------------
 
   @doc """
-  Fetch calendar events for the user's entire booking window.
+  The user's events over `start_date..end_date`, read fresh from their calendars.
 
-  This ensures that all events within the advance booking period are available
-  for conflict checking, not just the current month. The date is ignored: the
-  window always runs from today.
-
-  `opts` may carry the `:organizer_profile` the caller already holds, which
-  saves reading it again.
-
-  Returns `{:error, :profile_not_found}` when the organiser's profile cannot be
-  loaded: an organiser without a profile has no booking page.
-  """
-  @spec get_calendar_events(Date.t() | any(), user_id(), keyword()) ::
-          {:ok, list()} | {:error, term()}
-  def get_calendar_events(_date, organizer_user_id, opts \\ []) do
-    case organizer_profile(organizer_user_id, Keyword.get(opts, :organizer_profile)) do
-      {:ok, profile} ->
-        today = Clock.utc_today()
-
-        end_date =
-          Date.add(today, booking_window_days(profile, organizer_user_id) + meeting_reach_days())
-
-        get_events_for_range_fresh(organizer_user_id, today, end_date)
-
-      {:error, _reason} ->
-        {:error, :profile_not_found}
-    end
-  end
-
-  @doc """
-  `get_calendar_events/3` with the organiser's profile taken from a request
-  context, when it carries one.
-  """
-  @spec get_calendar_events_from_context(
-          any(),
-          user_id(),
-          %{optional(:organizer_profile) => map() | nil} | nil
-        ) ::
-          {:ok, list()} | {:error, term()}
-  def get_calendar_events_from_context(date, organizer_user_id, context) do
-    get_calendar_events(date, organizer_user_id, organizer_profile: context[:organizer_profile])
-  end
-
-  @doc """
-  Get fresh events for range with user context (preferred variant).
-
-  A result saying the user's calendars could not all be read is recorded for
-  `HealthCheck.Alerting`: every caller here is an availability decision (a
-  booking page, a booking submit, a poll check) that fails closed on it.
+  A result saying the user's calendars could not all be read is not counted
+  here: only the caller knows whether a guest was turned away by it, so the
+  guest-facing reads record it for `HealthCheck.Alerting` themselves
+  (`Tymeslot.Availability.Offer.HostCalendar`, `Tymeslot.Bookings.CalendarCheck`).
   """
   @spec get_events_for_range_fresh(user_id(), Date.t(), Date.t()) ::
           {:ok, list()} | {:error, term()}
   def get_events_for_range_fresh(user_id, start_date, end_date)
       when is_integer(user_id) do
-    result = behaviour_module().get_events_for_range_fresh(user_id, start_date, end_date)
-    Alerting.track_availability(result, user_id)
+    behaviour_module().get_events_for_range_fresh(user_id, start_date, end_date)
   end
 
   # ---------------------------
@@ -231,6 +180,8 @@ defmodule Tymeslot.Integrations.Calendar.Events do
 
   `opts` reach the provider unchanged; pass `provider_event_id:` when the
   event is addressed by its provider-native id rather than its iCal UID.
+  Outlook and CalDAV count an event that is not there as deleted, unless
+  `missing: :error` asks for `{:error, :not_found}`, as Google always answers.
 
   On a CalDAV-family calendar, `occurrence:` (see
   `Tymeslot.Integrations.Calendar.CalDAV.Events.occurrence/0`) deletes only
@@ -245,111 +196,82 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   end
 
   @doc """
-  Deletes an event on the provider, then reconciles any Tymeslot meeting
-  linked to it as externally deleted.
+  Deletes an event as `delete_event/3` does with `missing: :error`, and
+  settles what the delete's `:not_found` means.
 
-  The linked meeting is looked up before the delete, so its attendee email
-  can still be reported once the reconciliation has cancelled it. Nothing is
-  reconciled when the delete fails.
+  That answer says only that nothing was at the address the delete used: the
+  event may be gone, removed by another client or a sync race, or it may have
+  been moved to another calendar since it was synced. So it is looked for in
+  every writable calendar of the account (`fetch_event/2`, with `lookup:`
+  merged into the ref: a series is found by its own UID, not its
+  occurrence's, and an event's `start` there narrows a search by time, see
+  `Provider.event_ref/0`). When none has it, it is off the calendar as asked,
+  and the answer is `{:ok, %{already_gone: true}}`. When one does, the delete
+  failed with `:not_found`; when the lookup fails, with
+  `{:unconfirmed, reason}`. A provider that cannot fetch a single event has
+  only the 404 to go on.
 
-  An event the account no longer has is not a failed delete: it is already
-  off the calendar, removed by another client or a sync race, and its booking
-  is reconciled exactly as a successful delete's would be, the result marked
-  `already_gone: true`. The delete's `:not_found` does not prove that on its
-  own: it says only that nothing was at the address the delete used, which
-  is also what a stale calendar id gets, for an event moved to another
-  calendar since it was synced. So the event is looked for in
-  every writable calendar of the account (`fetch_event/2`) first: only when
-  none has it is it already gone. When one does, or the lookup itself
-  fails, the delete fails and nothing is reconciled. A provider that cannot
-  fetch a single event has only the 404 to go on.
-
-  Returns `{:ok, result}` where `result` carries `:uid`, `:integration_id`,
-  `:reconcile_result` and, when a meeting was linked, `:meeting_attendee_email`.
-  A delete of one occurrence (the `occurrence:` option of `delete_event/3`)
-  also carries `:document`, the document the rest of the series now lives in.
-
-  An `{:error, _}` return means the provider refused the delete and the event
-  is still on the calendar. A reconciliation that fails once the event is
-  gone is not that: it is reported in `:reconcile_result`, whether it came
-  back as an error or blew up, so callers can tell the organiser their
-  booking may still stand rather than that the delete failed.
+  Otherwise `{:ok, deleted}`, with the `:document` a delete of one occurrence
+  answers, or the delete's own error.
   """
-  @spec delete_event_and_reconcile(
-          String.t(),
-          String.t() | nil,
-          {integration_id(), user_id()},
-          keyword()
-        ) :: {:ok, map()} | {:error, term()}
-  def delete_event_and_reconcile(
-        uid,
-        provider_event_id,
-        {integration_id, _user_id} = context,
-        opts
-      ) do
-    linked_meeting = Sync.find_meeting(integration_id, provider_event_id, uid)
+  @spec delete_confirmed(String.t(), {integration_id(), user_id()}, keyword()) ::
+          {:ok, %{optional(:document) => String.t() | nil, optional(:already_gone) => true}}
+          | {:error, term()}
+  def delete_confirmed(uid, context, opts) do
+    delete_opts = opts |> Keyword.delete(:lookup) |> Keyword.put(:missing, :error)
 
-    with {:ok, deleted} <- delete_found(uid, provider_event_id, context, opts) do
-      reconcile_result = reconcile_deleted(integration_id, provider_event_id, uid)
-
-      result =
-        Map.merge(deleted, %{
-          uid: uid,
-          integration_id: integration_id,
-          reconcile_result: reconcile_result
-        })
-
-      case linked_meeting do
-        {:ok, meeting} -> {:ok, Map.put(result, :meeting_attendee_email, meeting.attendee_email)}
-        {:error, :not_found} -> {:ok, result}
-      end
-    end
-  end
-
-  defp delete_found(uid, provider_event_id, context, opts) do
-    case delete_event(uid, context, opts) do
-      {:error, :not_found} -> confirm_gone(uid, provider_event_id, context, opts)
+    case delete_event(uid, context, delete_opts) do
+      {:error, :not_found} -> confirm_gone(lookup_ref(uid, opts), context)
       result -> deleted(result)
     end
   end
 
   # An event found anywhere is still on the calendar, so the delete's 404
-  # stands as the failure it is. `:unsupported` leaves only the 404 to go on.
-  defp confirm_gone(uid, provider_event_id, context, opts) do
-    event_ref = %{
-      uid: uid,
-      ical_uid: uid,
-      provider_event_id: provider_event_id,
-      calendar_id: opts[:calendar_id]
-    }
+  # stands as the failure it is.
+  defp confirm_gone(ref, context) do
+    case locate(ref, context) do
+      :gone -> {:ok, %{already_gone: true}}
+      :found -> {:error, :not_found}
+      {:unconfirmed, reason} -> {:error, {:unconfirmed, reason}}
+    end
+  end
 
-    case fetch_event(event_ref, context) do
-      {:ok, _found} -> {:error, :not_found}
-      {:error, reason} when reason in [:not_found, :unsupported] -> {:ok, %{already_gone: true}}
-      {:error, _reason} = error -> error
+  @doc """
+  The ref `delete_confirmed/3` looks the event up by, for `locate/2`, when
+  its delete of `uid` with `opts` answers `:not_found`.
+  """
+  @spec lookup_ref(String.t(), keyword()) :: map()
+  def lookup_ref(uid, opts) do
+    Map.merge(
+      %{
+        uid: uid,
+        ical_uid: uid,
+        provider_event_id: opts[:provider_event_id],
+        calendar_id: opts[:calendar_id]
+      },
+      Keyword.get(opts, :lookup, %{})
+    )
+  end
+
+  @doc """
+  Whether the event `ref` (see `lookup_ref/2`) is on a writable calendar of
+  the account, wherever it has moved: `:found`, `:gone` when none has it,
+  or `{:unconfirmed, reason}` when the lookup failed. A provider that cannot
+  fetch a single event answers `:gone`, having nothing to go on but the
+  absence.
+  """
+  @spec locate(map(), {integration_id(), user_id()}) :: :found | :gone | {:unconfirmed, term()}
+  def locate(ref, context) do
+    case fetch_event(ref, context) do
+      {:ok, _found} -> :found
+      {:error, reason} when reason in [:not_found, :unsupported] -> :gone
+      {:error, reason} -> {:unconfirmed, reason}
     end
   end
 
   defp deleted(:ok), do: {:ok, %{}}
   defp deleted({:ok, %{document: document}}), do: {:ok, %{document: document}}
   defp deleted(error), do: error
-
-  # The event is already off the calendar by the time this runs, so a raise
-  # here must not escape as a failed delete: the caller would report an event
-  # that no longer exists as still needing deleting, and say nothing about the
-  # booking that was left standing. Reported as a failed reconciliation
-  # instead, which is what it is.
-  defp reconcile_deleted(integration_id, provider_event_id, uid) do
-    Sync.reconcile(integration_id, provider_event_id, uid, :deleted)
-  rescue
-    error ->
-      ErrorTracking.report_error(error, __STACKTRACE__, %{
-        calendar_integration_id: integration_id,
-        provider_event_id: provider_event_id
-      })
-
-      {:error, error}
-  end
 
   @doc """
   Whether a calendar event is linked to a Tymeslot meeting, matched by
@@ -410,7 +332,7 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   # so an integration of anyone else resolves to nothing.
   defp caldav_client(integration_id, user_id, missing) do
     with {:ok, integration} <-
-           Management.fetch_integration_for_user(integration_id, user_id),
+           IntegrationLookup.fetch_integration_for_user(integration_id, user_id),
          {:ok, %{client: %CalDAVClient{} = client}} <-
            ProviderAdapter.new_client_from_integration(integration) do
       {:ok,
@@ -475,6 +397,19 @@ defmodule Tymeslot.Integrations.Calendar.Events do
          do: OutlookSeriesTransfer.move(source, destination)
   end
 
+  @doc """
+  Reads the notes of the item `item_id` in `user_id`'s Exchange mailbox
+  `integration_id` from the server, which the sync does not cache; `nil` for
+  an item without any. See `Exchange.ItemNotes`.
+  """
+  @spec fetch_exchange_notes(String.t(), {integration_id(), user_id()}) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def fetch_exchange_notes(item_id, {integration_id, user_id}) do
+    with {:ok, integration} <-
+           user_integration("exchange", integration_id, user_id, :not_found),
+         do: ExchangeItemNotes.fetch(integration, item_id)
+  end
+
   # Both ends of a series move with their integrations, each looked up as
   # the user's, so an integration of anyone else, or one of another
   # provider, resolves to nothing.
@@ -498,7 +433,7 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   end
 
   defp user_integration(provider, integration_id, user_id, missing) do
-    case Management.fetch_integration_for_user(integration_id, user_id) do
+    case IntegrationLookup.fetch_integration_for_user(integration_id, user_id) do
       {:ok, %{provider: ^provider} = integration} -> {:ok, integration}
       _none -> {:error, missing}
     end
@@ -551,7 +486,8 @@ defmodule Tymeslot.Integrations.Calendar.Events do
           | Tymeslot.MeetingTypes.MeetingTypeSchema.t()
           | Tymeslot.Meetings.MeetingSchema.t()
         ) ::
-          {:ok, %{integration_id: pos_integer(), calendar_path: String.t()}} | {:error, term()}
+          {:ok, %{integration_id: pos_integer(), calendar_path: String.t() | nil}}
+          | {:error, term()}
   def get_booking_integration_info(context) do
     behaviour_module().get_booking_integration_info(context)
   end
@@ -560,7 +496,7 @@ defmodule Tymeslot.Integrations.Calendar.Events do
 
   defp behaviour_module do
     mod =
-      Application.get_env(
+      AppEnv.get_env(
         :tymeslot,
         :calendar_module,
         Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -576,21 +512,4 @@ defmodule Tymeslot.Integrations.Calendar.Events do
       Tymeslot.Integrations.Calendar.Runtime.Operations
     end
   end
-
-  defp organizer_profile(_user_id, %{} = profile), do: {:ok, profile}
-  defp organizer_profile(user_id, nil), do: ProfileQueries.get_by_user_id(user_id)
-
-  # The prefetch range must cover the furthest date any of the host's schedules
-  # or meeting types can be booked into: a meeting type on a longer window than
-  # the default would otherwise offer slots for dates this range never fetched
-  # events for.
-  defp booking_window_days(%{id: profile_id}, user_id) when is_integer(profile_id) do
-    profile_id
-    |> Schedules.list_for_profile()
-    |> Enum.map(& &1.advance_booking_days)
-    |> Enum.concat(List.wrap(MeetingTypes.max_advance_booking_days_override(user_id)))
-    |> Enum.max(fn -> 90 end)
-  end
-
-  defp booking_window_days(_profile, _user_id), do: 90
 end

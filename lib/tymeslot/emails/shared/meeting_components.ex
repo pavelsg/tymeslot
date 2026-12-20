@@ -1,6 +1,6 @@
 defmodule Tymeslot.Emails.Shared.MeetingComponents do
   @moduledoc """
-  Public façade for the meeting-related email components — 2026 redesign.
+  Public façade for the meeting-related email components.
 
   Each concern lives in a focused sibling module under
   `Tymeslot.Emails.Shared.Meeting.*`; this module re-exports them so callers
@@ -20,14 +20,20 @@ defmodule Tymeslot.Emails.Shared.MeetingComponents do
     (`attendee_message_box/2`).
   - `Meeting.Notes` — the organiser-note callout for guest-facing emails
     (`organizer_note_box/2`).
+  - `Meeting.Description` — the description the organiser wrote for the
+    meeting (`description_section/1`, `description_text/1`).
   - `Meeting.CustomAnswers` — the snapshotted custom-field answers table
     (`custom_answers_section/1`).
+  - `Meeting.CalendarLinks` — the booker's links to add the meeting to their
+    calendar (`calendar_links_section/3`, `calendar_links_text/2`).
   """
 
   alias Tymeslot.Emails.Shared.Meeting.{
     ActionsBar,
     Attendee,
+    CalendarLinks,
     CustomAnswers,
+    Description,
     Hero,
     Notes,
     VideoSection
@@ -47,6 +53,10 @@ defmodule Tymeslot.Emails.Shared.MeetingComponents do
   defdelegate counterpart_section(intent, details), to: Attendee
   defdelegate attendee_message_box(intent, message), to: Attendee
   defdelegate organizer_note_box(intent, note), to: Notes
+  defdelegate description_section(details), to: Description, as: :section
+  defdelegate description_text(details), to: Description, as: :text_section
 
   defdelegate custom_answers_section(appointment_details), to: CustomAnswers
+  defdelegate calendar_links_section(intent, details, occasion), to: CalendarLinks, as: :section
+  defdelegate calendar_links_text(details, occasion), to: CalendarLinks, as: :text_section
 end

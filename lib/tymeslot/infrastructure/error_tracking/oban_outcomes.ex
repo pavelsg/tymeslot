@@ -19,7 +19,8 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
       outcome is recorded twice.
     * `Oban.Lifeline` discards an `executing` job that has used up its
       attempts, reported as `[:oban, :plugin, :stop]` with the jobs in
-      `discarded_jobs`.
+      `discarded_jobs`, as maps that do not name their worker. It is looked
+      up with the function given to `attach/1`.
     * `Tymeslot.Workers.ObanMaintenanceWorker` moves a stuck job straight to
       `discarded`, which emits no telemetry at all; it calls
       `report_force_discarded/2` itself.
@@ -62,10 +63,10 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   of the integration's own handler.
 
   ErrorTracker gives an `{:error, reason}` returned by a worker a synthetic
-  frame, the worker's `perform/2`, so every returned error of one worker is
+  frame, the worker's `perform/1`, so every returned error of one worker is
   one error, retryable or not. An alert is raised for a new error or a
-  regression only, so once a worker had failed an attempt, a later job of it
-  that failed for good raised nothing. A job's last failed attempt (state
+  regression only, so once a worker has failed an attempt, a later job of it
+  that fails for good would raise nothing. A job's last failed attempt (state
   `:discard`) is therefore recorded here instead, as a `JobDiscardedError`
   with the outcome `:exhausted`, grouped, filtered through the worker's
   expected outcomes and masked exactly as a discard is. It is recorded once:
@@ -75,6 +76,12 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   `Tymeslot.Infrastructure.ErrorTracking.Alerter` raises nothing for an
   attempt that can still be retried, so a job alerts when it is given up on,
   and a failure a retry recovers from alerts not at all.
+
+  An attempt that can still be retried and returned `{:error, reason}` is
+  not recorded at all when its worker declares the reason an expected wait
+  (`expected_retry?/1` of `Tymeslot.Infrastructure.ExpectedJobOutcome`): the
+  job is waiting for something outside it, not failing. Its last attempt is
+  judged by `expected_outcome?/1`, as any other.
 
   Telemetry detaches a handler that raises, so `handle_event/4` never raises:
   a failure is logged, naming only its module, and dropped.
@@ -87,7 +94,6 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   alias Tymeslot.Infrastructure.ErrorTracking.JobDiscardedError
   alias Tymeslot.Infrastructure.ErrorTracking.ReasonScrubber
   alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.Jobs
 
   require Logger
 
@@ -103,14 +109,21 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
 
   @max_listed_job_ids 20
 
+  @typedoc "Answers the worker of each job id whose row still exists."
+  @type worker_lookup :: ([integer()] -> %{integer() => String.t()})
+
   @doc """
-  Attaches the telemetry handler. Idempotent, so safe to call on
-  application restart inside the same BEAM.
+  Attaches the telemetry handler, which names the workers of the jobs
+  `Oban.Lifeline` discards through `workers_by_id`. Idempotent, so safe to
+  call on application restart inside the same BEAM.
   """
-  @spec attach() :: :ok | {:error, :already_exists}
-  def attach do
+  @spec attach(worker_lookup()) :: :ok | {:error, :already_exists}
+  def attach(workers_by_id) when is_function(workers_by_id, 1) do
     detach()
-    :telemetry.attach_many(@handler_id, @events, &__MODULE__.handle_event/4, nil)
+
+    :telemetry.attach_many(@handler_id, @events, &__MODULE__.handle_event/4, %{
+      workers_by_id: workers_by_id
+    })
   end
 
   @doc "Detaches the telemetry handler, if attached."
@@ -124,8 +137,9 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   Records the job failure reported by an `[:oban, :job, :exception]` event,
   with the job's context taken from `metadata.job` rather than from the
   reporting process. An attempt that can be retried is recorded as
-  ErrorTracker's Oban integration records it; the last attempt as the job
-  being given up on (see *Failed jobs*). Raises when a retryable attempt's
+  ErrorTracker's Oban integration records it, unless its worker declares the
+  reason it returned an expected wait; the last attempt as the job being
+  given up on (see *Failed jobs*). Raises when a retryable attempt's
   report fails; the caller guards against that.
   """
   @spec report_exception(map()) :: :ok
@@ -139,6 +153,12 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   end
 
   def report_exception(%{job: %Oban.Job{} = job, reason: reason} = metadata) do
+    if expected_retry?(job.worker, Map.get(metadata, :result)),
+      do: :ok,
+      else: report_failure(job, reason, metadata)
+  end
+
+  defp report_failure(job, reason, metadata) do
     state = Map.get(metadata, :state, :failure)
     exception = if is_exception(reason), do: reason, else: {Map.get(metadata, :kind), reason}
 
@@ -203,9 +223,9 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
         [:oban, :plugin, :stop],
         _measurements,
         %{plugin: Oban.Lifeline, discarded_jobs: [_job | _more] = jobs},
-        _config
+        %{workers_by_id: workers_by_id}
       ) do
-    report_force_discarded(jobs, Oban.Lifeline)
+    jobs |> with_workers(workers_by_id) |> report_force_discarded(Oban.Lifeline)
   rescue
     exception -> log_failure(inspect(exception.__struct__))
   catch
@@ -219,10 +239,8 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   `discarded_by` without their worker returning: the count, the jobs per
   worker and queue, and the first job ids. Does nothing for an empty list.
 
-  Each job needs `:id` and `:queue`. `Oban.Lifeline` reports plain maps of
-  `:id`, `:queue` and `:state`, so a job without `:worker` has it looked up
-  by id; one whose row is gone by then, or when the lookup fails, is counted
-  as an unknown worker in its queue.
+  Each job needs `:id` and `:queue`; one without a `:worker` is counted as an
+  unknown worker in its queue.
   """
   @spec report_force_discarded([map()], module()) :: :ok
   def report_force_discarded([], _discarded_by), do: :ok
@@ -243,27 +261,28 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
   end
 
   defp per_worker_and_queue(jobs) do
-    workers = workers(jobs)
-
     jobs
-    |> Enum.frequencies_by(&{Map.get(workers, &1.id, @unknown_worker), &1.queue})
+    |> Enum.frequencies_by(&{Map.get(&1, :worker, @unknown_worker), &1.queue})
     |> Enum.sort()
     |> Enum.map_join("; ", fn {{worker, queue}, count} -> "#{worker} (#{queue}): #{count}" end)
   end
 
-  defp workers(jobs) do
-    {known, unknown} = Enum.split_with(jobs, &is_binary(Map.get(&1, :worker)))
-    known = Map.new(known, &{&1.id, &1.worker})
+  # `Oban.Lifeline` reports plain maps of `:id`, `:queue` and `:state`. A job
+  # whose row is gone by now stays without a worker.
+  defp with_workers(jobs, workers_by_id) do
+    workers = lookup_workers(workers_by_id, Enum.map(jobs, & &1.id))
 
-    case Enum.map(unknown, & &1.id) do
-      [] -> known
-      ids -> Map.merge(lookup_workers(ids), known)
-    end
+    Enum.map(jobs, fn job ->
+      case Map.fetch(workers, job.id) do
+        {:ok, worker} -> Map.put(job, :worker, worker)
+        :error -> job
+      end
+    end)
   end
 
   # The alert is worth more with the queues alone than not at all.
-  defp lookup_workers(ids) do
-    Jobs.workers_by_id(ids)
+  defp lookup_workers(workers_by_id, ids) do
+    workers_by_id.(ids)
   rescue
     exception ->
       Logger.error("Could not look up the workers of force-discarded jobs",
@@ -295,6 +314,25 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ObanOutcomes do
 
   defp declared_expected?(module, reason) do
     function_exported?(module, :expected_outcome?, 1) and module.expected_outcome?(reason) == true
+  rescue
+    exception -> callback_failed(module, inspect(exception.__struct__))
+  catch
+    kind, _reason -> callback_failed(module, inspect(kind))
+  end
+
+  # Only a reason the worker returned can be an expected wait; a raise, a
+  # timeout or a crash is always recorded.
+  defp expected_retry?(worker, {:error, reason}) when not is_exception(reason) do
+    case Worker.from_string(worker) do
+      {:ok, module} -> declared_expected_retry?(module, reason)
+      {:error, _unknown} -> false
+    end
+  end
+
+  defp expected_retry?(_worker, _result), do: false
+
+  defp declared_expected_retry?(module, reason) do
+    function_exported?(module, :expected_retry?, 1) and module.expected_retry?(reason) == true
   rescue
     exception -> callback_failed(module, inspect(exception.__struct__))
   catch

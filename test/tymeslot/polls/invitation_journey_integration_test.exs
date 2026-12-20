@@ -11,14 +11,13 @@ defmodule Tymeslot.Polls.InvitationJourneyIntegrationTest do
   The poll emails go through the real mailer, routed to the test process.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :integration
   @moduletag :polls
 
   import Mox
-  import Swoosh.TestAssertions
   import Tymeslot.BookingTestHelpers, only: [seed_booking_account: 3]
 
   alias Phoenix.ConnTest
@@ -30,9 +29,6 @@ defmodule Tymeslot.Polls.InvitationJourneyIntegrationTest do
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
 
-  # The poll emails are delivered inside the CircuitBreaker GenServer; global
-  # mode routes them to the test process.
-  setup :set_swoosh_global
   setup :set_mox_from_context
   setup :verify_on_exit!
 
@@ -91,6 +87,7 @@ defmodule Tymeslot.Polls.InvitationJourneyIntegrationTest do
 
     expect(EmailServiceMock, :send_appointment_confirmation_to_organizer, fn _email, details ->
       assert details.host_managed
+      assert details.from_poll
       {:ok, "sent"}
     end)
 

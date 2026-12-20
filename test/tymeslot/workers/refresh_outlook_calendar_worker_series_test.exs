@@ -10,6 +10,7 @@ defmodule Tymeslot.Workers.RefreshOutlookCalendarWorkerSeriesTest do
 
   @moduletag :workers
   @moduletag :calendar
+  @moduletag sync: :mox_global
 
   import Mox
   import Tymeslot.Factory
@@ -84,7 +85,9 @@ defmodule Tymeslot.Workers.RefreshOutlookCalendarWorkerSeriesTest do
       end)
 
       # The series' rule is read from its master, which this test leaves out.
-      stub(OutlookCalendarAPIMock, :get_series_master, fn _integration, _master_id ->
+      stub(OutlookCalendarAPIMock, :get_series_master, fn _integration,
+                                                          _calendar_id,
+                                                          _master_id ->
         {:error, :not_found, "Not found"}
       end)
 

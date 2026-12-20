@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.AdminLiveTabsTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :live
   @moduletag :infrastructure
@@ -17,7 +17,7 @@ defmodule TymeslotWeb.AdminLiveTabsTest do
 
       # Named headings still group the sections within a tab.
       assert auth =~ "Authentication"
-      assert auth =~ "reCAPTCHA"
+      assert auth =~ ~r/<h3[^>]*>\s*Bot protection\s*</
       assert email =~ "Admin alerts"
       assert email =~ "Email branding"
       assert general =~ "Payments"
@@ -51,6 +51,25 @@ defmodule TymeslotWeb.AdminLiveTabsTest do
                ~s(a[href="/dashboard"][data-phx-link="redirect"]),
                "Back to Dashboard"
              )
+    end
+  end
+
+  describe "the links to the operational dashboards" do
+    test "lead from every tab to pages that open", %{conn: conn} do
+      for path <- [
+            ~p"/admin/authentication",
+            ~p"/admin/email",
+            ~p"/admin/general",
+            ~p"/admin/users"
+          ] do
+        {:ok, lv, _html} = live(conn, path)
+
+        assert has_element?(lv, ~s(#admin-dashboards a[href="/admin/metrics"]), "Metrics")
+        assert has_element?(lv, ~s(#admin-dashboards a[href="/admin/errors"]), "Errors")
+      end
+
+      assert {:ok, _metrics, _html} = conn |> live("/admin/metrics") |> follow_redirect(conn)
+      assert {:ok, _errors, _html} = live(conn, "/admin/errors")
     end
   end
 

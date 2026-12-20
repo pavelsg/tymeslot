@@ -9,8 +9,9 @@ defmodule Tymeslot.Meetings.SeatView do
   in `attendee_*`, their seat URLs), narrows a loaded `guests` list to the
   guests that participant invited, and records the seat in the virtual
   `seat` field: which participant it is, how many seats were taken on the
-  slot when the event fired, and, for a seat a move created, the seat it
-  replaced (`previous`).
+  slot when the event fired, for a seat a move created, the seat it
+  replaced (`previous`), and the seat's place in a booking series
+  (`series_id`, `series_position`).
 
   A cancelled seat on a meeting that is still on reads as cancelled, at the
   time the seat was given up: to an integration that seat is a booking, and
@@ -21,6 +22,7 @@ defmodule Tymeslot.Meetings.SeatView do
   event's snapshot) with `load/4`.
   """
 
+  alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.ParticipantSchema
@@ -61,7 +63,10 @@ defmodule Tymeslot.Meetings.SeatView do
   def for_booker(%MeetingSchema{id: meeting_id} = meeting, email) when is_binary(email) do
     address = ParticipantSchema.normalize_email(email)
 
-    case Enum.find(ParticipantQueries.list_live_for_meeting(meeting_id), &(&1.email == address)) do
+    case Enum.find(
+           ParticipantQueries.list_live_held_for_meeting(meeting_id),
+           &(&1.email == address)
+         ) do
       nil -> nil
       participant -> at_event(meeting, participant)
     end
@@ -101,6 +106,21 @@ defmodule Tymeslot.Meetings.SeatView do
     end
   end
 
+  @doc """
+  The view of the seat `participant_id` holds now, on whichever meeting it
+  sits: a paid seat hold can convert onto a meeting other than its own
+  (`Tymeslot.Meetings.SeatHoldConversion`), so its booker's confirmation is
+  built from the participant rather than the hold's meeting. Returns
+  `{:error, :not_found}` for a participant that does not exist.
+  """
+  @spec for_participant(binary()) :: {:ok, MeetingSchema.t()} | {:error, :not_found}
+  def for_participant(participant_id) when is_binary(participant_id) do
+    with {:ok, participant} <- ParticipantQueries.get(participant_id),
+         {:ok, meeting} <- MeetingQueries.get_meeting(participant.meeting_id) do
+      {:ok, at_event(meeting, participant)}
+    end
+  end
+
   @doc "The participant id of the seat a view is of, or `nil` for any other meeting."
   @spec participant_id(map()) :: binary() | nil
   def participant_id(%{seat: %{participant_id: participant_id}}), do: participant_id
@@ -122,7 +142,13 @@ defmodule Tymeslot.Meetings.SeatView do
     put_seat_status(
       %{
         seen
-        | seat: %{participant_id: participant.id, seats_taken: seats_taken, previous: previous},
+        | seat: %{
+            participant_id: participant.id,
+            seats_taken: seats_taken,
+            previous: previous,
+            series_id: participant.series_id,
+            series_position: participant.series_position
+          },
           guests: seat_guests(seen.guests, participant.id)
       },
       participant
@@ -136,8 +162,20 @@ defmodule Tymeslot.Meetings.SeatView do
 
   defp seat_guests(not_loaded, _participant_id), do: not_loaded
 
-  defp put_seat_status(meeting, %ParticipantSchema{cancelled_at: nil}), do: meeting
   defp put_seat_status(%MeetingSchema{status: :cancelled} = meeting, _participant), do: meeting
+
+  # A held seat is held until its own deadline. The slot's deadline is only
+  # its first held seat's, and a planned session, or a slot whose first seat
+  # counted at once, has none at all.
+  defp put_seat_status(meeting, %ParticipantSchema{cancelled_at: nil} = participant) do
+    if ParticipantSchema.unverified?(participant),
+      do: %{
+        meeting
+        | status: :awaiting_verification,
+          verification_deadline_at: participant.verification_deadline_at
+      },
+      else: meeting
+  end
 
   defp put_seat_status(meeting, %ParticipantSchema{cancelled_at: cancelled_at}),
     do: %{meeting | status: :cancelled, cancelled_at: cancelled_at}

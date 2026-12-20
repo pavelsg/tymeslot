@@ -5,19 +5,20 @@ defmodule Tymeslot.MeetingTypes.FormProcessingTest do
   CalDAV paths, reminder configs, and other form-specific logic.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :meeting_types
 
   import Tymeslot.ConfigTestHelpers
 
   alias Tymeslot.MeetingTypes
+  alias Tymeslot.MeetingTypes.FormMapper
 
   setup do
     # Pin the access checker to Core's default and enable meeting payments so
     # that paid-meeting-type tests represent a host with full access. Without
     # this, SaaS config (when compiled alongside Core) would override the
     # checker and gate these tests behind a subscription check.
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       meeting_payments_enabled: true
     )
@@ -26,6 +27,24 @@ defmodule Tymeslot.MeetingTypes.FormProcessingTest do
   # =====================================
   # Creating Meeting Types from Form
   # =====================================
+
+  describe "the form mapper" do
+    test "the form mapper reads the toggle" do
+      params = %{"name" => "Chat", "duration" => "30"}
+
+      assert {:ok, on} =
+               FormMapper.build_attrs(
+                 Map.put(params, "requires_email_verification", "true"),
+                 personal_ui_state(),
+                 "usd"
+               )
+
+      assert on.requires_email_verification == true
+
+      assert {:ok, off} = FormMapper.build_attrs(params, personal_ui_state(), "usd")
+      assert off.requires_email_verification == false
+    end
+  end
 
   describe "when creating meeting type from form" do
     test "creates in-person meeting type" do

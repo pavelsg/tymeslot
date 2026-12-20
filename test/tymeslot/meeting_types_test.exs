@@ -9,10 +9,11 @@ defmodule Tymeslot.MeetingTypesTest do
 
   use Tymeslot.DataCase, async: false
   @moduletag :meeting_types
+  @moduletag sync: [:telemetry, :app_env]
 
   import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.MeetingTypes
   alias Tymeslot.MeetingTypes.Slugs
   alias Tymeslot.Profiles
@@ -175,7 +176,7 @@ defmodule Tymeslot.MeetingTypesTest do
   # Publishing via default meeting types
   # =====================================
 
-  describe "seed_default_meeting_types/2" do
+  describe "seed_default_meeting_types/1" do
     test "seeds one Intro call default, with no booking calendar" do
       user = insert(:user)
 
@@ -333,7 +334,7 @@ defmodule Tymeslot.MeetingTypesTest do
       assert {:ok, _renamed} = MeetingTypes.update_meeting_type(meeting_type, %{name: "Renamed"})
 
       assert {:ok, [:cached]} =
-               AvailabilityCache.get_or_compute_events(key, fn -> {:ok, [:fresh]} end)
+               Cache.get_or_compute_events(key, fn -> {:ok, [:fresh]} end)
     end
 
     test "drops the cached calendar events when a longer booking window needs more of them" do
@@ -343,16 +344,16 @@ defmodule Tymeslot.MeetingTypesTest do
                MeetingTypes.update_meeting_type(meeting_type, %{advance_booking_days: 180})
 
       assert {:ok, [:fresh]} =
-               AvailabilityCache.get_or_compute_events(key, fn -> {:ok, [:fresh]} end)
+               Cache.get_or_compute_events(key, fn -> {:ok, [:fresh]} end)
     end
   end
 
   defp cache_calendar_events do
     user = insert(:user)
     meeting_type = insert(:meeting_type, user: user, advance_booking_days: nil)
-    AvailabilityCache.clear_all()
-    key = AvailabilityCache.booking_window_events_key(user.id)
-    {:ok, [:cached]} = AvailabilityCache.get_or_compute_events(key, fn -> {:ok, [:cached]} end)
+    Cache.clear_all()
+    key = Cache.booking_window_events_key(user.id)
+    {:ok, [:cached]} = Cache.get_or_compute_events(key, fn -> {:ok, [:cached]} end)
     %{key: key, meeting_type: meeting_type}
   end
 

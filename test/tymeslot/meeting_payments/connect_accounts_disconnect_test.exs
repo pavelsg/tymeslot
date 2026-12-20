@@ -1,7 +1,5 @@
 defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
-  # The revocation tests start onboarding, which reads the global
-  # meeting-payments flag and the Connect client ID, both changed here.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :database
@@ -9,21 +7,24 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
   @moduletag :integration
 
   import Ecto.Query, only: [from: 2]
-  import Mox
   import Tymeslot.StripeConnectTestHelpers
 
   alias Oban.Job
   alias Oban.Worker
+  alias Tymeslot.MeetingPayments
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
   alias Tymeslot.MeetingPayments.ConnectAccountRetirement
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.MeetingPayments.Workers.DeauthorizeConnectAccount
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
+  alias Tymeslot.Meetings.SeatHolds
   alias Tymeslot.Repo
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
+  alias Tymeslot.Test.TelemetryCapture
 
-  setup :verify_on_exit!
+  @connect_event [:tymeslot, :meeting_payments, :connect]
 
   describe "disconnect/1" do
     test "soft-deletes the live account" do
@@ -38,6 +39,40 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
     test "is a noop when no account exists" do
       user = insert(:user)
       assert {:ok, %{cancelled_count: 0}} = ConnectAccountRetirement.disconnect(user)
+    end
+
+    test "is reported as disconnected only when there was a Stripe account to remove" do
+      user = insert(:user)
+      insert(:connect_account, user: user, stripe_account_id: "acct_TEL")
+      ref = TelemetryCapture.attach([@connect_event])
+
+      assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
+      assert_received {@connect_event, ^ref, %{count: 1}, %{stage: :disconnected, reason: :none}}
+
+      assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
+      refute_received {@connect_event, ^ref, _measurements, _metadata}
+    end
+
+    test "report: false removes the account without counting a disconnect" do
+      user = insert(:user)
+      insert(:connect_account, user: user, stripe_account_id: "acct_QUIET")
+      ref = TelemetryCapture.attach([@connect_event])
+
+      assert {:ok, _result} = MeetingPayments.disconnect(user, report: false)
+
+      refute ConnectAccountQueries.live_for_user(user.id)
+      refute_received {@connect_event, ^ref, _measurements, _metadata}
+    end
+
+    test "removing the placeholder of an onboarding that never finished is not reported" do
+      user = insert(:user)
+      {:ok, _placeholder} = ConnectAccountQueries.insert_placeholder(user.id)
+      ref = TelemetryCapture.attach([@connect_event])
+
+      assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
+
+      refute ConnectAccountQueries.live_for_user(user.id)
+      refute_received {@connect_event, ^ref, _measurements, _metadata}
     end
 
     test "does not overwrite a payment that was concurrently transitioned to paid" do
@@ -62,9 +97,7 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
       # disconnect/1 pre-fetches the payment as "pending" (it was pending when
       # list_pending_for_host ran), but inside the transaction the conditional
       # UPDATE finds status = 'paid' and must not overwrite it.
-      stub(StripeAdapterMock, :expire_checkout_session, fn _session_id, _opts ->
-        {:error, %{message: "already paid"}}
-      end)
+      StripeStub.stub(:expire_checkout_session, {:error_fixture, "invalid_request_error"})
 
       assert {:ok, %{cancelled_count: 0}} = ConnectAccountRetirement.disconnect(user)
 
@@ -90,10 +123,41 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
         status: :pending
       )
 
-      stub(StripeAdapterMock, :expire_checkout_session, fn _session_id, _opts -> {:ok, %{}} end)
+      StripeStub.stub(:expire_checkout_session, StripeFixtures.object("checkout_session_expired"))
 
       assert {:ok, %{cancelled_count: 1}} = ConnectAccountRetirement.disconnect(user)
       assert {:ok, %{status: :expired}} = MeetingQueries.get_meeting(meeting.id)
+    end
+
+    # A group session others have booked keeps going ahead: the pending
+    # seat's hold is released as failed, and its booker told, but the
+    # meeting is never expired as a one-to-one booking's would be.
+    test "releases an open seat hold without expiring its group meeting" do
+      user = insert(:user)
+      {:ok, _account} = ConnectAccountQueries.insert_placeholder(user.id)
+      meeting = insert(:group_meeting, organizer_user: user, status: :confirmed, capacity: 4)
+      insert(:participant, meeting: meeting)
+      hold = insert(:seat_hold, meeting: meeting)
+      Phoenix.PubSub.subscribe(Tymeslot.PubSub, SeatHolds.topic(hold.id))
+
+      payment =
+        insert(:booking_payment,
+          host_user_id: user.id,
+          meeting: meeting,
+          seat_hold_id: hold.id,
+          seat_payment: true,
+          stripe_checkout_session_id: "cs_SEAT_OPEN",
+          status: :pending
+        )
+
+      StripeStub.stub(:expire_checkout_session, StripeFixtures.object("checkout_session_expired"))
+
+      assert {:ok, %{cancelled_count: 1}} = ConnectAccountRetirement.disconnect(user)
+
+      assert BookingPaymentQueries.get(payment.id).status == :failed
+      assert %{status: :released, released_reason: :failed} = SeatHolds.get(hold.id)
+      assert {:ok, %{status: :confirmed}} = MeetingQueries.get_meeting(meeting.id)
+      assert_receive :expired
     end
 
     # Disconnecting neither settles nor cancels a refund the host already owes;
@@ -166,21 +230,21 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
 
     test "reconnecting the same account before revocation keeps it" do
       user = insert(:user)
-      connect_account(user, "acct_X")
+      connect_account(user, "acct_DROPPED")
       assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
 
-      connect_account(user, "acct_X")
+      connect_account(user, "acct_DROPPED")
 
-      # No `deauthorize_account` expectation: Mox fails the job on any call.
+      # No deauthorisation stub: the job fails on any OAuth request.
       assert %{success: 1, failure: 0} =
                Oban.drain_queue(queue: :payments, with_scheduled: true)
 
-      assert ConnectAccountQueries.live_for_user(user.id).stripe_account_id == "acct_X"
+      assert ConnectAccountQueries.live_for_user(user.id).stripe_account_id == "acct_DROPPED"
     end
 
     test "a later disconnect pushes back a revocation still pending" do
       user = insert(:user)
-      connect_account(user, "acct_X")
+      connect_account(user, "acct_DROPPED")
       assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
 
       # The first job is now older than the worker's own 60-second window.
@@ -191,11 +255,11 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
         set: [inserted_at: long_ago, scheduled_at: DateTime.add(long_ago, 120)]
       )
 
-      connect_account(user, "acct_X")
+      connect_account(user, "acct_DROPPED")
       assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
 
       assert [job] = all_enqueued(worker: DeauthorizeConnectAccount)
-      assert job.args == %{"stripe_account_id" => "acct_X"}
+      assert job.args == %{"stripe_account_id" => "acct_DROPPED"}
 
       assert_in_delta DateTime.diff(job.scheduled_at, DateTime.utc_now(:second)),
                       35 * 60,
@@ -204,13 +268,15 @@ defmodule Tymeslot.MeetingPayments.ConnectAccountsDisconnectTest do
 
     test "an OAuth account is revoked once the delay has passed" do
       user = insert(:user)
-      connect_account(user, "acct_X")
+      connect_account(user, "acct_DROPPED")
       assert {:ok, _result} = ConnectAccountRetirement.disconnect(user)
 
-      expect(StripeAdapterMock, :deauthorize_account, 1, fn "acct_X" -> :ok end)
+      expect_deauthorize("acct_DROPPED")
 
       assert %{success: 1, failure: 0} =
                Oban.drain_queue(queue: :payments, with_scheduled: true)
+
+      assert_received {:oauth_deauthorize, "acct_DROPPED"}
     end
   end
 end

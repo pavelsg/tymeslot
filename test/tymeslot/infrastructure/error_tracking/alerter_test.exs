@@ -8,6 +8,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.AlerterTest do
 
   @moduletag :infrastructure
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Mox
   import Tymeslot.AdminAlertsCaptureHelpers
@@ -193,7 +194,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.AlerterTest do
   describe "an error raised delivering an admin alert" do
     setup do
       setup_config(:tymeslot,
-        admin_alerts_impl: Tymeslot.Infrastructure.AdminAlerts.EmailNotifier,
+        admin_alerts_impl: Tymeslot.AdminAlertDelivery.EmailNotifier,
         admin_alerts_enabled: true,
         admin_alert_email: "ops@example.com"
       )

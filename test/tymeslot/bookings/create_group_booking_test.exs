@@ -1,7 +1,7 @@
 defmodule Tymeslot.Bookings.CreateGroupBookingTest do
   @moduledoc false
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :bookings
@@ -9,13 +9,14 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
 
   import Mox
   import Tymeslot.AvailabilityTestHelpers
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
   import Tymeslot.WorkerTestHelpers, only: [expect_mirotalk_group_success: 0]
 
   alias Ecto.Changeset
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Bookings.Create
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantQueries
@@ -24,6 +25,7 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Repo
   alias Tymeslot.Test.EnqueuedJobs
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
   alias Tymeslot.Webhooks
   alias Tymeslot.Workers.CalendarEventWorker
@@ -83,6 +85,31 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
     )
   end
 
+  test "each seat booked is counted as one group seat, none gated", ctx do
+    ref = TelemetryCapture.attach([[:tymeslot, :booking, :created]])
+
+    assert {:ok, _meeting} = execute(ctx, "one@example.com")
+    assert {:ok, _meeting} = execute(ctx, "two@example.com")
+
+    for _seat <- 1..2 do
+      assert_received {[:tymeslot, :booking, :created], ^ref, %{count: 1},
+                       %{kind: :group_seat, gate: :none}}
+    end
+
+    refute_received {[:tymeslot, :booking, :created], ^ref, _measurements, _metadata}
+  end
+
+  test "a seat refused for want of room is not counted", ctx do
+    assert {:ok, _meeting} = execute(ctx, "one@example.com")
+    assert {:ok, _meeting} = execute(ctx, "two@example.com")
+
+    ref = TelemetryCapture.attach([[:tymeslot, :booking, :created]])
+
+    assert {:error, :slot_taken} = execute(ctx, "three@example.com")
+
+    refute_received {[:tymeslot, :booking, :created], ^ref, _measurements, _metadata}
+  end
+
   test "first group booking creates the meeting, participant, and a calendar create job",
        ctx do
     assert {:ok, meeting} = execute(ctx, "one@example.com")
@@ -116,11 +143,84 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
     )
   end
 
+  test "a free booker joining a slot only a payer holds confirms it and schedules its effects",
+       ctx do
+    start_time = DateTime.new!(ctx.meeting_params.date, ~T[10:00:00], "Etc/UTC")
+
+    held_slot =
+      insert(:group_meeting,
+        organizer_user: ctx.user,
+        meeting_type_ref: ctx.meeting_type,
+        start_time: start_time,
+        end_time: DateTime.add(start_time, 30, :minute),
+        capacity: 2,
+        status: :awaiting_payment
+      )
+
+    insert(:seat_hold, meeting: held_slot, seats: 1, email: "payer@example.com")
+
+    assert {:ok, meeting} = execute(ctx, "free@example.com")
+    assert meeting.id == held_slot.id
+    assert Repo.get!(MeetingSchema, held_slot.id).status == :confirmed
+
+    assert_enqueued(
+      worker: CalendarEventWorker,
+      args: %{"action" => "create", "meeting_id" => meeting.id}
+    )
+
+    refute_enqueued(
+      worker: CalendarEventWorker,
+      args: %{"action" => "update", "meeting_id" => meeting.id}
+    )
+
+    assert_enqueued(
+      worker: EmailWorker,
+      args: %{"action" => "send_reminder_emails", "meeting_id" => meeting.id}
+    )
+  end
+
+  # The held slot is outside the confirmed-slot unique index until a seat
+  # confirms it; the organiser's confirmed one-to-one at the same start
+  # collides with it then, and the seat is refused rather than double-booked.
+  test "a free booker cannot confirm a held slot the organiser has booked meanwhile", ctx do
+    start_time = DateTime.new!(ctx.meeting_params.date, ~T[10:00:00], "Etc/UTC")
+
+    held_slot =
+      insert(:group_meeting,
+        organizer_user: ctx.user,
+        meeting_type_ref: ctx.meeting_type,
+        start_time: start_time,
+        end_time: DateTime.add(start_time, 30, :minute),
+        capacity: 2,
+        status: :awaiting_payment
+      )
+
+    insert(:seat_hold, meeting: held_slot, seats: 1, email: "payer@example.com")
+
+    insert(:meeting,
+      organizer_user: ctx.user,
+      start_time: start_time,
+      end_time: DateTime.add(start_time, 30, :minute),
+      status: :confirmed
+    )
+
+    assert {:error, :slot_taken} = execute(ctx, "free@example.com")
+    assert Repo.get!(MeetingSchema, held_slot.id).status == :awaiting_payment
+    assert ParticipantQueries.list_live_for_meeting(held_slot.id) == []
+  end
+
   test "a full slot surfaces as :slot_taken", ctx do
     {:ok, _meeting} = execute(ctx, "one@example.com")
     {:ok, _joined} = execute(ctx, "two@example.com")
 
     assert {:error, :slot_taken} = execute(ctx, "three@example.com")
+  end
+
+  test "a booker already seated on the slot is told :already_booked", ctx do
+    {:ok, meeting} = execute(ctx, "one@example.com")
+
+    assert {:error, :already_booked} = execute(ctx, "ONE@example.com")
+    assert length(ParticipantQueries.list_live_for_meeting(meeting.id)) == 1
   end
 
   test "guests consume seats and are linked to the participant", ctx do
@@ -155,7 +255,7 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
     :ok = Phoenix.PubSub.subscribe(Tymeslot.PubSub, SeatBroadcast.topic(type_id))
 
     cache_key =
-      AvailabilityCache.availability_range_key(
+      Cache.availability_range_key(
         ctx.user.id,
         Date.utc_today(),
         Date.add(Date.utc_today(), 41),
@@ -165,12 +265,12 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
         nil
       )
 
-    AvailabilityCache.put(cache_key, {:ok, %{"seeded" => true}})
+    Cache.put(cache_key, {:ok, %{"seeded" => true}})
 
     assert {:ok, _meeting} = execute(ctx, "one@example.com")
 
     assert_receive {:seat_update, ^type_id}
-    assert AvailabilityCache.get_or_compute(cache_key, fn -> :recomputed end) == :recomputed
+    assert Cache.get_or_compute(cache_key, fn -> :recomputed end) == :recomputed
   end
 
   describe "video rooms" do
@@ -274,11 +374,15 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
     # already sent at booking time.
     test "the room worker never re-dispatches meeting.created for a group meeting", ctx do
       {:ok, _webhook} =
-        Webhooks.create_webhook(ctx.user.id, %{
-          name: "Bookings",
-          url: "https://example.com/hooks/bookings",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          ctx.user.id,
+          %{
+            name: "Bookings",
+            url: "https://example.com/hooks/bookings",
+            events: ["meeting.created"]
+          },
+          recent_auth(ctx.user.id)
+        )
 
       assert {:ok, meeting} = execute(ctx, "one@example.com")
       assert length(all_enqueued(worker: WebhookWorker)) == 1
@@ -350,15 +454,7 @@ defmodule Tymeslot.Bookings.CreateGroupBookingTest do
     end
 
     defp fail_seat_confirmations do
-      original = Application.get_env(:tymeslot, :email_worker_module)
-      Application.put_env(:tymeslot, :email_worker_module, FailingSeatConfirmations)
-
-      on_exit(fn ->
-        case original do
-          nil -> Application.delete_env(:tymeslot, :email_worker_module)
-          worker -> Application.put_env(:tymeslot, :email_worker_module, worker)
-        end
-      end)
+      with_scoped_config(:tymeslot, :email_worker_module, FailingSeatConfirmations)
     end
 
     test "a first seat enqueues its calendar, confirmation and reminder jobs", ctx do

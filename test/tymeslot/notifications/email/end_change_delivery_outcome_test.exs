@@ -5,6 +5,7 @@ defmodule Tymeslot.Notifications.Email.EndChangeDeliveryOutcomeTest do
 
   @moduletag :emails
   @moduletag :workers
+  @moduletag sync: :app_env
 
   import Mox
   import Tymeslot.ConfigTestHelpers
@@ -17,7 +18,7 @@ defmodule Tymeslot.Notifications.Email.EndChangeDeliveryOutcomeTest do
   setup :verify_on_exit!
 
   setup do
-    with_config(:tymeslot, user_smtp_enabled: false, email_service_module: EmailServiceMock)
+    with_config(:tymeslot, custom_sender_enabled: false, email_service_module: EmailServiceMock)
     :ok
   end
 

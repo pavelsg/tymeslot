@@ -1,6 +1,6 @@
 defmodule Tymeslot.Emails.Shared.Styles.Tokens do
   @moduledoc """
-  The design-token primitives for the 2026 email redesign.
+  The design-token primitives for the emails.
 
   This module carries the raw values — colour palette, intent map, type scale,
   spacing, radii — and the lookup functions that turn token keys into values.
@@ -73,13 +73,12 @@ defmodule Tymeslot.Emails.Shared.Styles.Tokens do
 
   # `deep` backs the stage band and the button surface for each family, so it
   # carries text and has to clear 4.5:1 against it, the same floor
-  # `BrandPalette` clamps derived families to. Rose's `deep` was darkened from
-  # "#c44d3d" (4.41:1 against band text, a hair under) to reach it.
+  # `BrandPalette` clamps derived families to. Rose's `deep` reads at 4.5:1 or
+  # better under band text.
   #
-  # Amber's `deep` was darkened from "#d97706" (2.99:1 against the near-white
-  # band text) to a burnt amber that reads at 4.72:1 under the band text and
-  # 4.51:1 as link text on the amber `tint`. It stays in the amber hue, so the
-  # alert band still reads as "act on this" rather than as rose's alarm.
+  # Amber's `deep` is a burnt amber that reads at 4.72:1 under the band text
+  # and 4.51:1 as link text on the amber `tint`. It stays in the amber hue, so
+  # the alert band still reads as "act on this" rather than as rose's alarm.
   @amber %{accent: "#f59e0b", deep: "#b45309", ink: "#78350f", tint: "#fef3c7"}
   @rose %{accent: "#e26d5c", deep: "#bd493a", ink: "#7a2b22", tint: "#fbeeeb"}
 
@@ -194,10 +193,9 @@ defmodule Tymeslot.Emails.Shared.Styles.Tokens do
   Full token map for an intent. Raises on unknown input — intents are
   declared by the caller, never inferred or guessed.
 
-  `:confirmed` resolves against the configured brand accent, so a self-hosted
-  instance that has set one gets its own colour everywhere the brand family
-  is used. An unset or unparseable accent falls back to the hand-tuned
-  turquoise, which is what ships by default.
+  `:confirmed` is the brand family (`BrandPalette.family/0`): the host's
+  booking-page colour in an email about their bookings, else the instance's
+  accent, else the hand-tuned turquoise that ships by default.
   """
   @spec intent(intent()) :: intent_tokens()
   def intent(:confirmed), do: family_tokens(BrandPalette.family())

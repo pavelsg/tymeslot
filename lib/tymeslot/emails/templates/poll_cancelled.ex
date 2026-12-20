@@ -9,17 +9,19 @@ defmodule Tymeslot.Emails.Templates.PollCancelled do
 
   import Swoosh.Email
 
-  alias Tymeslot.Emails.Shared.{MjmlEmail, PollHost, TemplateHelper, Text}
+  alias Tymeslot.Emails.Shared.{MjmlEmail, PollHost, ReportLine, TemplateHelper, Text}
   alias Tymeslot.Locales
   alias Tymeslot.Polls.{PollParticipantSchema, PollSchema}
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   @intent :cancelled
 
   @spec render(PollSchema.t(), PollParticipantSchema.t()) :: Swoosh.Email.t()
   def render(%PollSchema{} = poll, %PollParticipantSchema{} = participant) do
-    locale = Locales.acceptable(participant.locale) || Locales.booking_default_locale()
+    report_url = ReportLine.for_host(poll.user_id, poll: poll.token)
+    locale = Locales.acceptable(participant.locale, :booking) || Locales.booking_default_locale()
     host_name = PollHost.display_name(poll)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
@@ -31,6 +33,7 @@ defmodule Tymeslot.Emails.Templates.PollCancelled do
           Text.centered_text(body, padding: "4px 0 12px 0"),
           headline,
           body,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_polls", "Poll cancelled"),
           stage_title: headline,
@@ -44,6 +47,7 @@ defmodule Tymeslot.Emails.Templates.PollCancelled do
       |> subject(dgettext("emails_polls", "Poll cancelled: \"%{title}\"", title: poll.title))
       |> html_body(html_body)
       |> text_body("#{headline}\n\n#{body}\n")
+      |> ReportLine.put_text(report_url)
     end)
   end
 

@@ -13,6 +13,7 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias Tymeslot.AppSettings.Choices
   alias Tymeslot.Locales
   alias Tymeslot.Utils.Colour
 
@@ -23,13 +24,16 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
           google_auth_enabled: boolean() | nil,
           github_auth_enabled: boolean() | nil,
           oauth_auth_enabled: boolean() | nil,
-          recaptcha_signup_enabled: boolean() | nil,
-          recaptcha_booking_enabled: boolean() | nil,
+          captcha_signup_enabled: boolean() | nil,
+          captcha_booking_enabled: boolean() | nil,
           recaptcha_signup_min_score: float() | nil,
           recaptcha_booking_min_score: float() | nil,
+          captcha_provider: String.t() | nil,
+          altcha_difficulty: String.t() | nil,
           admin_alerts_enabled: boolean() | nil,
           admin_alert_email: String.t() | nil,
           meeting_payments_enabled: boolean() | nil,
+          custom_sender_enabled: boolean() | nil,
           booking_analytics_enabled: boolean() | nil,
           email_brand_accent: String.t() | nil,
           email_brand_name: String.t() | nil,
@@ -41,19 +45,23 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
           updated_at: DateTime.t() | nil
         }
 
+  # The admin settings page lists each section's rows in this order.
   @editable_fields [
     :registration_enabled,
     :password_auth_enabled,
     :google_auth_enabled,
     :github_auth_enabled,
     :oauth_auth_enabled,
-    :recaptcha_signup_enabled,
-    :recaptcha_booking_enabled,
+    :captcha_provider,
+    :captcha_signup_enabled,
+    :captcha_booking_enabled,
+    :altcha_difficulty,
     :recaptcha_signup_min_score,
     :recaptcha_booking_min_score,
     :admin_alerts_enabled,
     :admin_alert_email,
     :meeting_payments_enabled,
+    :custom_sender_enabled,
     :booking_analytics_enabled,
     :email_brand_accent,
     :email_brand_name,
@@ -63,6 +71,11 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
   ]
 
   @locale_fields [:admin_default_locale, :booking_default_locale]
+
+  # Values are strings, not Ecto.Enum atoms: the same strings are what the
+  # CAPTCHA_PROVIDER / ALTCHA_DIFFICULTY environment variables carry.
+  @captcha_providers Choices.captcha_providers()
+  @altcha_difficulties Choices.altcha_difficulties()
 
   @score_fields [:recaptcha_signup_min_score, :recaptcha_booking_min_score]
 
@@ -88,26 +101,22 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
   # an accidental paste of something enormous.
   @max_brand_name_length 60
 
-  # The column is a bare `:string`, i.e. `varchar(255)` — a byte limit, not a
-  # grapheme limit. `validate_length/3` counts graphemes by default, so a
-  # 60-grapheme multi-byte name (emoji, Devanagari, Thai, ...) can pass the
-  # display cap above yet still overflow storage. Validate bytes too so that
-  # case is rejected with a changeset error instead of a Postgres crash.
-  @max_brand_name_bytes 255
-
   schema "app_settings" do
     field(:registration_enabled, :boolean)
     field(:password_auth_enabled, :boolean)
     field(:google_auth_enabled, :boolean)
     field(:github_auth_enabled, :boolean)
     field(:oauth_auth_enabled, :boolean)
-    field(:recaptcha_signup_enabled, :boolean)
-    field(:recaptcha_booking_enabled, :boolean)
+    field(:captcha_signup_enabled, :boolean)
+    field(:captcha_booking_enabled, :boolean)
     field(:recaptcha_signup_min_score, :float)
     field(:recaptcha_booking_min_score, :float)
+    field(:captcha_provider, :string)
+    field(:altcha_difficulty, :string)
     field(:admin_alerts_enabled, :boolean)
     field(:admin_alert_email, :string)
     field(:meeting_payments_enabled, :boolean)
+    field(:custom_sender_enabled, :boolean)
     field(:booking_analytics_enabled, :boolean)
     field(:email_brand_accent, :string)
     field(:email_brand_name, :string)
@@ -138,6 +147,8 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
     settings
     |> cast(normalise(attrs), @editable_fields)
     |> validate_scores()
+    |> validate_inclusion(:captcha_provider, @captcha_providers)
+    |> validate_inclusion(:altcha_difficulty, @altcha_difficulties)
     |> validate_admin_alert_email()
     |> validate_brand_accent()
     |> validate_brand_name()
@@ -210,9 +221,7 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
   end
 
   defp validate_brand_name(changeset) do
-    changeset
-    |> validate_length(:email_brand_name, max: @max_brand_name_length)
-    |> validate_length(:email_brand_name, max: @max_brand_name_bytes, count: :bytes)
+    validate_length(changeset, :email_brand_name, max: @max_brand_name_length)
   end
 
   # The stored path is relative to the configured upload directory and is
@@ -238,11 +247,13 @@ defmodule Tymeslot.AppSettings.AppSettingsSchema do
 
   # The supported set is configuration, so it is read at validation time
   # rather than baked into the module: an install that has removed a language
-  # must not be able to select it. Nil is the cleared override and passes
-  # untouched: `validate_inclusion/3` only sees a change that is present.
+  # must not be able to select it. Each field is checked against its own
+  # surface's tier, so a booking-only language can be the booking default but
+  # never the admin one. Nil is the cleared override and passes untouched:
+  # `validate_inclusion/3` only sees a change that is present.
   defp validate_locales(changeset) do
     Enum.reduce(@locale_fields, changeset, fn field, acc ->
-      validate_inclusion(acc, field, Locales.supported_codes(),
+      validate_inclusion(acc, field, Locales.supported_codes(Locales.surface_for_setting(field)),
         message: dgettext_noop("errors", "is not a supported language")
       )
     end)

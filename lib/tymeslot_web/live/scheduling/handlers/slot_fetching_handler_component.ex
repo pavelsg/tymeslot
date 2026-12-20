@@ -28,12 +28,16 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.SlotFetchingHandlerComponent do
 
   import Phoenix.Component, only: [assign: 3]
 
+  require Logger
+
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Bookings.Errors
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias TymeslotWeb.Components.MeetingUtils
   alias TymeslotWeb.Live.Scheduling.AvailabilityHelpers
   alias TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessage
+  alias TymeslotWeb.Live.Scheduling.SlotReads
+  alias TymeslotWeb.Live.Scheduling.Telemetry
 
   @doc """
   Fetches available slots for a given date and timezone.
@@ -63,6 +67,17 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.SlotFetchingHandlerComponent do
           String.t()
         ) :: {:ok, Phoenix.LiveView.Socket.t()} | {:error, Phoenix.LiveView.Socket.t()}
   def fetch_available_slots(socket, date, _duration, timezone) do
+    case SlotReads.charge(socket, :day) do
+      {:ok, socket} ->
+        read_slots(socket, date, timezone)
+
+      {:error, socket} ->
+        Telemetry.slots_loaded(socket, :day, {:error, :rate_limited})
+        {:error, assign_failure(socket, :rate_limited)}
+    end
+  end
+
+  defp read_slots(socket, date, timezone) do
     # `request/1` computes demo mode fresh from the socket rather than reading
     # a `:demo_mode` assign: nothing in Core ever sets one, so reading the
     # assign always resolved to `nil`, silently disabling demo detection. The
@@ -81,7 +96,10 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.SlotFetchingHandlerComponent do
     # date pick — the one case that must reset it, since the open hour would
     # describe a grid that no longer applies — resets it at the point the
     # booker makes that choice, in `Journey.Facts.Slot`'s `select_date/2`.
-    case Offer.slots_for_date(request, date, duration_to_fetch) do
+    outcome = Offer.slots_for_date(request, date, duration_to_fetch)
+    Telemetry.slots_loaded(socket, :day, outcome)
+
+    case outcome do
       {:ok, slots} ->
         socket =
           socket
@@ -96,25 +114,23 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.SlotFetchingHandlerComponent do
         {:ok, socket}
 
       {:error, reason} ->
-        require Logger
         Logger.error("Failed to fetch available slots", reason: LogFormat.reason(reason))
-
-        socket =
-          socket
-          |> assign(:available_slots, [])
-          |> assign(:slot_interval_minutes, AvailabilityHelpers.slot_interval_minutes(socket))
-          |> assign(:duration_minutes, duration_to_fetch)
-          |> assign(:loading_slots, false)
-          # Names no provider or parser: this is the most conversion-critical
-          # screen in the product, and a booker can act on "try again" but
-          # not on a parser. Only an organiser calendar that could not be
-          # read is said to be that, so the booker knows retrying may not
-          # help; the reason itself is in the log line above, where the
-          # person who can act on it will look.
-          |> assign(:calendar_error, slot_fetch_error_message(socket, reason))
-
-        {:error, socket}
+        {:error, assign_failure(socket, reason)}
     end
+  end
+
+  # The message names no provider or parser: this is the most
+  # conversion-critical screen in the product, and a booker can act on "try
+  # again" but not on a parser. Only an organiser calendar that could not be
+  # read is said to be that, so the booker knows retrying may not help; the
+  # reason itself is logged, where the person who can act on it will look.
+  defp assign_failure(socket, reason) do
+    socket
+    |> assign(:available_slots, [])
+    |> assign(:slot_interval_minutes, AvailabilityHelpers.slot_interval_minutes(socket))
+    |> assign(:duration_minutes, AvailabilityHelpers.duration_minutes(socket))
+    |> assign(:loading_slots, false)
+    |> assign(:calendar_error, slot_fetch_error_message(socket, reason))
   end
 
   @doc """

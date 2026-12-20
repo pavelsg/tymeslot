@@ -10,26 +10,59 @@ defmodule TymeslotWeb.Endpoint do
   use ErrorTracker.Integrations.Plug
 
   alias Plug.Static
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.StaticCompressors
   alias Tymeslot.Media.Uploads
   alias TymeslotWeb.Helpers.ClientIP
+  alias TymeslotWeb.Plugs.RejectBannedSourcePlug
+  alias TymeslotWeb.Plugs.RejectScannerProbesPlug
 
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
   # Set :encryption_salt if you would also like to encrypt it.
+  #
+  # No `:secure` here: `SessionPlug` sets it from the configured URL scheme at
+  # request time. Only writing a cookie reads it, so the LiveView socket, which
+  # only reads the session, takes these options as they are.
   @session_options [
     store: :cookie,
     key: "_tymeslot_key",
     # Use a stable, non-secret salt. secret_key_base is the actual secret.
     signing_salt:
       Application.compile_env(:tymeslot, [TymeslotWeb.Endpoint, :session_signing_salt]),
-    # Changed from "Strict" to "Lax" to allow OAuth callbacks
+    # Lax is required so the session cookie accompanies OAuth callbacks.
     same_site: "Lax",
-    http_only: true,
-    secure: Application.compile_env(:tymeslot, :secure_cookies, false)
+    http_only: true
   ]
 
-  socket "/live", Phoenix.LiveView.Socket,
+  # Only the wire protocol the LiveView JavaScript client speaks, which it
+  # always names (`vsn=2.0.0`). Phoenix would also accept 1.0.0, and assumes
+  # it when a client names no version: a hand-built client that copies a join
+  # frame but drops the query string would get the 1.0.0 serializer and crash
+  # its socket on the first frame. Limited to 2.0.0, it is refused at connect.
+  @socket_serializers [{Phoenix.Socket.V2.JSONSerializer, "~> 2.0.0"}]
+
+  # The most a client may send in one WebSocket frame, in bytes. The largest
+  # frames a page sends are forms: every change sends the whole form,
+  # URL-encoded, so a full 2,000-character answer takes up to 24 KB (an emoji is
+  # 12 bytes) and this leaves room for forty of them. Upload chunks are 64 KB.
+  # A form over the limit cannot recover: the client reconnects and sends it
+  # again, so keep this far above what a form can hold.
+  #
+  # Bandit holds a message split over several frames to the same size, which
+  # only its own option can set, so the number lives there.
+  #
+  # Neither limit reaches long polling, whose requests may carry 8 MB, so the
+  # sockets offer WebSocket alone. It is all the JavaScript client uses: it is
+  # given no long polling fallback.
+  @max_frame_size Application.compile_env!(:tymeslot, [
+                    TymeslotWeb.Endpoint,
+                    :http,
+                    :websocket_options,
+                    :max_fragmented_message_size
+                  ])
+
+  socket "/live", TymeslotWeb.LiveSocket,
     websocket: [
       connect_info: [
         # The page a mount asked for, so a sign-in it is sent to can end there.
@@ -41,22 +74,16 @@ defmodule TymeslotWeb.Endpoint do
       ],
       # 60 seconds keepalive timeout
       timeout: 60_000,
+      max_frame_size: @max_frame_size,
       # Reduce noise from disconnection logs
-      transport_log: false
-    ],
-    longpoll: [
-      connect_info: [
-        :peer_data,
-        :x_headers,
-        :user_agent,
-        session: @session_options
-      ]
+      transport_log: false,
+      serializer: @socket_serializers
     ]
 
   # Embed socket — no session cookie verification so cross-site iframes
   # work on mobile browsers that block third-party SameSite=Lax cookies.
   # Auth is handled by signed embed tokens in the LiveView session instead.
-  socket "/embed-live", Phoenix.LiveView.Socket,
+  socket "/embed-live", TymeslotWeb.LiveSocket,
     websocket: [
       connect_info: [
         :peer_data,
@@ -64,17 +91,12 @@ defmodule TymeslotWeb.Endpoint do
         :user_agent
       ],
       timeout: 60_000,
-      transport_log: false
-    ],
-    longpoll: [
-      connect_info: [
-        :peer_data,
-        :x_headers,
-        :user_agent
-      ]
+      max_frame_size: @max_frame_size,
+      transport_log: false,
+      serializer: @socket_serializers
     ]
 
-  # Allow Wallaby browser tests to share the Ecto sandbox connection
+  # Lets browser tests share the test's Ecto sandbox connection
   if Application.compile_env(:tymeslot, :environment) == :test do
     plug Phoenix.Ecto.SQL.Sandbox
   end
@@ -84,6 +106,11 @@ defmodule TymeslotWeb.Endpoint do
   # You should set gzip to true if you are running phx.digest
   # when deploying your static files in production.
   plug :serve_robots
+
+  @unversioned_cache_control (case Application.compile_env(:tymeslot, :environment) do
+                                :dev -> "public"
+                                _env -> "public, max-age=3600, must-revalidate"
+                              end)
 
   # Precompiled `*.zst` and `*.gz` siblings (written by `mix phx.digest`) are
   # served in preference to the plain asset, best-first. The list is empty
@@ -98,8 +125,11 @@ defmodule TymeslotWeb.Endpoint do
     # a bare `public`, which browsers treat as "revalidate every time". An
     # hour of freshness plus the ETag revalidation Plug.Static already sends
     # keeps them out of the critical path on repeat visits without risking a
-    # stale asset for long.
-    cache_control_for_etags: "public, max-age=3600, must-revalidate",
+    # stale asset for long. Development keeps the bare `public`: nothing is
+    # digested there, so every asset is unfingerprinted and an hour of
+    # freshness would let a reload run yesterday's CSS and JS against a fresh
+    # build.
+    cache_control_for_etags: @unversioned_cache_control,
     only: TymeslotWeb.static_paths() ++ ["embed.js"],
     # embed.js is a standalone file at the root (not under /assets/).
     # `only` handles the canonical /embed.js path.
@@ -113,7 +143,7 @@ defmodule TymeslotWeb.Endpoint do
 
   defp serve_robots(%{request_path: "/robots.txt"} = conn, _opts) do
     {app, file} =
-      case Application.get_env(:tymeslot, :robots_file, "robots.core.txt") do
+      case AppEnv.get_env(:tymeslot, :robots_file, "robots.core.txt") do
         {app, file} when is_atom(app) and is_binary(file) -> {app, file}
         file when is_binary(file) -> {:tymeslot, file}
       end
@@ -187,17 +217,28 @@ defmodule TymeslotWeb.Endpoint do
   end
 
   plug Plug.RequestId
-  plug Tymeslot.Infrastructure.CorrelationId
-  # Derive client IP from proxy headers. RemoteIp reads no application config,
-  # so its options belong here. `headers:` narrows its default list to the two
-  # the socket path reads: `forwarded` and `x-client-ip` would let a client that
-  # a proxy does not strip them from name its own rate-limit key. `clients:` and
-  # `proxies:` are MFAs so the `:trust_private_client_ips` flag and the
-  # `:trusted_proxies` ranges are read at runtime.
-  plug RemoteIp,
+  plug TymeslotWeb.Plugs.CorrelationId
+  # Derive client IP from proxy headers, on a connection from a loopback,
+  # private or trusted proxy peer only (see `TrustedRemoteIpPlug`). The options
+  # are `RemoteIp`'s, which reads no application config, so they belong here.
+  # `headers:` narrows its default list to the two the socket path reads:
+  # `forwarded` and `x-client-ip` would let a client that a proxy does not strip
+  # them from name its own rate-limit key. `clients:` and `proxies:` are MFAs so
+  # the `:trust_private_client_ips` flag and the `:trusted_proxies` ranges are
+  # read at runtime.
+  plug TymeslotWeb.Plugs.TrustedRemoteIpPlug,
     headers: ~w[x-forwarded-for x-real-ip],
     clients: {__MODULE__, :remote_ip_clients, []},
     proxies: {__MODULE__, :remote_ip_proxies, []}
+
+  # After RemoteIp, so a ban is enforced on the client's own address, not on
+  # its proxy's.
+  plug RejectBannedSourcePlug
+
+  # After RemoteIp, so a probe is logged under the client's own address. Before
+  # telemetry, which would write two request log lines per probe, and before
+  # the trailing-slash redirect, which would answer `/wp-admin/` with a 301.
+  plug RejectScannerProbesPlug
 
   plug Plug.Telemetry,
     event_prefix: [:phoenix, :endpoint],
@@ -222,6 +263,7 @@ defmodule TymeslotWeb.Endpoint do
     {["seat", :_], false},
     {["free-busy", :_], false},
     {["meeting-request", :_], false},
+    {["verify-booking", :_], false},
     {["invite", :_], false},
     # Stripe's return pages for a paid booking: the meeting id in the path
     # leads to the meeting, and the cancelled page's retry link can carry the
@@ -236,9 +278,14 @@ defmodule TymeslotWeb.Endpoint do
     {[:_, "meeting", :_, "cancel-confirmed"], false},
     {[:_, "meeting", :_, "reschedule"], false},
     {[:_, "meeting", :_, "calendar.ics"], false},
+    {[:_, "meeting", :_, "google-calendar"], false},
     # The same pages linked without a username (`MeetingLinkController`).
     {["meeting", :_, "cancel"], false},
-    {["meeting", :_, "reschedule"], false}
+    {["meeting", :_, "reschedule"], false},
+    # A booking series' page: its uid is the booker's bearer, as a
+    # meeting's is. `/:username/series` alone is a meeting type's page.
+    {[:_, "series", :_], false},
+    {["series", :_], false}
   ]
 
   @request_log_levels @core_request_log_levels ++
@@ -265,9 +312,9 @@ defmodule TymeslotWeb.Endpoint do
   defp path_prefix?([segment | pattern], [segment | rest]), do: path_prefix?(pattern, rest)
   defp path_prefix?(_pattern, _path_info), do: false
 
-  # Called by RemoteIp on every request. Local functions rather than MFAs
-  # naming `ClientIP` directly, so the plug options add no compile-time
-  # dependency from the endpoint.
+  # Called by RemoteIp on every request it runs for. Local functions rather
+  # than MFAs naming `ClientIP` directly, so the plug options add no
+  # compile-time dependency from the endpoint.
   @doc false
   @spec remote_ip_clients() :: [String.t()]
   def remote_ip_clients, do: ClientIP.remote_ip_clients()
@@ -292,10 +339,10 @@ defmodule TymeslotWeb.Endpoint do
 
   plug Plug.MethodOverride
   plug Plug.Head
-  plug Plug.Session, @session_options
+  plug TymeslotWeb.Plugs.SessionPlug, @session_options
 
   defp dynamic_router(conn, _opts) do
-    router = Application.get_env(:tymeslot, :router, TymeslotWeb.Router)
+    router = AppEnv.get_env(:tymeslot, :router, TymeslotWeb.Router)
     router.call(conn, router.init([]))
   end
 

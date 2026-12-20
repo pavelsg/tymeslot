@@ -2,6 +2,7 @@ defmodule TymeslotWeb.DashboardRoutesTest do
   use TymeslotWeb.LiveCase, async: false
   @moduletag :live
   @moduletag :meetings
+  @moduletag sync: :global_state
 
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
@@ -9,20 +10,8 @@ defmodule TymeslotWeb.DashboardRoutesTest do
   import Tymeslot.Factory
 
   alias Phoenix.Flash
-  alias Tymeslot.Infrastructure.DashboardCache
-
-  setup_all do
-    case Process.whereis(DashboardCache) do
-      nil -> start_supervised!(DashboardCache)
-      _pid -> :ok
-    end
-
-    :ok
-  end
 
   defp setup_authenticated_user(conn) do
-    DashboardCache.clear_all()
-
     user =
       insert(:user,
         onboarding_completed_at: DateTime.utc_now(),
@@ -91,13 +80,13 @@ defmodule TymeslotWeb.DashboardRoutesTest do
     end
 
     @routes [
-      {"/dashboard", "calendar-grid"},
+      {"/dashboard", "calendar-surface"},
       {"/dashboard/overview", "Welcome back"},
       {"/dashboard/settings", "Basic Information"},
       {"/dashboard/availability", "Availability"},
       {"/dashboard/meeting-settings", "Meeting Types"},
       {"/dashboard/locations", "Locations"},
-      {"/dashboard/calendar", "calendar-grid"},
+      {"/dashboard/calendar", "calendar-surface"},
       {"/dashboard/integrations", "Integrations"},
       {"/dashboard/pages", "Booking Page Text"},
       {"/dashboard/meetings", "Meetings"},
@@ -366,7 +355,7 @@ defmodule TymeslotWeb.DashboardRoutesTest do
     test "the mode tab bar is gone", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/dashboard")
       refute html =~ "mode-tab-bar"
-      refute html =~ "calendar-rail"
+      refute html =~ ~s(data-testid="calendar-rail")
     end
   end
 
@@ -388,8 +377,6 @@ defmodule TymeslotWeb.DashboardRoutesTest do
 
   describe "overview - nil full name" do
     setup %{conn: conn} do
-      DashboardCache.clear_all()
-
       user =
         insert(:user,
           onboarding_completed_at: DateTime.utc_now(),
@@ -420,8 +407,6 @@ defmodule TymeslotWeb.DashboardRoutesTest do
 
   describe "overview - first visit" do
     setup %{conn: conn} do
-      DashboardCache.clear_all()
-
       # Onboarding is complete (so no redirect) but the dashboard tour has
       # never been seen — the hallmark of a first dashboard visit.
       user =
@@ -455,7 +440,6 @@ defmodule TymeslotWeb.DashboardRoutesTest do
 
   describe "onboarding redirect" do
     test "redirects to onboarding when onboarding is not completed", %{conn: conn} do
-      DashboardCache.clear_all()
       user = insert(:user, onboarding_completed_at: nil)
       insert(:profile, user: user, username: "incomplete", booking_theme: "1")
 
@@ -470,8 +454,6 @@ defmodule TymeslotWeb.DashboardRoutesTest do
 
   describe "overview - invalid timezone" do
     setup %{conn: conn} do
-      DashboardCache.clear_all()
-
       user =
         insert(:user,
           onboarding_completed_at: DateTime.utc_now(),
@@ -556,7 +538,7 @@ defmodule TymeslotWeb.DashboardRoutesTest do
       send(view.pid, {:completely_unknown_message, "some data"})
 
       # Should not crash, should still render the dashboard
-      assert render(view) =~ "calendar-grid"
+      assert render(view) =~ "calendar-surface"
     end
   end
 

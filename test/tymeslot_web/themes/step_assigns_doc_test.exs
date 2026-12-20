@@ -6,7 +6,7 @@ defmodule TymeslotWeb.Themes.StepAssignsDocTest do
   mount must be on every registered theme's booking page as soon as it has
   mounted, so the table cannot promise one the page does not hold.
   """
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :themes
   @moduletag :docs
@@ -34,7 +34,7 @@ defmodule TymeslotWeb.Themes.StepAssignsDocTest do
     :ok
   end
 
-  @row ~r/^\| `([a-z_]+)` \| [^|]+ \| (mount|optional) \|/
+  @row ~r/^\| `([a-z_]+\??)` \| [^|]+ \| (mount|optional) \|/
 
   defp table_rows do
     [_before, rest] = @guide |> File.read!() |> String.split("<!-- step-assigns:start -->")

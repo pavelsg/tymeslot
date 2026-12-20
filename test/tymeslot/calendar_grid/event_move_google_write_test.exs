@@ -10,15 +10,16 @@ defmodule Tymeslot.CalendarGrid.EventMoveGoogleWriteTest do
   event: a mark put on it would make somebody else's event read back as
   Tymeslot's on the next sync, and drop off the dashboard agenda.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -29,20 +30,11 @@ defmodule Tymeslot.CalendarGrid.EventMoveGoogleWriteTest do
 
   @events_url "https://www.googleapis.com/calendar/v3/calendars"
 
-  defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
-  end
-
   setup do
-    swap_env(:calendar_module, Operations)
-    swap_env(:google_calendar_api_module, CalendarAPI)
+    with_scoped_config(:tymeslot,
+      calendar_module: Operations,
+      google_calendar_api_module: CalendarAPI
+    )
 
     user = insert(:user)
 
@@ -100,7 +92,7 @@ defmodule Tymeslot.CalendarGrid.EventMoveGoogleWriteTest do
   end
 
   defp move(user, event, integration) do
-    CalendarGrid.move_event(user.id, event, %{integration: integration, calendar_id: "team"})
+    Changes.move_event(user.id, event, %{integration: integration, calendar_id: "team"})
   end
 
   describe "moving a synced Google event to another calendar" do

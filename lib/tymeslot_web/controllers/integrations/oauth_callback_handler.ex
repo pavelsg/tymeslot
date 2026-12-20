@@ -6,7 +6,7 @@ defmodule TymeslotWeb.Integrations.OAuthCallbackHandler do
   `error`, or something malformed. An account pending deletion is sent to the
   restore page before anything else. The success path checks the state belongs
   to the signed-in user, rate limits by IP, and hands the code to the owning
-  context (`Calendar.complete_oauth/4` or `Video.complete_oauth/4`), which
+  context (`Calendar.OAuth.complete/4` or `Video.complete_oauth/4`), which
   connects the integration and refreshes the dashboard's cached status. The
   error path turns the provider's error into a flash.
 
@@ -23,10 +23,11 @@ defmodule TymeslotWeb.Integrations.OAuthCallbackHandler do
 
   alias Phoenix.Controller
   alias Plug.Conn
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Auth
   alias Tymeslot.Auth.ErrorFormatter
   alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.Integrations.Calendar
+  alias Tymeslot.Integrations.Calendar.OAuth, as: CalendarOAuth
   alias Tymeslot.Integrations.Video
   alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Helpers.ClientIP
@@ -80,9 +81,12 @@ defmodule TymeslotWeb.Integrations.OAuthCallbackHandler do
   # generic failure worth an error-level log.
   @actionable_reasons [
     :calendar_scope_missing,
+    :meet_scope_missing,
     :missing_teams_fields,
     :missing_zoom_account_id,
-    :provider_rate_limited
+    :provider_rate_limited,
+    :shared_calendars_not_granted,
+    :shared_calendars_not_offered
   ]
 
   @doc """
@@ -184,13 +188,21 @@ defmodule TymeslotWeb.Integrations.OAuthCallbackHandler do
   end
 
   defp complete(%{domain: :calendar, provider: provider}, code, state, user_id),
-    do: Calendar.complete_oauth(provider, code, state, user_id)
+    do: CalendarOAuth.complete(provider, code, state, user_id)
 
   defp complete(%{domain: :video, provider: provider}, code, state, user_id),
     do: Video.complete_oauth(provider, code, state, user_id)
 
   defp log_failure(reason, config) when reason in @actionable_reasons do
     Logger.warning("OAuth callback rejected", provider: config.name, reason: reason)
+  end
+
+  defp log_failure({:total_reached, kind}, config) do
+    Logger.warning("OAuth callback rejected",
+      provider: config.name,
+      reason: :total_reached,
+      kind: kind
+    )
   end
 
   # A callback whose flow is already spent or expired: a replayed or reloaded
@@ -204,11 +216,35 @@ defmodule TymeslotWeb.Integrations.OAuthCallbackHandler do
     Logger.error("OAuth callback failed", provider: config.name, reason: LogFormat.reason(reason))
   end
 
+  defp failure_message({:total_reached, _kind} = refusal, _config),
+    do: AccountTotals.message(refusal)
+
   defp failure_message(:calendar_scope_missing, config) do
     dgettext(
       "dashboard_integrations",
       "%{service} wasn't connected because Calendar permission was not granted. Please try again and tick the box for \"See, edit, share, and permanently delete all the calendars you can access using Google Calendar\" - Tymeslot needs this to create meetings and Google Meet links.",
       service: config.name
+    )
+  end
+
+  defp failure_message(:meet_scope_missing, _config) do
+    dgettext(
+      "dashboard_integrations",
+      "Google Meet wasn't connected because permission to create Google Meet meetings was not granted. Please try again and leave the Google Meet box ticked on Google's permission screen."
+    )
+  end
+
+  defp failure_message(:shared_calendars_not_granted, _config) do
+    dgettext(
+      "dashboard_integrations",
+      "Microsoft did not grant access to shared calendars. Your organisation's administrator may need to approve it."
+    )
+  end
+
+  defp failure_message(:shared_calendars_not_offered, _config) do
+    dgettext(
+      "dashboard_integrations",
+      "Microsoft does not grant personal accounts the permission for shared calendars. Your calendar stays connected as before."
     )
   end
 

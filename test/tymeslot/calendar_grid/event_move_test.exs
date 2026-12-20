@@ -1,6 +1,6 @@
 defmodule Tymeslot.CalendarGrid.EventMoveTest do
   @moduledoc """
-  `CalendarGrid.move_event/3` creates the whole event on the destination
+  `Changes.move_event/3` creates the whole event on the destination
   before deleting the original, so no failure along the way can lose it.
 
   Both provider writes are stubbed at the suite-wide `:calendar_module` seam
@@ -18,9 +18,9 @@ defmodule Tymeslot.CalendarGrid.EventMoveTest do
   import Tymeslot.Test.CalendarGridHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.Availability.Cache
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.ExchangeFixtures
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar.CalDAV.EventProcessor
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.Exchange.EventNormaliser
@@ -168,7 +168,7 @@ defmodule Tymeslot.CalendarGrid.EventMoveTest do
   end
 
   defp move(user, event, integration, calendar_id \\ nil) do
-    CalendarGrid.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
+    Changes.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
   end
 
   describe "move_event/3 when the destination accepts the event" do
@@ -361,11 +361,11 @@ defmodule Tymeslot.CalendarGrid.EventMoveTest do
       expect_create(&created/1)
       expect_delete(:ok)
 
-      key = AvailabilityCache.booking_window_events_key(user.id)
-      :ok = AvailabilityCache.put(key, :stale)
+      key = Cache.booking_window_events_key(user.id)
+      :ok = Cache.put(key, :stale)
 
       assert {:ok, _moved} = move(user, event, destination)
-      assert AvailabilityCache.get_or_compute(key, fn -> :recomputed end) == :recomputed
+      assert Cache.get_or_compute(key, fn -> :recomputed end) == :recomputed
     end
   end
 
@@ -580,24 +580,6 @@ defmodule Tymeslot.CalendarGrid.EventMoveTest do
         assert {:error, :recurring_event} = move(user, event, destination)
         assert {:ok, _row} = ProviderCalendarEventQueries.get_by_uid(exchange.id, event.uid)
       end
-    end
-
-    test "a single Exchange item still moves, deleted by its item id", %{
-      user: user,
-      destination: destination
-    } do
-      {exchange, event} = cache_exchange_item(user, "Single")
-      expect_create(&created/1)
-      expect_delete(:ok)
-
-      assert {:ok, %{uid: uid}} = move(user, event, destination)
-
-      assert [{:create, _payload, _context}, {:delete, _uid, delete_context, opts}] =
-               provider_calls()
-
-      assert delete_context == {exchange.id, user.id}
-      assert opts == [provider_event_id: "series-item", calendar_id: "calendar-folder"]
-      assert {:ok, _row} = ProviderCalendarEventQueries.get_by_uid(destination.id, uid)
     end
 
     test "an all-day event without dates never reaches the destination", %{

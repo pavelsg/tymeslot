@@ -78,7 +78,7 @@ msgstr "Connectez un calendrier pour que Tymeslot puisse lire vos disponibilité
 msgid "Connection issues"
 msgstr "Problèmes de connexion"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Connection test failed: %{reason}"
 msgstr "Échec du test de connexion : %{reason}"
@@ -113,6 +113,7 @@ msgstr "Flux libre/occupé"
 msgid "Healthy"
 msgstr "Opérationnel"
 
+#: lib/tymeslot_web/live/dashboard/calendar_settings/provider_consent.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Integration not found"
@@ -123,6 +124,7 @@ msgstr "Intégration introuvable"
 msgid "Invalid calendar ID"
 msgstr "ID de calendrier invalide"
 
+#: lib/tymeslot_web/live/dashboard/calendar_settings/provider_consent.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Invalid request"
@@ -137,11 +139,6 @@ msgstr "Gérer les calendriers"
 #, elixir-autogen, elixir-format
 msgid "No calendars connected yet"
 msgstr "Aucun calendrier connecté pour le moment"
-
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Not a Google Calendar"
-msgstr "Ce n’est pas un calendrier Google"
 
 #: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
@@ -198,6 +195,7 @@ msgstr "Synchronisez vos disponibilités pour éviter les doubles réservations.
 msgid "These calendars are currently ignored during conflict checking."
 msgstr "Ces calendriers sont actuellement ignorés lors de la vérification des conflits."
 
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "This calendar integration is no longer available."
@@ -311,8 +309,8 @@ msgstr "Supprimer %{name}"
 #, elixir-autogen, elixir-format
 msgid "1 change made here was not saved to this calendar."
 msgid_plural "%{count} changes made here were not saved to this calendar."
-msgstr[0] "%{count} modification effectuée ici n'a pas été enregistrée dans ce calendrier."
-msgstr[1] "%{count} modifications effectuées ici n'ont pas été enregistrées dans ce calendrier."
+msgstr[0] "%{count} modification effectuée ici n’a pas été enregistrée dans ce calendrier."
+msgstr[1] "%{count} modifications effectuées ici n’ont pas été enregistrées dans ce calendrier."
 
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
@@ -338,8 +336,8 @@ msgstr "Renvoi des modifications en cours. Ce calendrier sera mis à jour sous p
 #, elixir-autogen, elixir-format
 msgid "1 change made here was not saved to this calendar. Last error: %{error}"
 msgid_plural "%{count} changes made here were not saved to this calendar. Last error: %{error}"
-msgstr[0] "%{count} modification effectuée ici n'a pas été enregistrée dans ce calendrier. Dernière erreur : %{error}"
-msgstr[1] "%{count} modifications effectuées ici n'ont pas été enregistrées dans ce calendrier. Dernière erreur : %{error}"
+msgstr[0] "%{count} modification effectuée ici n’a pas été enregistrée dans ce calendrier. Dernière erreur : %{error}"
+msgstr[1] "%{count} modifications effectuées ici n’ont pas été enregistrées dans ce calendrier. Dernière erreur : %{error}"
 
 #: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
@@ -365,7 +363,7 @@ msgstr[1] "Dernière synchronisation il y a %{count} minutes"
 #: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
 msgid "Last synced just now"
-msgstr "Dernière synchronisation à l'instant"
+msgstr "Dernière synchronisation à l’instant"
 
 #: lib/tymeslot_web/live/dashboard/calendar_settings/card_notice.ex
 #, elixir-autogen, elixir-format
@@ -415,7 +413,7 @@ msgid "Block the time of every event in this feed, also those it marks as free"
 msgstr ""
 "Bloquer la période de chaque événement de ce flux, y compris ceux marqués comme disponibles"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Events this calendar marks as free no longer block time"
 msgstr ""
@@ -426,7 +424,7 @@ msgstr ""
 msgid "Every event busy"
 msgstr "Chaque événement occupé"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Every event in this calendar now blocks time"
 msgstr "Chaque événement de ce calendrier bloque désormais la période"
@@ -437,137 +435,22 @@ msgid "read-only, every event blocks time, also those marked free"
 msgstr ""
 "en lecture seule, chaque événement bloque la période, y compris ceux marqués comme disponibles"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "12-hour or 24-hour clock"
-msgstr "Horloge sur 12 heures ou 24 heures"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "12h"
-msgstr "12h"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "24h"
-msgstr "24h"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Also switches the current view"
-msgstr "Change également la vue actuelle"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Calendar Settings"
-msgstr "Paramètres du calendrier"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Day"
-msgstr "Jour"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Default view"
-msgstr "Vue par défaut"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Desktop reminders"
-msgstr "Notifications de bureau"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Display Saturday and Sunday in week view"
-msgstr "Afficher samedi et dimanche dans la vue semaine"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "First day of week"
-msgstr "Premier jour de la semaine"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Mon"
-msgstr "Lun."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Month"
-msgstr "Mois"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show ISO week numbers in month view"
-msgstr "Afficher les numéros de semaine ISO dans la vue mois"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show browser notifications before events while Tymeslot is open"
-msgstr "Afficher des notifications du navigateur avant les événements lorsque Tymeslot est ouvert"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show weekends"
-msgstr "Afficher les week-ends"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Start weeks on Monday or Sunday"
-msgstr "Commencer la semaine le lundi ou le dimanche"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Sun"
-msgstr "Dim."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Time format"
-msgstr "Format de l’heure"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Week"
-msgstr "Semaine"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Week numbers"
-msgstr "Numéros de semaine"
-
 #: lib/tymeslot_web/live/dashboard/calendar_settings/feed_controls.ex
 #, elixir-autogen, elixir-format
 msgid "Turn on Block to use this: a calendar that doesn't block busy times has nothing for it to change"
 msgstr "Choisissez « Bloquer » pour utiliser cette option : pour un calendrier qui ne bloque pas les périodes occupées, elle n’a aucun effet"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
-msgid "Allow notifications"
-msgstr "Autoriser les notifications"
+msgid "Allow Tymeslot to use calendars other people share with you"
+msgstr "Autoriser Tymeslot à utiliser les calendriers que d’autres personnes partagent avec vous"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
-msgid "Blocked in your browser settings. Allow notifications for this site there, then switch reminders on again."
-msgstr "Bloquées dans les paramètres de votre navigateur. Autorisez-y les notifications pour ce site, puis réactivez les rappels."
+msgid "Meeting types that name no calendar now book into this one."
+msgstr "Les types de réunion sans calendrier désigné ajoutent désormais leurs réservations à celui-ci."
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
-msgid "Notifications were not allowed, so reminders are still off."
-msgstr "Les notifications n’ont pas été autorisées, les rappels restent donc désactivés."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Reminders are on, but your browser has not allowed notifications yet."
-msgstr "Les rappels sont activés, mais votre navigateur n’a pas encore autorisé les notifications."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "This browser does not support notifications."
-msgstr "Ce navigateur ne prend pas en charge les notifications."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Reminders are on, but your browser is blocking notifications. Allow notifications for this site in your browser settings and reminders will start."
-msgstr "Les rappels sont activés, mais votre navigateur bloque les notifications. Autorisez les notifications pour ce site dans les paramètres du navigateur et les rappels démarreront."
+msgid "This calendar cannot take bookings."
+msgstr "Ce calendrier ne peut pas recevoir de réservations."

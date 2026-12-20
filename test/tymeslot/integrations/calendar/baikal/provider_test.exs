@@ -5,8 +5,8 @@ defmodule Tymeslot.Integrations.Calendar.Baikal.ProviderTest do
   import ExUnit.CaptureLog
   import Tymeslot.CalDAVTestHelpers
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Baikal.Provider
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
 
   setup :verify_on_exit!
 
@@ -117,13 +117,6 @@ defmodule Tymeslot.Integrations.Calendar.Baikal.ProviderTest do
 
       client = Provider.new(config)
       assert client.calendar_paths == [prefix]
-    end
-  end
-
-  describe "setup_component/0" do
-    test "returns the CaldavFamilyConfig component module" do
-      assert Provider.setup_component() ==
-               TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyConfig
     end
   end
 

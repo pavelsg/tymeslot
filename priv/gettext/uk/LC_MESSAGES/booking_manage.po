@@ -11,16 +11,6 @@ msgstr ""
 "Language: uk\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100 != 11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10||n%100>=20) ? 1 : 2);\n"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "%{name} has been sent the confirmation and the calendar invite."
-msgstr "%{name} отримує підтвердження та запрошення в календар."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "%{name} would like to book time with you."
-msgstr "%{name} хоче забронювати зустріч із вами."
-
 #: lib/tymeslot_web/themes/quill/meeting/cancel.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/cancel.ex
 #: lib/tymeslot_web/themes/shared/components/meeting_page_bodies.ex
@@ -38,43 +28,12 @@ msgstr "Все ж таки зможете прийти?"
 msgid "Accept instead"
 msgstr "Прийняти запрошення"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Approve booking"
-msgstr "Підтвердити бронювання"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Approving..."
-msgstr "Підтвердження…"
-
 #: lib/tymeslot_web/themes/quill/meeting/cancel.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/cancel.ex
 #: lib/tymeslot_web/themes/shared/components/meeting_page_bodies.ex
 #, elixir-autogen, elixir-format
 msgid "Are you sure you want to cancel this appointment?"
 msgstr "Ви впевнені, що хочете скасувати цю зустріч?"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Back"
-msgstr "Назад"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Booking confirmed"
-msgstr "Бронювання підтверджено"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Booking declined"
-msgstr "Бронювання відхилено"
-
-#: lib/tymeslot_web/live/meeting_request_live.ex
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Booking request"
-msgstr "Запит на бронювання"
 
 #: lib/tymeslot_web/themes/quill/meeting/cancel.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/cancel.ex
@@ -139,30 +98,10 @@ msgstr "Поточна зустріч"
 msgid "Current Meeting Details"
 msgstr "Деталі поточної зустрічі"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Deadline passed"
-msgstr "Термін минув"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Decline"
-msgstr "Відхилити"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Decline booking"
-msgstr "Відхилити бронювання"
-
 #: lib/tymeslot_web/controllers/guest_rsvp_html.ex
 #, elixir-autogen, elixir-format
 msgid "Decline instead"
 msgstr "Відхилити запрошення"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Declining..."
-msgstr "Відхилення…"
 
 #: lib/tymeslot_web/themes/quill/meeting/cancel.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/cancel.ex
@@ -170,16 +109,6 @@ msgstr "Відхилення…"
 #, elixir-autogen, elixir-format
 msgid "Done"
 msgstr "Готово"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Duration"
-msgstr "Тривалість"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "From"
-msgstr "Від"
 
 #: lib/tymeslot_web/themes/rhythm/meeting/reschedule.ex
 #, elixir-autogen, elixir-format
@@ -199,11 +128,6 @@ msgstr "Чудово! Ваша зустріч відбудеться, як за�
 msgid "Hosted by %{name}"
 msgstr "Організатор: %{name}"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "If you don't answer by %{deadline}, this request lapses and the slot is released."
-msgstr "Якщо ви не відповісте до %{deadline}, запит утратить чинність, а слот звільниться."
-
 #: lib/tymeslot_web/themes/quill/meeting/cancel.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/cancel.ex
 #: lib/tymeslot_web/themes/shared/components/meeting_page_bodies.ex
@@ -211,12 +135,7 @@ msgstr "Якщо ви не відповісте до %{deadline}, запит у�
 msgid "Keep Meeting"
 msgstr "Залишити зустріч"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Link not recognised"
-msgstr "Посилання не розпізнано"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
 #: lib/tymeslot_web/themes/shared/components/meeting_details.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting"
@@ -243,23 +162,7 @@ msgstr "Зустріч підтверджено"
 msgid "Meeting Details"
 msgstr "Деталі зустрічі"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Message"
-msgstr "Повідомлення"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Nobody answered in time, so the slot was released and %{name} was told."
-msgstr "Ніхто не відповів вчасно, тож слот звільнено, а %{name} отримує сповіщення про це."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Not set"
-msgstr "Не вказано"
-
 #: lib/tymeslot_web/components/shared/token_page.ex
-#: lib/tymeslot_web/live/meeting_request_live.ex
 #, elixir-autogen, elixir-format
 msgid "Please wait a moment and try again."
 msgstr "Зачекайте мить і спробуйте ще раз."
@@ -270,16 +173,6 @@ msgstr "Зачекайте мить і спробуйте ще раз."
 #, elixir-autogen, elixir-format
 msgid "Ready to pick a new time? Let's find one that works better for you."
 msgstr "Готові обрати новий час? Знайдімо варіант, який підійде вам краще."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Reason (optional)"
-msgstr "Причина (необов'язково)"
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Request expired"
-msgstr "Запит протерміновано"
 
 #: lib/tymeslot_web/themes/quill/meeting/reschedule.ex
 #: lib/tymeslot_web/themes/rhythm/meeting/reschedule.ex
@@ -302,37 +195,13 @@ msgstr "Запланувати нову зустріч"
 msgid "Select a new time for your meeting"
 msgstr "Виберіть новий час зустрічі"
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Shared with %{name}."
-msgstr "Побачить %{name}."
-
-#: lib/tymeslot_web/live/meeting_request_live.ex
-#, elixir-autogen, elixir-format
-msgid "That time has since been booked by somebody else, so this request can no longer be approved."
-msgstr "Тим часом цей слот забронював хтось інший, тому запит більше не можна підтвердити."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "The deadline to answer this request has passed, so it can no longer be confirmed. The slot will be released shortly; %{name} has not been told yet."
-msgstr "Термін відповіді на цей запит минув, тому підтвердити його вже не можна. Слот незабаром звільниться; %{name} ще нічого про це не знає."
-
 #: lib/tymeslot_web/controllers/guest_rsvp_html.ex
 #, elixir-autogen, elixir-format
 msgid "The meeting has already taken place, or it was cancelled or not confirmed. Please contact the meeting host."
 msgstr "Зустріч уже відбулася, її скасовано або не підтверджено. Зверніться до організатора зустрічі."
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "The slot is free again and %{name} has been told."
-msgstr "Слот знову вільний, а %{name} отримує сповіщення про це."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "This link is no longer valid. It may have expired, or the request may have been removed."
-msgstr "Це посилання більше недійсне. Можливо, термін його дії минув або запит було вилучено."
-
 #: lib/tymeslot_web/controllers/guest_rsvp_html.ex
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
 #, elixir-autogen, elixir-format
 msgid "This link is not valid"
 msgstr "Це посилання недійсне"
@@ -342,46 +211,17 @@ msgstr "Це посилання недійсне"
 msgid "This meeting is no longer taking responses"
 msgstr "Для цієї зустрічі відповіді більше не приймаються"
 
-#: lib/tymeslot_web/live/meeting_request_live.ex
-#, elixir-autogen, elixir-format
-msgid "This meeting's start time has already passed."
-msgstr "Час початку цієї зустрічі вже минув."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "This meeting's start time has passed, so it can no longer be confirmed."
-msgstr "Час початку вже минув, тож зустріч більше не можна підтвердити."
-
-#: lib/tymeslot_web/live/meeting_request_live.ex
-#, elixir-autogen, elixir-format
-msgid "This request had already been answered."
-msgstr "На цей запит уже відповіли."
-
-#: lib/tymeslot_web/live/meeting_request_live.ex
-#, elixir-autogen, elixir-format
-msgid "This request has changed since this page was opened, so it can no longer be answered here. Open the most recent request email to answer it."
-msgstr "Цей запит змінився відтоді, як цю сторінку було відкрито, тож відповісти на нього тут уже не можна. Відкрийте найновіший лист із запитом, щоб відповісти на нього."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Too late to answer"
-msgstr "Відповідати вже пізно"
-
 #: lib/tymeslot_web/components/shared/token_page.ex
+#: lib/tymeslot_web/controllers/meeting_calendar_controller.ex
 #: lib/tymeslot_web/controllers/seat_controller.ex
 #, elixir-autogen, elixir-format
 msgid "Too many attempts"
 msgstr "Забагато спроб"
 
-#: lib/tymeslot_web/live/meeting_request_live.ex
+#: lib/tymeslot_web/live/booking_verification_live.ex
 #, elixir-autogen, elixir-format
 msgid "Too many attempts. Try again in a moment."
 msgstr "Забагато спроб. Спробуйте за мить."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "Type"
-msgstr "Тип"
 
 #: lib/tymeslot_web/controllers/guest_rsvp_html.ex
 #, elixir-autogen, elixir-format
@@ -400,7 +240,7 @@ msgstr "Чекаємо на вас у призначений час."
 msgid "We've let %{name} know you can't make it."
 msgstr "Ми повідомили організатора %{name}, що ви не зможете прийти."
 
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
 #, elixir-autogen, elixir-format
 msgid "When"
 msgstr "Коли"
@@ -443,11 +283,6 @@ msgstr "Вашу зустріч успішно скасовано."
 #, elixir-autogen, elixir-format
 msgid "Your response has been sent to %{name}."
 msgstr "Вашу відповідь надіслано організатору %{name}."
-
-#: lib/tymeslot_web/live/meeting_request_live/view.ex
-#, elixir-autogen, elixir-format
-msgid "the person who booked"
-msgstr "той, хто бронював"
 
 #: lib/tymeslot_web/controllers/seat_html.ex
 #, elixir-autogen, elixir-format
@@ -632,3 +467,250 @@ msgstr "Після вашої відмови ваше місце віддали 
 #, elixir-autogen, elixir-format
 msgid "This meeting was arranged by a poll, so only its host can move or cancel it. If you can't make it, use \"Can't make it\" in your invitation, or reply to it."
 msgstr "Цю зустріч призначено за опитуванням, тому лише організатор може перенести або скасувати її. Якщо ви не можете прийти, скористайтеся «Не зможу прийти» у запрошенні або дайте відповідь на нього."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "%{organizer} will confirm or decline it. We have emailed you the details."
+msgstr "%{organizer} підтвердить або відхилить запит. Ми надіслали вам подробиці листом."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Book again"
+msgstr "Забронювати ще раз"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Booking cancelled"
+msgstr "Бронювання скасовано"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Check your inbox for the confirmation email."
+msgstr "Лист із підтвердженням шукайте у своїй поштовій скриньці."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Confirm booking"
+msgstr "Підтвердити бронювання"
+
+#: lib/tymeslot_web/live/booking_verification_live.ex
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Confirm your booking"
+msgstr "Підтвердьте бронювання"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "I didn't make this booking"
+msgstr "Це не моє бронювання"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "It may be incomplete or out of date."
+msgstr "Можливо, воно неповне або застаріле."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "The booking was cancelled and the time released."
+msgstr "Бронювання скасовано, а слот звільнено."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "The organiser"
+msgstr "Організатор"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This booking has expired"
+msgstr "Термін дії цього бронювання минув"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This booking is already confirmed"
+msgstr "Це бронювання вже підтверджено"
+
+#: lib/tymeslot_web/live/booking_verification_live.ex
+#, elixir-autogen, elixir-format
+msgid "We could not confirm your booking just now. Please try again."
+msgstr "Зараз не вдалося підтвердити ваше бронювання. Спробуйте ще раз."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "We have emailed you the details and a calendar invitation."
+msgstr "Ми надіслали вам листом подробиці та запрошення в календар."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "With"
+msgstr "З ким"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking is confirmed"
+msgstr "Ваше бронювання підтверджено"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking is held until %{time}."
+msgstr "Слот залишається за вами до %{time}."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Your request has been sent"
+msgstr "Ваш запит надіслано"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Checking your link…"
+msgstr "Перевіряємо посилання…"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This only takes a moment."
+msgstr "Це займе лише мить."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This booking is no longer available, so the time was released."
+msgstr "Це бронювання більше недоступне, тому слот звільнено."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "The booking was cancelled and your place released."
+msgstr "Бронювання скасовано, а ваше місце звільнено."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen
+msgid "Cancelling…"
+msgstr "Скасування…"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "Confirming…"
+msgstr "Підтвердження…"
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This booking is no longer available, so your place was released."
+msgstr "Це бронювання більше недоступне, тому ваше місце звільнено."
+
+#: lib/tymeslot_web/live/booking_verification_live/view.ex
+#, elixir-autogen, elixir-format
+msgid "This booking is no longer held"
+msgstr "Це бронювання більше не зарезервоване"
+
+#: lib/tymeslot_web/live/booking_verification_live.ex
+#, elixir-autogen, elixir-format
+msgid "The organiser is changing this meeting's time, so your booking cannot be confirmed for now. You can try again while your place is held."
+msgstr "Організатор змінює час цієї зустрічі, тому наразі підтвердити ваше бронювання не можна. Ви можете спробувати ще раз, поки ваше місце зарезервовано за вами."
+
+#: lib/tymeslot_web/controllers/meeting_calendar_html.ex
+#, elixir-autogen, elixir-format
+msgid "It may have been cancelled or moved to another time, or it may still be waiting for the host to confirm it. The most recent email about this meeting has the current details."
+msgstr "Можливо, її скасовано або перенесено на інший час, а може, вона ще чекає на підтвердження організатора. Актуальні подробиці ви знайдете в останньому листі про цю зустріч."
+
+#: lib/tymeslot_web/controllers/meeting_calendar_controller.ex
+#: lib/tymeslot_web/controllers/meeting_calendar_html.ex
+#, elixir-autogen, elixir-format
+msgid "This meeting can't be added to a calendar"
+msgstr "Цю зустріч не можна додати до календаря"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Choose a reason"
+msgstr "Виберіть причину"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Harmful or illegal content"
+msgstr "Шкідливий або незаконний вміст"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "It pretends to be someone else"
+msgstr "Видає себе за когось іншого"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Phishing: it asks for passwords, payment or personal details"
+msgstr "Фішинг: просить увести паролі, платіжні або особисті дані"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Report this page"
+msgstr "Поскаржитися на сторінку"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Send report"
+msgstr "Надіслати скаргу"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Sending…"
+msgstr "Надсилання…"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Something else"
+msgstr "Інше"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Spam or unwanted messages"
+msgstr "Спам або небажані повідомлення"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Tell the people who run this site if the page at %{address} is being used for phishing, spam or another kind of abuse. Your report goes to them, never to the page's owner."
+msgstr "Повідомте тих, хто керує цим сайтом, якщо сторінку за адресою %{address} використовують для фішингу, спаму чи інших зловживань. Вашу скаргу отримають вони, а не власник сторінки."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Thank you for your report"
+msgstr "Дякуємо за скаргу"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "The people who run this site will look into it. The page's owner is not told who reported it."
+msgstr "Ті, хто керує цим сайтом, розглянуть вашу скаргу. Власник сторінки не дізнається, хто поскаржився."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "The security check could not be completed. Please make sure JavaScript is enabled and that no browser extension is blocking it, then try again."
+msgstr "Не вдалося виконати перевірку безпеки. Переконайтеся, що JavaScript увімкнено і жодне розширення браузера її не блокує, а потім спробуйте ще раз."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "The security check failed. Please try again."
+msgstr "Не вдалося пройти перевірку безпеки. Спробуйте ще раз."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "The security check needs a secure (HTTPS) connection, and this page was not loaded over one. Please open it over HTTPS and try again."
+msgstr "Для перевірки безпеки потрібне захищене з'єднання (HTTPS), але цю сторінку завантажено без нього. Відкрийте її через HTTPS і спробуйте ще раз."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "There is no page at this address to report."
+msgstr "За цією адресою немає сторінки, на яку можна поскаржитися."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Too many reports from your connection. Please try again later."
+msgstr "З вашого з'єднання надіслано забагато скарг. Спробуйте ще раз пізніше."
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "What did you see? (optional)"
+msgstr "Що саме ви побачили? (необов'язково)"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "What is wrong with it?"
+msgstr "Що з нею не так?"
+
+#: lib/tymeslot_web/live/abuse_report_live.ex
+#, elixir-autogen, elixir-format
+msgid "Your report could not be sent. Please try again later."
+msgstr "Не вдалося надіслати скаргу. Спробуйте ще раз пізніше."

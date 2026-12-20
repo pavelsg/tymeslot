@@ -5,6 +5,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
   @moduletag :security
 
   import Phoenix.LiveViewTest
+  alias Tymeslot.Profiles.ProfileSchema
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.LivePreview
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.SecuritySection
@@ -14,6 +15,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
       username: "testuser",
       base_url: "https://tymeslot.com",
       booking_url: "https://tymeslot.com/testuser",
+      offered_locales: ["en", "de"],
       myself: "myself"
     }
 
@@ -28,6 +30,21 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
       assert html =~ "Recommended"
     end
 
+    test "no card is labelled with a plan, as none is gated" do
+      assigns = Map.put(@base_grid_assigns, :selected_embed_type, "inline")
+
+      badges =
+        (&OptionsGrid.options_grid/1)
+        |> render_component(assigns)
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("h2")
+        |> LazyHTML.parent_node()
+        |> LazyHTML.parent_node()
+        |> Enum.map(&(&1 |> LazyHTML.query("span") |> LazyHTML.text() |> String.trim()))
+
+      assert Enum.reject(badges, &(&1 == "")) == ["Recommended", "Popular", "Easiest"]
+    end
+
     test "defaults to column layout when embed_layout is not supplied" do
       # Confirms the attr default matches the product default set in
       # EmbedSettingsComponent (assign_new :embed_layout → "column"). The link
@@ -40,6 +57,26 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
       html = render_component(&OptionsGrid.options_grid/1, assigns)
 
       assert html =~ "?layout=column"
+    end
+
+    test "each snippet block is a named, focusable region a keyboard user can scroll" do
+      assigns = Map.put(@base_grid_assigns, :selected_embed_type, "inline")
+
+      doc =
+        LazyHTML.from_fragment(render_component(&OptionsGrid.options_grid/1, assigns))
+
+      for {type, title} <- [
+            {"inline", "Inline Embed"},
+            {"popup", "Popup Modal"},
+            {"link", "Direct Link"},
+            {"floating", "Floating Button"}
+          ] do
+        block = LazyHTML.query(doc, ~s(pre[data-testid="embed-snippet-#{type}"]))
+
+        assert LazyHTML.attribute(block, "tabindex") == ["0"]
+        assert LazyHTML.attribute(block, "role") == ["region"]
+        assert LazyHTML.attribute(block, "aria-label") == ["#{title} code"]
+      end
     end
 
     test "exactly one card carries the selection indicator at any time" do
@@ -109,6 +146,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
         base_url: "https://tymeslot.com",
         preview_token: "a-signed-owner-preview-token",
         embed_script_url: "/embed.js",
+        profile: nil,
         is_ready: false,
         error_reason: :no_calendar,
         myself: "myself"
@@ -127,6 +165,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
         base_url: "https://tymeslot.com",
         preview_token: "a-signed-owner-preview-token",
         embed_script_url: "/embed.js",
+        profile: nil,
         is_ready: true,
         error_reason: nil,
         myself: "myself"
@@ -155,6 +194,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
         preview_token: "a-signed-owner-preview-token",
         embed_script_url: "/embed.js",
         embed_locale: "fr",
+        profile: nil,
         is_ready: true,
         error_reason: nil,
         myself: "myself"
@@ -166,6 +206,26 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.ComponentsTest do
       assert html =~ ~s(data-popup-label="Réserver une réunion")
       assert html =~ ~s(data-link-hint="Nur Vorschau: Dieser Link öffnet sich im Testmodus)
       assert html =~ ~s(data-iframe-title="Buchungsvorschau")
+    end
+
+    test "labels an Auto snippet in a language the organiser's page is offered in" do
+      assigns = %{
+        selected_embed_type: "popup",
+        username: "testuser",
+        base_url: "https://tymeslot.com",
+        preview_token: "a-signed-owner-preview-token",
+        embed_script_url: "/embed.js",
+        embed_locale: "",
+        profile: %ProfileSchema{offer_all_locales: false, content_locale: "de"},
+        is_ready: true,
+        error_reason: nil,
+        myself: "myself"
+      }
+
+      html = render_component(&LivePreview.live_preview/1, assigns)
+
+      assert html =~ ~s(data-popup-label="Termin buchen")
+      assert html =~ ~s(data-link-label="Termin vereinbaren")
     end
   end
 end

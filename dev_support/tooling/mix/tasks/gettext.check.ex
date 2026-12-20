@@ -16,9 +16,10 @@ defmodule Mix.Tasks.Gettext.Check do
 
   This task records a digest of every input that can change the extractor's
   output (see `Tymeslot.GettextCheck.Fingerprint`) after a passing run, and
-  skips the next run while the digest still matches. A change to a file that
-  cannot carry a translatable string, which is most of the tree, no longer
-  costs anything; a change to one that can still pays the full price.
+  skips the next run while the digest still matches. A change that leaves
+  every gettext call, and what decides its backend, as it was costs nothing,
+  which is most changes, even to templates full of messages; one that adds,
+  edits, moves or removes a message still pays the full price.
 
   The digest lives in the build's manifest directory, so `mix clean` discards
   it and the next run extracts for real.
@@ -34,10 +35,9 @@ defmodule Mix.Tasks.Gettext.Check do
 
   ## What it is not
 
-  It is a local convenience. Both repositories' CI run
-  `mix gettext.extract --check-up-to-date` directly, with no digest and no
-  skip, so a catalogue can never reach a release stale because a cache said
-  otherwise.
+  It is a local convenience; CI runs the check unfiltered and uncached (see
+  `Tymeslot.GettextCheck.Fingerprint`), so a cache can never let a stale
+  catalogue reach a release.
   """
 
   use Mix.Task
@@ -53,7 +53,14 @@ defmodule Mix.Tasks.Gettext.Check do
     {opts, _rest} = OptionParser.parse!(argv, strict: @switches)
 
     root = File.cwd!()
-    fingerprint = Fingerprint.compute(root, source_dirs: Project.config()[:elixirc_paths])
+    config = Project.config()
+
+    fingerprint =
+      Fingerprint.compute(root,
+        source_dirs: config[:elixirc_paths],
+        line_numbers: Keyword.get(config[:gettext] || [], :write_reference_line_numbers, true)
+      )
+
     manifest = Path.join(Project.manifest_path(), @manifest)
 
     if not Keyword.get(opts, :force, false) and File.read(manifest) == {:ok, fingerprint} do

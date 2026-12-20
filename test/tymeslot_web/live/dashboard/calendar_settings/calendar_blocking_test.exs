@@ -2,12 +2,13 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
   @moduledoc """
   Choosing, per calendar, whether Tymeslot uses it and whether its busy time
   blocks the booking page: the "Manage calendars" modal's controls, the
-  subscription row's, the subscription form's, and the grid panel's marker
-  for a calendar that is shown but does not block. Runs with `async: false`
-  because every choice draws on the shared integration-write rate limiter.
+  subscription row's, the subscription form's, and, in part P's rail tests, the
+  calendar rail's marker for a calendar that is shown but does not block. Runs
+  with `async: false` because every choice draws on the shared
+  integration-write rate limiter.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :live
   @moduletag :calendar
@@ -16,17 +17,13 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
   import Tymeslot.DashboardTestHelpers
   import Tymeslot.Factory
 
+  alias Ecto.Changeset
   alias Tymeslot.Integrations.Calendar
-  alias Tymeslot.Security.RateLimiter
-  alias TymeslotWeb.Dashboard.CalendarGrid.Header.CalendarListPanel
+  alias Tymeslot.Integrations.Calendar.CalendarEntry
+  alias Tymeslot.Repo
 
   setup :verify_on_exit!
   setup :setup_dashboard_user
-
-  setup do
-    RateLimiter.clear_all()
-    :ok
-  end
 
   defp open_manage_modal(conn, integration) do
     {:ok, view, _html} = live(conn, ~p"/dashboard/integrations?tab=calendars")
@@ -100,7 +97,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
 
       assert has_element?(view, "#calendar-selection-calendar-0-state-off[disabled]")
       assert has_element?(view, "#calendar-selection-calendar-0-state-show[disabled]")
-      assert has_element?(view, "#calendar-selection-calendar-0", "Booking calendar")
+      assert has_element?(view, "#calendar-selection-calendar-0", "Default for bookings")
 
       assert has_element?(
                view,
@@ -180,6 +177,69 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
     end
   end
 
+  describe "another person's mailbox on an Exchange connection" do
+    setup %{user: user} do
+      integration =
+        insert(:calendar_integration,
+          user: user,
+          provider: "exchange",
+          default_booking_calendar_id: "main",
+          calendar_list: [
+            %{id: "main", name: "Calendar", primary: true, selected: true},
+            %{id: "team", name: "Team", selected: true, blocks_availability: false},
+            %{id: "alex-cal", name: "Calendar", owner_address: "alex@example.com"}
+          ]
+        )
+
+      %{integration: integration}
+    end
+
+    test "offers off, show only and show and block, naming whose mailbox it reads", %{
+      conn: conn,
+      user: user,
+      integration: integration
+    } do
+      view = open_manage_modal(conn, integration)
+
+      assert has_element?(
+               view,
+               "#calendar-selection-calendar-2",
+               "Exchange reports busy times for alex@example.com's whole mailbox from this calendar."
+             )
+
+      render_click(option(view, 2, "state", "block"))
+      assert %{selected: true, blocks_availability: true} = entry(integration, user, "alex-cal")
+
+      render_click(option(view, 2, "state", "show"))
+      assert %{selected: true, blocks_availability: false} = entry(integration, user, "alex-cal")
+
+      render_click(option(view, 2, "state", "off"))
+      assert %{selected: false} = entry(integration, user, "alex-cal")
+    end
+
+    test "still offers the login's other folder off or show only", %{
+      conn: conn,
+      integration: integration
+    } do
+      view = open_manage_modal(conn, integration)
+
+      assert has_element?(view, "#calendar-selection-calendar-1-state-show")
+      refute has_element?(view, "#calendar-selection-calendar-1-state-block")
+      assert has_element?(view, "#calendar-selection-calendar-1", "main calendar only")
+    end
+
+    test "counts it as blocking only while it is shown and set to block", %{
+      conn: conn,
+      integration: integration
+    } do
+      view = open_manage_modal(conn, integration)
+      assert has_element?(view, "#calendar-selection-count", "1 blocking your availability")
+
+      render_click(option(view, 2, "state", "block"))
+      assert has_element?(view, "#calendar-selection-count", "2 blocking your availability")
+    end
+  end
+
   describe "an Exchange mailbox that lists no main calendar" do
     # Its busy time is read for the whole mailbox and blocks; the screen must
     # say so rather than show every folder as not blocking.
@@ -206,23 +266,30 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
       refute has_element?(view, "#calendar-selection-calendar-0", "main calendar only")
     end
 
-    test "has no folder marked as not blocking on the grid", %{
+    test "counts another person's blocking mailbox beside it", %{
+      conn: conn,
       user: user,
       integration: integration
     } do
-      {:ok, integration} = Calendar.get_integration(integration.id, user.id)
+      integration
+      |> Changeset.change(
+        calendar_list:
+          integration.calendar_list ++
+            [
+              %CalendarEntry{
+                id: "alex-cal",
+                name: "Calendar",
+                owner_address: "alex@example.com",
+                selected: true
+              }
+            ]
+      )
+      |> Repo.update!()
 
-      html =
-        render_component(&CalendarListPanel.calendar_list_panel/1,
-          integrations: [integration],
-          integration_colors: %{},
-          calendar_colour_keys: %{},
-          hidden_integration_ids: [],
-          hidden_calendar_keys: MapSet.new(),
-          myself: nil
-        )
+      view = open_manage_modal(conn, integration)
 
-      refute html =~ "Doesn't block"
+      assert has_element?(view, "#calendar-selection-count", "2 blocking your availability")
+      assert %{selected: true} = entry(integration, user, "alex-cal")
     end
   end
 
@@ -371,33 +438,6 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.CalendarBlockingTest do
 
       view |> element("#calendar-#{integration.id}-feed-busy-true") |> render_click()
       assert %{blocks_availability: true} = entry(integration, user, "subscription")
-    end
-  end
-
-  describe "the grid's calendar panel" do
-    test "marks a shown calendar that does not block", %{user: user} do
-      integration =
-        google(user, [
-          %{id: "work", name: "Work", selected: true},
-          %{id: "holidays", name: "Holidays", selected: true, blocks_availability: false}
-        ])
-
-      {:ok, integration} = Calendar.get_integration(integration.id, user.id)
-
-      html =
-        render_component(&CalendarListPanel.calendar_list_panel/1,
-          integrations: [integration],
-          integration_colors: %{},
-          calendar_colour_keys: %{},
-          hidden_integration_ids: [],
-          hidden_calendar_keys: MapSet.new(),
-          myself: nil
-        )
-
-      [work, holidays] = html |> Floki.parse_fragment!() |> Floki.find("label") |> tl()
-
-      refute Floki.text(work) =~ "Doesn't block"
-      assert Floki.text(holidays) =~ "Doesn't block"
     end
   end
 end

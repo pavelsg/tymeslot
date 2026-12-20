@@ -27,7 +27,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
   import Swoosh.Email
 
   alias Tymeslot.Emails.RecipientLocale
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   alias Tymeslot.Emails.Shared.{
     Callouts,
@@ -36,12 +36,14 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
     JoinUrl,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     TemplateHelper,
     Text,
     TextBodyHelper
   }
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   # A reschedule asks for attention: the time both sides had is no longer the
   # time that stands.
@@ -53,6 +55,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
           Tymeslot.Emails.EmailService.appointment_details()
         ) :: Swoosh.Email.t()
   def render(:attendee, attendee_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     locale = RecipientLocale.attendee_locale(appointment_details)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
@@ -79,6 +82,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
         button_text: dgettext("emails_booking", "Join Video Meeting"))
       end}
 
+      #{MeetingComponents.calendar_links_section(@intent, appointment_details, :moved)}
+
       #{MeetingComponents.actions_section(@intent, dgettext("emails_booking", "Does the new time not work?"), [%{text: dgettext("emails_booking", "Reschedule"), url: Map.get(appointment_details, :reschedule_url), style: :secondary}, %{text: dgettext("emails_booking", "Cancel Appointment"), url: Map.get(appointment_details, :cancel_url), style: :danger}])}
 
       #{reminders_callout(appointment_details)}
@@ -86,6 +91,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking", "Rescheduled"),
           stage_title: attendee_stage_title(appointment_details),
@@ -106,11 +112,13 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
       |> subject(attendee_subject(appointment_details, meeting_details.date, locale))
       |> html_body(html_body)
       |> text_body(build_attendee_text_body(appointment_details, meeting_details, locale))
+      |> ReportLine.put_text(report_url)
       |> attachment(update_ics_attachment(appointment_details, locale))
     end)
   end
 
   def render(:guest, guest_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     # Guests inherit the booker's locale, as their invitation does.
     locale = RecipientLocale.attendee_locale(appointment_details)
 
@@ -140,6 +148,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking", "Rescheduled"),
           stage_title: dgettext("emails_booking", "The meeting has moved."),
@@ -168,6 +177,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
       |> text_body(
         build_guest_text_body(appointment_details, meeting_details, guest_name, locale)
       )
+      |> ReportLine.put_text(report_url)
       # The calendar entry is where a guest is most likely to click from, so
       # it advertises the same link the email body does rather than the bare
       # room URL. Where there is no guests' link the value is the room URL
@@ -445,7 +455,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentRescheduled do
 
     #{GroupSession.text(appointment_details)}#{previous_time_line(appointment_details, :attendee, locale)}
     #{dgettext("emails_booking", "NEW MEETING DETAILS:")}
-    #{meeting_details}#{video_section}#{custom_answers}
+    #{meeting_details}#{video_section}#{custom_answers}#{MeetingComponents.calendar_links_text(appointment_details, :moved)}
     #{action_links}
     #{if reminders, do: "\n#{reminders}\n", else: ""}
     #{dgettext("emails_booking", "Looking forward to meeting you!")}

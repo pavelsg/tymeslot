@@ -159,14 +159,18 @@ defmodule Tymeslot.Profiles.ProfileSchema do
 
   @doc """
   The username, apart from the other basic fields so that only
-  `Tymeslot.Profiles.change_username/2` (validation, rate limit, publish)
-  can write it.
+  `Tymeslot.Profiles.Usernames` (validation, rate limit, publish) can write
+  it.
+
+  A username that passes for a brand is refused unless `allow_brand: true`
+  is given, as for a name an operator grants its owner
+  (`Tymeslot.Profiles.Usernames.grant/2`).
   """
-  @spec username_changeset(t(), map()) :: Ecto.Changeset.t()
-  def username_changeset(profile, attrs) do
+  @spec username_changeset(t(), map(), keyword()) :: Ecto.Changeset.t()
+  def username_changeset(profile, attrs, opts \\ []) do
     profile
     |> cast(attrs, [:username])
-    |> validate_username()
+    |> validate_username(Keyword.get(opts, :allow_brand, false))
     |> unique_constraint(:username)
   end
 
@@ -359,9 +363,9 @@ defmodule Tymeslot.Profiles.ProfileSchema do
 
   @doc """
   Focused changeset for the booking languages: `content_locale` (the
-  language the organiser's texts are written in; left unset, the one they
-  read as until now, `Languages.original/1`, is saved), `translation_locales`
-  and `offer_all_locales`.
+  language the organiser's texts are written in; when it is left unset, the
+  language the texts are currently read as, `Languages.original/1`, is
+  saved), `translation_locales` and `offer_all_locales`.
 
   Every code must be a supported locale, and none may be listed twice. The
   list may hold the original, which is then not translated into
@@ -370,7 +374,7 @@ defmodule Tymeslot.Profiles.ProfileSchema do
   """
   @spec booking_languages_changeset(t(), map()) :: Ecto.Changeset.t()
   def booking_languages_changeset(profile, attrs) do
-    supported = Locales.supported_codes()
+    supported = Locales.supported_codes(:booking)
 
     profile
     |> cast(attrs, [:content_locale, :translation_locales, :offer_all_locales])
@@ -414,7 +418,7 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     end
   end
 
-  defp validate_username(changeset) do
+  defp validate_username(changeset, allow_brand) do
     changeset
     |> validate_change(:username, fn :username, username ->
       case UsernameValidator.validate(username) do
@@ -422,16 +426,19 @@ defmodule Tymeslot.Profiles.ProfileSchema do
         {:error, message} -> [username: message]
       end
     end)
-    |> validate_username_not_reserved()
+    |> validate_username_not_reserved(allow_brand)
   end
 
-  defp validate_username_not_reserved(changeset) do
+  defp validate_username_not_reserved(changeset, allow_brand) do
+    reserved? =
+      if allow_brand, do: &ReservedPaths.system_reserved?/1, else: &ReservedPaths.reserved?/1
+
     case get_change(changeset, :username) do
       nil ->
         changeset
 
       username ->
-        if ReservedPaths.reserved?(username) do
+        if reserved?.(username) do
           add_error(changeset, :username, "is reserved", validation: :reserved)
         else
           changeset

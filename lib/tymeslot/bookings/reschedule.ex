@@ -41,20 +41,24 @@ defmodule Tymeslot.Bookings.Reschedule do
     Policy,
     RescheduleGate,
     RescheduleLocation,
+    Telemetry,
     Validation
   }
 
   alias Tymeslot.Availability.Schedules
+  alias Tymeslot.BookingSeries
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.Approval
+  alias Tymeslot.Meetings.ApprovalJobs
+  alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.MeetingCalendarQueries
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.Scheduling
-  alias Tymeslot.Meetings.VideoRooms
+  alias Tymeslot.Meetings.VideoRoomJoinUrls
   alias Tymeslot.MeetingTypes
-  alias Tymeslot.Notifications.{Events, GuestNotifications, Orchestrator}
+  alias Tymeslot.Notifications.{Events, Orchestrator}
   alias Tymeslot.Repo
   alias Tymeslot.Utils.DateTimeUtils.Duration, as: UrlDuration
   alias Tymeslot.Workers.VideoSyncWorker
@@ -100,8 +104,8 @@ defmodule Tymeslot.Bookings.Reschedule do
   6. Sending rescheduling notifications, which a room being created sends
      instead once its join link exists
 
-  The `organizer_user_id` is required. The meeting lookup is scoped to that
-  owner, preventing IDOR attacks from the public booking flow.
+  The `organizer_user_id` is required and scopes the meeting lookup, as in
+  `Tymeslot.Bookings.Orchestrator.get_meeting_for_reschedule/2`.
 
   Returns `{:ok, meeting}` or `{:error, reason}`, where `reason` is either a
   semantic atom (`Tymeslot.Bookings.Errors.classified_error/0` — currently
@@ -128,7 +132,12 @@ defmodule Tymeslot.Bookings.Reschedule do
              organizer_user_id,
              original_meeting.duration
            ),
-         config <- Schedules.booking_config(original_meeting.organizer_user_id, meeting_type),
+         # A session of a series may move as far as the series reaches,
+         # past the booking window, which binds its first session alone.
+         config <-
+           original_meeting.organizer_user_id
+           |> Schedules.booking_config(meeting_type)
+           |> BookingSeries.widen_window(original_meeting),
          {:ok, new_times} <-
            Validation.prepare_new_times(new_params, original_meeting, meeting_type, config),
          :ok <- verify_calendar_free(original_meeting, new_times, config) do
@@ -169,6 +178,7 @@ defmodule Tymeslot.Bookings.Reschedule do
              opts
            ) do
       after_commit(updated, original, pending)
+      Telemetry.booking_rescheduled(if opts[:host_chosen], do: :host, else: :booker)
       {:ok, updated}
     end
   end
@@ -180,13 +190,13 @@ defmodule Tymeslot.Bookings.Reschedule do
   defp fetch_meeting(meeting_uid, organizer_user_id) do
     if Auth.deletion_pending?(organizer_user_id),
       do: {:error, :meeting_not_found},
-      else: MeetingQueries.get_meeting_by_uid_for_organizer(meeting_uid, organizer_user_id)
+      else: MeetingQueries.get_meeting_by_uid_for_attendee(meeting_uid, organizer_user_id)
   end
 
   # Everything a committed reschedule sets off outside the meeting row: fresh
   # availability, the provider side of any room the move left behind or
-  # moved, and the emails. `pending` is the integration fan-out a booking
-  # confirmed outright still owes (see `activate_if_confirmed_outright/2`).
+  # moved, and the emails. `pending` is the integration fan-out the
+  # transaction's announcement step returned (see `announce_in_transaction/2`).
   defp after_commit(updated_meeting, original_meeting, pending) do
     Availability.changed(updated_meeting.organizer_user_id)
     RescheduleLocation.release_abandoned_room(updated_meeting, original_meeting)
@@ -201,48 +211,30 @@ defmodule Tymeslot.Bookings.Reschedule do
          location_attrs,
          opts
        ) do
-    # Booking a new time settles any pending organizer reschedule request, so
-    # the slot becomes live again — clear the timestamp.
-    #
-    # Reminder sent-tracking is reset too: the reminder(s) already sent were
-    # pinned to the old time, so they must not suppress the re-pinned
-    # reminder jobs scheduled for the new time.
-    #
-    # An external-change flag, and the host's dismissal of it, described the
-    # old time, so the new time starts without either.
+    # Booking a new time settles any pending organizer reschedule request
+    # (`reschedule_requested_at` is cleared), and the reminder tracking and
+    # external-change flags described the old time, so they are reset. So is
+    # the mark of an announcement made without a join link: the move is
+    # announced afresh, and marks the meeting again if it has no link either.
     #
     # The location lands in the same write as the times, so the calendar job
     # scheduled below already carries it.
     #
     # Join links that expire relative to the meeting time (Jitsi tokens) are
-    # rebuilt for the new time here, before the write, rather than in
-    # `VideoSyncWorker`: the reschedule emails below are rendered from the
-    # meeting this write returns, and the calendar and webhook jobs read the
-    # row it commits, so a link refreshed any later would already have been
-    # sent out stale. Writing them with the new time also leaves no moment
-    # where the row pairs the new time with the old links. Building them is
-    # local computation, and a failure keeps the stored links rather than
-    # failing the reschedule.
+    # rebuilt here, before the write, rather than in `VideoSyncWorker`: the
+    # reschedule emails are rendered from the meeting this write returns, and
+    # the calendar and webhook jobs read the row it commits, so a link
+    # refreshed later would already have gone out stale. A failure to build
+    # them keeps the stored links rather than failing the reschedule.
     #
     # The new time is a new revision of the calendar entry, so `ical_sequence`
-    # moves on. It records the revision of the last calendar entry sent out,
-    # the same meaning `AttendeeNotifications.Worker` gives it when the host
-    # moves the event in their own calendar: the reschedule email carries this
-    # value, and anything sent later (another reschedule, a cancellation, a
-    # host-side change) goes past it. Left at 0, every reschedule sent
-    # SEQUENCE 1 again and calendar clients had only DTSTAMP to tell the
-    # entries apart.
-    #
-    # A reschedule that re-enters the approval gate sends no calendar entry at
-    # all (see `announce/3`), so the bump reserves the revision rather than
-    # announcing it: the confirmation ICS the host's approval sends carries
-    # this value, and nothing else has used it in the meantime. A request that
-    # is declined or expires simply leaves the revision unspent, which costs
-    # nothing: SEQUENCE has to rise, not to run consecutively.
-    #
-    # The bump is taken from the locked row (see `update_meeting/2`), not from
-    # `meeting`: a host-side change committed while the calendar was being
-    # checked may have advanced it, and the new value must go past that one.
+    # rises (SEQUENCE has to rise, not run consecutively). A reschedule that
+    # re-enters the approval gate sends no calendar entry (see `announce/3`),
+    # so the bump only reserves the revision for the confirmation ICS the
+    # host's approval sends; a declined or expired request leaves it unspent.
+    # The bump is taken from the locked row (see `update_meeting/2`), not
+    # from `meeting`, because a host-side change committed while the calendar
+    # was being checked may have advanced it.
     attrs =
       %{
         start_time: start_dt,
@@ -251,20 +243,25 @@ defmodule Tymeslot.Bookings.Reschedule do
         reminders_sent: [],
         reminder_email_sent: false,
         calendar_sync_status: nil,
-        calendar_sync_status_dismissed_at: nil
+        calendar_sync_status_dismissed_at: nil,
+        announced_without_link_at: nil
       }
       |> Map.merge(RescheduleGate.attributes(meeting_type, start_dt, meeting))
-      |> Map.merge(VideoRooms.refreshed_join_url_attrs(meeting, start_dt))
+      |> Map.merge(VideoRoomJoinUrls.refreshed_join_url_attrs(meeting, start_dt))
       |> Map.merge(location_attrs)
 
     case Repo.transaction(fn ->
            with {:ok, updated} <- update_meeting(meeting, attrs, opts),
                 {:ok, _result} <- schedule_calendar_job(updated),
-                {:ok, pending} <- activate_if_confirmed_outright(updated, meeting),
-                :ok <- settle_reminders(updated, meeting) do
+                :ok <- settle_reminders(updated, meeting),
+                {:ok, pending} <- announce_in_transaction(updated, meeting) do
              # Everyone is told the new times (see `announce/3`), so an end
              # change still waiting to be announced has nothing left to say.
              :ok = MeetingCalendarQueries.clear_notified_ends(updated.id)
+             # The guests' answers and reminder history applied to the old
+             # time. They are cleared with the move, not with the notices,
+             # which a room still being created holds back.
+             _reset = GuestQueries.reset_for_new_time(updated.id)
              {updated, pending}
            else
              {:error, reason} ->
@@ -280,18 +277,42 @@ defmodule Tymeslot.Bookings.Reschedule do
     end
   end
 
-  # A held request this reschedule confirms outright (see
-  # `RescheduleGate.attributes/3`) is a new booking nobody has been told
-  # about, so its emails and reminders commit with the reschedule, as an
-  # approval's commit with the approval, or the reschedule fails and is
-  # retried whole.
-  defp activate_if_confirmed_outright(
-         %{status: :confirmed} = updated,
-         %{status: :awaiting_approval}
-       ),
-       do: Activation.activate_in_transaction(updated, with_video_room: true)
+  # The jobs that tell people about a move which has to be answered or
+  # announced afresh commit with the new time, or the reschedule fails and is
+  # retried whole. Queued after the commit, a restart or a dropped connection
+  # in between would lose them: a booking back in the gate would then lapse
+  # at its deadline without the host ever having been asked, and a held
+  # request confirmed outright would stand with no confirmation sent.
+  #
+  # A booking back in the gate takes the request emails, nudge and expiry
+  # (see `announce/3` for why not the reschedule email). The request is not
+  # raised through `Activation.activate_in_transaction/2`, which would drop
+  # the time the booking was moved from, so the expiry is armed here as it
+  # arms it. A held request this reschedule confirms outright
+  # (see `RescheduleGate.attributes/3`) is a new booking nobody has been told
+  # about, so it takes its activation, as an approval would. Either returns
+  # the integration fan-out, which `announce/3` runs once committed.
+  defp announce_in_transaction(%{status: :awaiting_approval} = updated, original) do
+    :ok = ApprovalJobs.schedule_expiry(updated)
 
-  defp activate_if_confirmed_outright(_updated, _meeting), do: {:ok, []}
+    case Events.meeting_requested_deferred(updated, previous_start_opts(updated, original)) do
+      {{:error, reason}, _pending} ->
+        Logger.error("Failed to schedule booking request notifications on reschedule",
+          meeting_id: updated.id,
+          reason: LogFormat.reason(reason)
+        )
+
+        {:error, reason}
+
+      {_result, pending} ->
+        {:ok, pending}
+    end
+  end
+
+  defp announce_in_transaction(%{status: :confirmed} = updated, %{status: :awaiting_approval}),
+    do: Activation.activate_in_transaction(updated, with_video_room: true)
+
+  defp announce_in_transaction(_updated, _meeting), do: {:ok, []}
 
   # A booking back in the gate has not been rescheduled from the invitee's
   # point of view — it has been re-requested. Sending the reschedule email
@@ -301,7 +322,7 @@ defmodule Tymeslot.Bookings.Reschedule do
   # Known gap: when the booking being re-gated came from `:confirmed`, the
   # invitee's calendar client may already hold an event from the original
   # confirmation's ICS attachment (`AppointmentConfirmation`'s
-  # `IcsGenerator.generate_ics_attachment/2`). The request email sent below
+  # `IcsGenerator.generate_ics_attachment/2`). The request email it is sent
   # (`BookingRequestReceived`) carries no calendar attachment, so that entry
   # is left showing the old, no-longer-accurate confirmed time until the host
   # answers again. Both outcomes heal it: the reschedule notice approval now
@@ -314,25 +335,12 @@ defmodule Tymeslot.Bookings.Reschedule do
   # analogous to `Tymeslot.Meetings.AttendeeNotifications`'s ICS handling,
   # which lives outside this module's booking-email templates and is left for
   # that work rather than bolted on here.
-  defp announce(%{status: :awaiting_approval} = updated, original, _pending) do
-    GuestNotifications.reset_for_new_time(updated)
-
-    case Events.meeting_requested(updated, previous_start_opts(updated, original)) do
-      {:ok, _result} ->
-        Logger.info("Reschedule returned the booking to the approval gate",
-          meeting_id: updated.id
-        )
-
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Failed to send booking request notifications on reschedule",
-          meeting_id: updated.id,
-          reason: LogFormat.reason(reason)
-        )
-
-        :ok
-    end
+  #
+  # The request's emails, nudge and expiry were queued with the new time
+  # (`announce_in_transaction/2`); what is left is telling the integrations.
+  defp announce(%{status: :awaiting_approval} = updated, _original, pending) do
+    Logger.info("Reschedule returned the booking to the approval gate", meeting_id: updated.id)
+    Events.dispatch_deferred(pending)
   end
 
   # `RescheduleGate.attributes/3` confirms a held request outright when its
@@ -345,7 +353,7 @@ defmodule Tymeslot.Bookings.Reschedule do
   #
   # So this takes the approval side effects rather than the reschedule ones,
   # as `Approval.approve/1` does. The meeting was activated with its video
-  # room in the reschedule's own transaction (`activate_if_confirmed_outright/2`),
+  # room in the reschedule's own transaction (`announce_in_transaction/2`),
   # so its confirmation and reminders committed with the new time or not at
   # all; what is left runs here, through the very function approval uses
   # after its commit (`Approval.activate_confirmed/2`): the request
@@ -524,12 +532,13 @@ defmodule Tymeslot.Bookings.Reschedule do
     CalendarJobs.schedule_job(updated, "update")
   end
 
-  # Enqueues a supervised, retrying video-sync job so the provider-side meeting
-  # (e.g. Zoom) is updated to match the new booking time. Routed through Oban —
-  # not done inline — so a transient Zoom 5xx/429 retries instead of permanently
-  # desyncing. Never blocks the reschedule: the booking is already updated
-  # locally, and its join URLs either stay valid across the move or were
-  # already rebuilt for the new time by
+  # Enqueues the video-sync job that updates the provider-side meeting (e.g.
+  # Zoom) to the new booking time. It goes through Oban rather than running
+  # inline so a transient provider 5xx/429 retries instead of leaving the
+  # meeting permanently out of step; providers without a server-side meeting
+  # object resolve to :ok inside the job. Never blocks the reschedule: the
+  # booking is already updated locally, and its join URLs either stay valid
+  # across the move or were already rebuilt for the new time by
   # `apply_time_update_and_schedule_job/5`. Whether an integration can still
   # reach the room is decided inside the job by `IntegrationResolver`, so a
   # meeting whose integration was disconnected is still synced rather than left

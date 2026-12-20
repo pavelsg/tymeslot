@@ -4,12 +4,25 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
 
   Provides read and write operations for the provider_calendar_events table, which stores
   events fetched from external calendar providers keyed by (calendar_integration_id, uid).
+
+  ## Deleting rows
+
+  The deletes here (`delete_by_uid/2`, `delete_by_uids/2`,
+  `delete_by_provider_event_ids/2`, `delete_by_recurring_event_ids/2`) are
+  for events confirmed gone: deleted here, reported deleted by a sync, or
+  missing from a complete listing of their calendar. Each also deletes the
+  organiser's bookability choices (`event_bookability_overrides`) that no
+  remaining row of the integration carries, since the table has no foreign
+  key to the event. A row that is only temporarily absent (a failed read,
+  a deselected calendar) must not go through them.
   """
 
   import Ecto.Query, warn: false
 
   alias Ecto.Changeset
+  alias Tymeslot.Integrations.Calendar.BookabilityOverrideQueries
   alias Tymeslot.Integrations.Calendar.EventRole
+  alias Tymeslot.Integrations.Calendar.Exchange.StandInQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries.Visibility
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
   alias Tymeslot.Repo
@@ -20,12 +33,21 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   # a rename cannot leave a stale literal behind in a `where` clause that would
   # then silently match nothing.
   @role_busy_only EventRole.busy_only()
+  @role_display_only EventRole.display_only()
+  # What decides when an event blocks.
+  @blocking_fields ~w(start_at end_at start_date end_date transparency)a
   @sync_state_locally_deleted "locally_deleted"
 
+  # The states a series' stand-in row may be dropped in once its occurrences
+  # arrive (`delete_series_stand_ins/2`).
+  @stand_in_states ["synced", "locally_created"]
+
   # The columns a dashboard edit may change on a cached row: what a user can
-  # edit on an event, plus the video room an edit can attach to it.
+  # edit on an event (free/busy included), plus the video room an edit can
+  # attach to it.
   @local_edit_fields ~w(summary description location start_at end_at all_day start_date end_date
-                        reminders recurrence_rule colour attendees video_link video_integration_id)a
+                        reminders recurrence_rule colour attendees transparency video_link
+                        video_integration_id timezone)a
 
   @doc """
   Returns all cached events for the given integration IDs within a time range.
@@ -47,9 +69,7 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   still queued for the server: the flash says the event is gone and will be
   retried, so leaving it drawn contradicts it. Availability deliberately keeps
   counting the row until the delete lands, because the event is still on the
-  server and the slot is not free yet. This used to happen by accident — the
-  queue tag blanked the timing columns the overlap test reads — and stopped
-  the moment that blanking was fixed.
+  server and the slot is not free yet.
 
   ## Options
 
@@ -123,82 +143,13 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
     |> Repo.all()
   end
 
-  @default_search_limit 50
-
-  @doc """
-  Searches a user's cached calendar events by a free-text term.
-
-  Performs a case-insensitive `ILIKE` match against the event `summary`,
-  `description`, and `location`. Results are scoped to the user's active
-  calendar integrations and exclude any integration whose id appears in
-  `:hidden_integration_ids`. Matches are ordered by start time ascending
-  (timed events by `start_at`, all-day events by `start_date`) and capped
-  at `:limit` (default #{@default_search_limit}).
-
-  A blank or whitespace-only term returns `[]` without touching the database.
-
-  ## Options
-
-  - `:hidden_integration_ids` — list of integration ids to exclude (default `[]`).
-  - `:limit` — maximum number of rows to return (default #{@default_search_limit}).
-  - `:visibility_rules`: a map of `integration_id => Selection.visibility_rule/0`
-    (see `Tymeslot.Integrations.Calendar.Selection.visibility_rules/1`), applied
-    as a `where` clause so a deselected calendar's rows never occupy a limit
-    slot a real match could have used. Omitted or `%{}` returns every row
-    regardless of selection, matching the pre-selection behaviour.
-  """
-  @spec search(integer(), String.t(), keyword()) :: [ProviderCalendarEventSchema.t()]
-  def search(user_id, term, opts \\ []) when is_integer(user_id) do
-    trimmed = String.trim(to_string(term))
-
-    if trimmed == "" do
-      []
-    else
-      hidden_ids = Keyword.get(opts, :hidden_integration_ids, [])
-      limit = Keyword.get(opts, :limit, @default_search_limit)
-      rules = Keyword.get(opts, :visibility_rules, %{})
-      pattern = "%" <> escape_like(trimmed) <> "%"
-
-      ProviderCalendarEventSchema
-      |> join(:inner, [e], i in assoc(e, :calendar_integration))
-      |> where([_e, i], i.user_id == ^user_id and i.is_active == true)
-      |> where([e, _i], e.calendar_integration_id not in ^hidden_ids)
-      |> where(
-        [e, _i],
-        ilike(e.summary, ^pattern) or ilike(e.description, ^pattern) or
-          ilike(e.location, ^pattern)
-      )
-      |> where([e, _i], ^Visibility.dynamic_for(rules))
-      # A row with half its timing (stored before the cache's writers checked
-      # it) has nowhere to be shown; leaving it out here, rather than after
-      # the limit, keeps a page of results full.
-      |> where(
-        [e, _i],
-        (e.all_day == true and not is_nil(e.start_date) and not is_nil(e.end_date)) or
-          (e.all_day == false and not is_nil(e.start_at) and not is_nil(e.end_at))
-      )
-      |> order_by([e, _i],
-        asc: coalesce(e.start_at, type(e.start_date, :utc_datetime_usec)),
-        asc: e.id
-      )
-      |> limit(^limit)
-      |> Repo.all()
-    end
-  end
-
-  # Escapes LIKE/ILIKE wildcard metacharacters so a user-typed term is matched
-  # literally rather than as a pattern.
-  defp escape_like(term) do
-    String.replace(term, ~r/[\\%_]/, "\\\\\\0")
-  end
-
   @doc """
   Upserts a list of event attribute maps.
 
   On conflict by (calendar_integration_id, uid) all mutable fields are updated.
   The `id` and `inserted_at` columns are never touched.
 
-  Returns `{:ok, count}` on success or `{:error, reason}` on failure.
+  A row already cached keeps its own value of the columns `keep` names.
 
   `insert_all` runs no changeset, so an entry whose timing is incomplete for
   its kind (`ProviderCalendarEventSchema.timing_complete?/1`) is left out
@@ -212,10 +163,11 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   # events per page) would otherwise blow the limit in one statement.
   @upsert_chunk_size 1000
 
-  @spec upsert_batch([map()]) :: {:ok, non_neg_integer()}
-  def upsert_batch([]), do: {:ok, 0}
+  @spec upsert_batch([map()], [atom()]) :: {:ok, non_neg_integer()}
+  def upsert_batch(events_attrs, keep \\ [])
+  def upsert_batch([], _keep), do: {:ok, 0}
 
-  def upsert_batch(events_attrs) do
+  def upsert_batch(events_attrs, keep) do
     now = DateTime.utc_now(:microsecond)
 
     # Deduplicate by the conflict key before inserting. Recurring instances each
@@ -238,7 +190,7 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
       end)
       |> Map.values()
       |> Enum.chunk_every(@upsert_chunk_size)
-      |> Enum.reduce(0, fn chunk, acc -> acc + upsert_chunk(chunk) end)
+      |> Enum.reduce(0, fn chunk, acc -> acc + upsert_chunk(chunk, keep) end)
 
     {:ok, count}
   end
@@ -256,12 +208,12 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
     complete?
   end
 
-  defp upsert_chunk(entries) do
+  defp upsert_chunk(entries, keep) do
     {count, _rows} =
       Repo.insert_all(
         ProviderCalendarEventSchema,
         entries,
-        on_conflict: {:replace, replace_fields()},
+        on_conflict: {:replace, replace_fields() -- keep},
         conflict_target: [:calendar_integration_id, :uid]
       )
 
@@ -451,7 +403,8 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   prefers a linked cache row over the live meeting — doesn't keep showing
   the pre-update time until the next inbound sync cycle happens to reconcile
   it. Limited to the handful of fields Tymeslot actually knows it just
-  wrote; everything else on the row (etag, provider_metadata, the offline
+  wrote, `provider_metadata` among them only for a write that changed a
+  Google event's conference; everything else on the row (etag, the offline
   sync-queue bookkeeping columns, ...) is left untouched for a real inbound
   sync to reconcile, matching `update_notification_baseline/3`'s narrow
   targeted-update pattern rather than `upsert_batch/1`'s full-row replace.
@@ -472,10 +425,25 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
       :description,
       :location,
       :status,
-      :transparency
+      :transparency,
+      :provider_metadata
     ])
     |> ProviderCalendarEventSchema.validate_timing()
     |> Repo.update()
+  end
+
+  @doc """
+  Clears the cached colour of the event `uid` on `integration_id`, for a
+  colour the organiser has just taken off it (its write-back is queued), so
+  the calendar shows the calendar's colour without waiting for a sync.
+  """
+  @spec clear_colour(pos_integer(), String.t()) :: :ok
+  def clear_colour(integration_id, uid) do
+    ProviderCalendarEventSchema
+    |> where([e], e.calendar_integration_id == ^integration_id and e.uid == ^uid)
+    |> Repo.update_all(set: [colour: nil])
+
+    :ok
   end
 
   @doc """
@@ -485,6 +453,9 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   Unlike `upsert_batch/1`'s full-row replace, everything the provider owns
   (`etag`, `raw_ical`, `recurring_event_id`, `organiser`, ...) keeps its
   value until the next inbound sync. Keys outside that list are ignored.
+
+  A `display_only` row given a new time or free/busy is filed as a stand-in,
+  to block by itself until a sync has read the change (`StandInQueries.role/1`).
   """
   @spec apply_local_edit(integer(), String.t(), map()) ::
           {:ok, ProviderCalendarEventSchema.t()} | {:error, :not_found | Changeset.t()}
@@ -494,26 +465,53 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
       |> Changeset.cast(attrs, @local_edit_fields)
       |> ProviderCalendarEventSchema.validate_timing()
       |> Changeset.foreign_key_constraint(:video_integration_id)
+      |> put_written_show_as(event)
+      |> put_blocking_role(event)
       |> Repo.update()
     end
   end
+
+  defp put_blocking_role(changeset, %{role: @role_display_only} = event) do
+    if Enum.any?(@blocking_fields, &Changeset.changed?(changeset, &1)),
+      do: Changeset.put_change(changeset, :role, StandInQueries.role(event)),
+      else: changeset
+  end
+
+  defp put_blocking_role(changeset, _event), do: changeset
+
+  # A changed free/busy replaces the provider's own state kept in the row's
+  # `provider_metadata["showAs"]` (Outlook), so a later edit does not write the
+  # old one back (`Tymeslot.CalendarGrid.ProviderPayload.put_show_as/3`).
+  defp put_written_show_as(changeset, %{provider_metadata: %{"showAs" => _show_as} = metadata}) do
+    case Changeset.get_change(changeset, :transparency) do
+      "transparent" ->
+        Changeset.put_change(changeset, :provider_metadata, %{metadata | "showAs" => "free"})
+
+      "opaque" ->
+        Changeset.put_change(changeset, :provider_metadata, %{metadata | "showAs" => "busy"})
+
+      _unchanged ->
+        changeset
+    end
+  end
+
+  defp put_written_show_as(changeset, _event), do: changeset
 
   @doc """
   Deletes a single event identified by its integration and uid.
 
   Returns `{:ok, :deleted}` if a row was removed, `{:ok, :not_found}` if nothing matched.
+
+  Like every delete in this module, it is for an event that is gone (see
+  "Deleting rows" in the moduledoc), so it takes the event's bookability
+  choice with it.
   """
   @spec delete_by_uid(integer(), String.t()) :: {:ok, :deleted | :not_found}
   def delete_by_uid(calendar_integration_id, uid) do
-    {count, _rows} =
-      ProviderCalendarEventSchema
-      |> where(
-        [e],
-        e.calendar_integration_id == ^calendar_integration_id and e.uid == ^uid
-      )
-      |> Repo.delete_all()
-
-    if count > 0, do: {:ok, :deleted}, else: {:ok, :not_found}
+    case delete_rows(calendar_integration_id, dynamic([e], e.uid == ^uid)) do
+      0 -> {:ok, :not_found}
+      _count -> {:ok, :deleted}
+    end
   end
 
   @doc """
@@ -523,6 +521,23 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   @spec delete_by_uids(integer(), [String.t()]) :: non_neg_integer()
   def delete_by_uids(calendar_integration_id, uids),
     do: delete_where_in(calendar_integration_id, :uid, uids)
+
+  @doc """
+  Bulk-deletes the rows cached under the CalDAV series UIDs `series_uids`
+  that a sync has caught up with: synced rows, and queued creates (an
+  occurrence arriving from the server proves the create landed). A row with
+  a queued edit or delete is kept, so the local change still reaches the
+  server. Returns the number of rows deleted.
+  """
+  @spec delete_series_stand_ins(integer(), [String.t()]) :: non_neg_integer()
+  def delete_series_stand_ins(calendar_integration_id, series_uids) do
+    series_uids
+    |> Enum.chunk_every(@upsert_chunk_size)
+    |> Enum.reduce(0, fn chunk, total ->
+      condition = dynamic([e], e.uid in ^chunk and e.sync_state in ^@stand_in_states)
+      total + delete_rows(calendar_integration_id, condition)
+    end)
+  end
 
   @doc """
   Bulk-deletes events for the integration whose recurring_event_id is in
@@ -548,17 +563,25 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   defp delete_where_in(calendar_integration_id, field, values) do
     values
     |> Enum.chunk_every(@upsert_chunk_size)
-    |> Enum.reduce(0, fn chunk, acc ->
-      {count, _rows} =
-        ProviderCalendarEventSchema
-        |> where(
-          [e],
-          e.calendar_integration_id == ^calendar_integration_id and field(e, ^field) in ^chunk
-        )
-        |> Repo.delete_all()
-
-      acc + count
+    |> Enum.reduce(0, fn chunk, total ->
+      total + delete_rows(calendar_integration_id, dynamic([e], field(e, ^field) in ^chunk))
     end)
+  end
+
+  # Deletes the integration's rows matching `condition`, then the
+  # bookability choices that no remaining row carries, and returns the
+  # number of rows deleted. In the caller's transaction when there is one,
+  # so a sync that rolls back keeps the choices too.
+  defp delete_rows(calendar_integration_id, condition) do
+    {count, uids} =
+      ProviderCalendarEventSchema
+      |> where([e], e.calendar_integration_id == ^calendar_integration_id)
+      |> where(^condition)
+      |> select([e], e.uid)
+      |> Repo.delete_all()
+
+    BookabilityOverrideQueries.delete_orphaned(calendar_integration_id, uids)
+    count
   end
 
   # Fields updated on conflict — everything except the surrogate key, inserted_at,
@@ -577,16 +600,10 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries do
   # not retract the flag `CalDAV.QueueWiring` raised when Tymeslot wrote the
   # event. `raise_tymeslot_ownership/1` supplies the raising half.
   #
-  # :role is excluded for the same reason as :provider — it is insert-time
-  # identity. A row does not change from a busy interval into a calendar item,
-  # and a partial cache update that omits it must not silently re-file the row
-  # as the default. Its absence here is a decision, not an oversight.
-  #
-  # The field now exists on the schema and `full_refresh_for_role/3` writes it,
-  # so its absence from this list is what keeps it insert-time identity: a
-  # server-sourced upsert that omits `:role` (every provider but Exchange does)
-  # cannot re-file an existing row, and one that supplies it cannot move a row
-  # from one read path to the other.
+  # :role is excluded for the same reason as :provider: it is insert-time
+  # identity. `Sync` gives every row it writes a role, and an upsert must not
+  # move a row already cached from one read path to the other, nor an update
+  # that omits the role re-file it as the default.
   @doc """
   The columns a server-sourced upsert is allowed to overwrite on an existing
   row. Public because `CalDAV.QueueQueries` extends it for a queue entry, which

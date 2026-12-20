@@ -14,7 +14,7 @@ defmodule Tymeslot.BookingPages.PageChangesTest do
 
   setup do
     user = insert(:user)
-    profile = insert(:profile, user: user, username: "joern")
+    profile = insert(:profile, user: user, username: "joern-13")
     page = insert(:booking_page, profile: profile, slug: "audits", name: "Audits")
     %{user: user, profile: profile, page: page}
   end
@@ -72,6 +72,17 @@ defmodule Tymeslot.BookingPages.PageChangesTest do
     end
   end
 
+  describe "unlisted?/2" do
+    test "is a type on no page, which its direct link still books", %{page: page} do
+      on_page = %{1 => MapSet.new([page.id])}
+
+      refute BookingPages.unlisted?(on_page, %{id: 1, is_private: true})
+      assert BookingPages.unlisted?(%{}, %{id: 1, is_private: true})
+      refute BookingPages.unlisted?(%{}, %{id: 1, is_private: false})
+      refute BookingPages.unlisted?(%{}, %{id: 1, is_private: true, invitation_only: true})
+    end
+  end
+
   describe "meeting_type_paths/2" do
     test "agrees with meeting_type_path/2 for each type", %{
       user: user,
@@ -89,13 +100,39 @@ defmodule Tymeslot.BookingPages.PageChangesTest do
       paths = BookingPages.meeting_type_paths(profile, [on_main, on_pages, nowhere])
 
       assert paths == %{
-               on_main.id => "/joern/intro",
-               on_pages.id => "/joern/audits/audit",
-               nowhere.id => "/joern/secret"
+               on_main.id => "/joern-13/intro",
+               on_pages.id => "/joern-13/audits/audit",
+               nowhere.id => "/joern-13/secret"
              }
 
       for type <- [on_main, on_pages, nowhere],
           do: assert(paths[type.id] == BookingPages.meeting_type_path(profile, type))
+    end
+  end
+
+  describe "meeting_type_homes/4" do
+    test "names the page each path lives under", %{user: user, profile: profile, page: page} do
+      later = insert(:booking_page, profile: profile, slug: "talks")
+      on_main = insert(:meeting_type, user: user, slug: "intro", is_private: false)
+      on_pages = insert(:meeting_type, user: user, slug: "audit", is_private: true)
+      nowhere = insert(:meeting_type, user: user, slug: "secret", is_private: true)
+
+      :ok = BookingPages.set_meeting_type(later, on_pages.id, true)
+      :ok = BookingPages.set_meeting_type(page, on_pages.id, true)
+      :ok = BookingPages.set_meeting_type(later, on_main.id, true)
+
+      homes =
+        BookingPages.meeting_type_homes(
+          profile,
+          [on_main, on_pages, nowhere],
+          BookingPages.list(profile.id),
+          BookingPages.memberships(profile.id)
+        )
+
+      assert %{page: nil, path: "/joern-13/intro"} = homes[on_main.id]
+      assert %{page: %{id: page_id}, path: "/joern-13/audits/audit"} = homes[on_pages.id]
+      assert page_id == page.id
+      assert %{page: nil, path: "/joern-13/secret"} = homes[nowhere.id]
     end
   end
 end

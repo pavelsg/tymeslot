@@ -17,6 +17,7 @@ defmodule Tymeslot.Precommit.AffectedTest do
     {"sobelow", ~w[sobelow], :dev},
     {"deps.audit", ~w[deps.audit], :dev},
     {"hex.audit", ~w[hex.audit], :dev},
+    {"npm.audit", ~w[npm.audit], :dev},
     {"migrations", ~w[excellent_migrations.check_safety], :dev},
     {"workflows", ~w[actionlint], :dev},
     {"css tokens", ~w[css.check_tokens], :dev},
@@ -33,8 +34,7 @@ defmodule Tymeslot.Precommit.AffectedTest do
     "gettext",
     "credo",
     "xref",
-    "test",
-    "dialyzer"
+    "test"
   ]
 
   # Large enough that a one-domain selection stays under the threshold past
@@ -87,6 +87,100 @@ defmodule Tymeslot.Precommit.AffectedTest do
     end)
   end
 
+  defp lint_args(narrowed, name) do
+    Enum.find_value(narrowed.steps, fn
+      {^name, args, _env} -> args
+      _step -> nil
+    end)
+  end
+
+  @lint_inputs %{
+    "format" =>
+      MapSet.new(~w[lib/tymeslot/payments/stripe.ex lib/tymeslot_web/button.ex mix.exs]),
+    "credo" => MapSet.new(~w[lib/tymeslot/payments/stripe.ex lib/tymeslot_web/button.ex])
+  }
+
+  defp select_lint(changed, opts \\ []) do
+    Affected.select(
+      @steps,
+      changed,
+      Keyword.get(opts, :index, index()),
+      Keyword.merge([lint_inputs: @lint_inputs], opts)
+    )
+  end
+
+  describe "select/4 format and credo" do
+    test "check only the changed files they read in a full run" do
+      narrowed =
+        select_lint(["lib/tymeslot/payments/stripe.ex", "lib/tymeslot/gone.ex", "README.md"])
+
+      assert lint_args(narrowed, "format") ==
+               ~w[format --check-formatted lib/tymeslot/payments/stripe.ex]
+
+      assert lint_args(narrowed, "credo") == ~w[credo --strict lib/tymeslot/payments/stripe.ex]
+    end
+
+    test "are skipped when no file they read changed" do
+      narrowed = select_lint(["priv/repo/migrations/20260101000000_add_x.exs"])
+
+      assert {"format", "no file it checks changed"} in narrowed.skipped
+      assert {"credo", "no file it checks changed"} in narrowed.skipped
+    end
+
+    test "run repo-wide when their configuration or the code they load changed" do
+      for {path, wide} <- [
+            {".formatter.exs", ["format"]},
+            {"mix.lock", ["format", "credo"]},
+            {".credo.exs", ["credo"]},
+            {"config/config.exs", ["credo"]},
+            {"dev_support/credo_checks/no_native_title.ex", ["credo"]},
+            {"test/support/tag_taxonomy.ex", ["credo"]}
+          ] do
+        narrowed = select_lint(["lib/tymeslot/payments/stripe.ex", path])
+
+        for tool <- ["format", "credo"] do
+          args = lint_args(narrowed, tool)
+
+          assert tool in wide == args in [~w[format --check-formatted], ~w[credo --strict]],
+                 "#{path}: #{tool} ran as #{inspect(args)}"
+        end
+      end
+    end
+
+    test "credo runs repo-wide when a component's :global attribute moves what its callers may pass" do
+      index = %{index() | sources: %{"lib/tymeslot_web/button.ex" => "attr :rest, :global"}}
+
+      assert lint_args(select_lint(["lib/tymeslot_web/button.ex"], index: index), "credo") ==
+               ~w[credo --strict]
+
+      assert lint_args(select_lint(["lib/tymeslot_web/button.ex"]), "credo") ==
+               ~w[credo --strict lib/tymeslot_web/button.ex]
+    end
+
+    test "an upstream code change alone leaves this repository's format and credo unrun" do
+      narrowed =
+        select_lint([],
+          upstream: ["lib/tymeslot/payments/charge.ex"],
+          upstream_index: upstream_index()
+        )
+
+      assert {"format", "no file it checks changed"} in narrowed.skipped
+      assert {"credo", "no file it checks changed"} in narrowed.skipped
+      assert "compile" in names(narrowed)
+    end
+
+    test "an upstream change to the Credo checks this repository loads runs credo repo-wide" do
+      narrowed =
+        select_lint([],
+          upstream: ["dev_support/credo_checks/no_native_title.ex"],
+          upstream_index: upstream_index()
+        )
+
+      assert lint_args(narrowed, "credo") == ~w[credo --strict]
+      assert {"format", "no file it checks changed"} in narrowed.skipped
+    end
+  end
+
   describe "select/4" do
     test "a lib change runs the static steps and only the tests it affects" do
       narrowed = Affected.select(@steps, ["lib/tymeslot/payments/stripe.ex"], index())
@@ -108,10 +202,12 @@ defmodule Tymeslot.Precommit.AffectedTest do
                {"sobelow", "no web, config, auth or upload code changed"},
                {"deps.audit", "mix.exs and mix.lock unchanged"},
                {"hex.audit", "reads the live Hex registry; the full gate runs it"},
+               {"npm.audit", "no npm lockfile changed"},
                {"migrations", "no migration changed"},
                {"workflows", "no workflow changed"},
                {"css tokens", "no booking-theme CSS changed"},
-               {"js", "no JavaScript changed"}
+               {"js", "no JavaScript changed"},
+               {"dialyzer", "too slow for a targeted run; the full gate and CI run it"}
              ]
     end
 
@@ -129,7 +225,9 @@ defmodule Tymeslot.Precommit.AffectedTest do
         {"assets/js/utility_hooks.js", ["js"]},
         {"assets/js/__tests__/flash_auto_dismiss.test.js", ["js"]},
         {"assets/vendor/topbar.cjs", ["js"]},
-        {"assets/package-lock.json", ["js"]},
+        {"assets/package-lock.json", ["npm.audit", "js"]},
+        {"assets/package.json", ["npm.audit", "js"]},
+        {"dev_support/media/package-lock.json", ["npm.audit"]},
         {"assets/vitest.config.js", ["js"]}
       ]
 
@@ -139,13 +237,16 @@ defmodule Tymeslot.Precommit.AffectedTest do
       end
     end
 
-    test "hex.audit is left to the full gate, whatever the diff touches" do
-      diff = ["mix.exs", "mix.lock", "lib/tymeslot/payments/stripe.ex"]
+    test "hex.audit and dialyzer are left to the full gate, whatever the diff touches" do
+      diff = ["mix.exs", "mix.lock", "config/config.exs", "lib/tymeslot/payments/stripe.ex"]
       narrowed = Affected.select(@steps, diff, index())
 
       refute "hex.audit" in names(narrowed)
+      refute "dialyzer" in names(narrowed)
 
       assert {"hex.audit", "reads the live Hex registry; the full gate runs it"} in narrowed.skipped
+
+      assert {"dialyzer", "too slow for a targeted run; the full gate and CI run it"} in narrowed.skipped
     end
 
     test "a docs-only diff runs nothing" do

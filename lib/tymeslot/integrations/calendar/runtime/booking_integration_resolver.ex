@@ -26,7 +26,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
   """
 
   alias Tymeslot.Integrations.Calendar.BookingEligibility
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.IntegrationLookup
   alias Tymeslot.Integrations.Calendar.Primary
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
@@ -92,6 +92,15 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
 
   def resolve(_other), do: nil
 
+  @doc """
+  `integration` writing to `calendar_id` rather than its own default booking
+  calendar: the calendar a meeting type or a meeting recorded, which every
+  provider's booking client reads from `default_booking_calendar_id`.
+  """
+  @spec booking_into(integration(), String.t() | nil) :: integration()
+  def booking_into(integration, calendar_id),
+    do: %{integration | default_booking_calendar_id: calendar_id}
+
   # The integration a meeting or meeting type recorded, writing to the
   # calendar it recorded alongside; nil once that integration can no longer
   # take a booking, so the caller falls through to the user's other calendars.
@@ -108,12 +117,12 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
   defp stored_target(integration_id, user_id, calendar_id) do
     case explicit_target(integration_id, user_id) do
       nil -> nil
-      integration -> %{integration | default_booking_calendar_id: calendar_id}
+      integration -> booking_into(integration, calendar_id)
     end
   end
 
   defp explicit_target(integration_id, user_id) do
-    case Management.fetch_integration_for_user(integration_id, user_id) do
+    case IntegrationLookup.fetch_integration_for_user(integration_id, user_id) do
       {:ok, integration} -> if booking_target?(integration), do: integration
       {:error, :not_found} -> nil
     end
@@ -129,7 +138,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
 
   defp bookable_integrations(user_id) do
     user_id
-    |> Management.list_active_calendar_integrations()
+    |> IntegrationLookup.list_active_calendar_integrations()
     |> Enum.filter(&booking_target?/1)
   end
 

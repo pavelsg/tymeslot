@@ -3,8 +3,9 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
   Database queries for meeting types.
   """
   import Ecto.Query, warn: false
-  alias Tymeslot.ContentTranslations
   alias Tymeslot.Invitations.InvitationSchema
+  alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Repo
 
@@ -16,6 +17,22 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
     query =
       from(mt in MeetingTypeSchema,
         where: mt.user_id == ^user_id and mt.is_active == true,
+        order_by: [asc: mt.sort_order, asc: mt.name],
+        preload: [:video_integration, :calendar_integration]
+      )
+
+    Repo.all(query)
+  end
+
+  @doc """
+  The meeting types guests can book now: active and not archived, ordered as
+  `list_active_meeting_types/1` (which keeps archived types still marked active).
+  """
+  @spec get_bookable_meeting_types(integer()) :: [MeetingTypeSchema.t()]
+  def get_bookable_meeting_types(user_id) do
+    query =
+      from(mt in MeetingTypeSchema,
+        where: mt.user_id == ^user_id and mt.is_active == true and mt.is_archived == false,
         order_by: [asc: mt.sort_order, asc: mt.name],
         preload: [:video_integration, :calendar_integration]
       )
@@ -74,6 +91,52 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
     Repo.all(query)
   end
 
+  @doc "Counts the user's meeting types that are not archived."
+  @spec count_unarchived(integer()) :: non_neg_integer()
+  def count_unarchived(user_id) do
+    MeetingTypeSchema
+    |> where([mt], mt.user_id == ^user_id and not mt.is_archived)
+    |> Repo.aggregate(:count)
+  end
+
+  @doc """
+  Archives every one-off event type none of whose live planned sessions
+  ends after `now`, returning how many.
+  """
+  @spec archive_finished_one_offs(DateTime.t()) :: non_neg_integer()
+  def archive_finished_one_offs(%DateTime{} = now) do
+    ongoing =
+      MeetingSchema
+      |> MeetingState.where_slot_live()
+      |> where([m], m.planned and m.meeting_type_id == parent_as(:type).id and m.end_time > ^now)
+
+    finished =
+      from(mt in MeetingTypeSchema,
+        as: :type,
+        where: mt.one_off and not mt.is_archived and not exists(ongoing)
+      )
+
+    {count, _rows} =
+      Repo.update_all(finished,
+        set: [is_archived: true, updated_at: DateTime.truncate(now, :second)]
+      )
+
+    count
+  end
+
+  @doc "Unarchives the one-off event type `meeting_type_id`, if it is archived."
+  @spec unarchive_one_off(pos_integer()) :: :ok
+  def unarchive_one_off(meeting_type_id) do
+    archived =
+      from(mt in MeetingTypeSchema,
+        where: mt.id == ^meeting_type_id and mt.one_off and mt.is_archived
+      )
+
+    Repo.update_all(archived, set: [is_archived: false])
+
+    :ok
+  end
+
   @doc """
   Gets a meeting type by ID and user ID.
   """
@@ -119,34 +182,18 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
   end
 
   @doc """
-  Creates a new meeting type.
-
-  `opts` are forwarded to `MeetingTypeSchema.changeset/3` so callers can
-  thread payment-validation context (`:price_settable`,
-  `:host_charges_enabled`, `:currency_minimum_cents`) into the changeset.
-
-  The changeset never casts `translations`, which only
-  `Tymeslot.ContentTranslations` writes. A copy carries its source's in the
-  `:translations` option (`Tymeslot.MeetingTypes.Duplication.translations/1`),
-  pruned to the copy's own texts and checked
-  (`Tymeslot.ContentTranslations.put_copied/2`).
+  Inserts a meeting type from a changeset the caller has built and checked.
   """
-  @spec create_meeting_type(map(), keyword()) ::
+  @spec insert_meeting_type(Ecto.Changeset.t()) ::
           {:ok, MeetingTypeSchema.t()} | {:error, Ecto.Changeset.t()}
-  def create_meeting_type(attrs, opts \\ []) do
-    {translations, opts} = Keyword.pop(opts, :translations)
-
-    %MeetingTypeSchema{}
-    |> MeetingTypeSchema.changeset(attrs, opts)
-    |> ContentTranslations.put_copied(translations)
-    |> Repo.insert()
-  end
+  def insert_meeting_type(%Ecto.Changeset{} = changeset), do: Repo.insert(changeset)
 
   @doc """
   Updates a meeting type.
 
-  `opts` are forwarded to `MeetingTypeSchema.changeset/3` (see
-  `create_meeting_type/2`).
+  `opts` are forwarded to `MeetingTypeSchema.changeset/3`, which takes the
+  payment-validation context (`:price_settable`, `:host_charges_enabled`,
+  `:currency_minimum_cents`).
   """
   @spec update_meeting_type(MeetingTypeSchema.t(), map(), keyword()) ::
           {:ok, MeetingTypeSchema.t()} | {:error, Ecto.Changeset.t()}
@@ -216,12 +263,11 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
   @doc """
   Inserts a user's default meeting types, skipping any whose name the user
   already holds, so a repeated seed inserts nothing rather than failing.
-  Takes the repo so it can run in its caller's transaction.
   """
-  @spec insert_defaults([map()], Ecto.Repo.t()) :: non_neg_integer()
-  def insert_defaults(attrs_list, repo \\ Repo) when is_list(attrs_list) do
+  @spec insert_defaults([map()]) :: non_neg_integer()
+  def insert_defaults(attrs_list) when is_list(attrs_list) do
     {count, _rows} =
-      repo.insert_all(MeetingTypeSchema, attrs_list,
+      Repo.insert_all(MeetingTypeSchema, attrs_list,
         on_conflict: :nothing,
         conflict_target: [:user_id, :name]
       )
@@ -260,6 +306,42 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeQueries do
             not is_nil(mt.target_calendar_id),
         distinct: true,
         select: mt.target_calendar_id
+      )
+    )
+  end
+
+  @doc """
+  The names of the user's unarchived meeting types that book into one of
+  `calendar_ids` of `calendar_integration_id`, alphabetically.
+  """
+  @spec names_targeting(integer(), integer(), [String.t()]) :: [String.t()]
+  def names_targeting(_user_id, _calendar_integration_id, []), do: []
+
+  def names_targeting(user_id, calendar_integration_id, calendar_ids) do
+    Repo.all(
+      from(mt in MeetingTypeSchema,
+        where:
+          mt.user_id == ^user_id and mt.calendar_integration_id == ^calendar_integration_id and
+            mt.target_calendar_id in ^calendar_ids and not mt.is_archived,
+        order_by: [asc: mt.name, asc: mt.id],
+        select: mt.name
+      )
+    )
+  end
+
+  @doc """
+  How many of the user's unarchived meeting types name each
+  `{calendar_integration_id, target_calendar_id}` pair, `{nil, nil}` counting
+  those that name no calendar.
+  """
+  @spec booking_destination_counts(integer()) ::
+          [{integer() | nil, String.t() | nil, pos_integer()}]
+  def booking_destination_counts(user_id) do
+    Repo.all(
+      from(mt in MeetingTypeSchema,
+        where: mt.user_id == ^user_id and not mt.is_archived,
+        group_by: [mt.calendar_integration_id, mt.target_calendar_id],
+        select: {mt.calendar_integration_id, mt.target_calendar_id, count(mt.id)}
       )
     )
   end

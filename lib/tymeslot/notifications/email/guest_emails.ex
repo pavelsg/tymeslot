@@ -5,8 +5,7 @@ defmodule Tymeslot.Notifications.Email.GuestEmails do
   alongside its reminders, and the guests a host adds after the booking was
   made are invited by a job of their own.
 
-  Split out of `Tymeslot.Notifications.Email.MeetingEmails` so the
-  solo and group handlers (`GroupMeetingEmails`) share one send loop. Each
+  The solo and group handlers (`GroupMeetingEmails`) share one send loop. Each
   guest is stamped on success, so a retry only reaches the guests a previous
   run missed. Platform guest sends stay best effort; custom SMTP guest
   failures are returned so the booking job can retry or snooze.
@@ -24,18 +23,16 @@ defmodule Tymeslot.Notifications.Email.GuestEmails do
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes.Reminders
   alias Tymeslot.Notifications.Email.DeliveryOutcome
+  alias Tymeslot.Notifications.Email.Handler
   alias Tymeslot.Notifications.Email.MeetingEmails
   alias Tymeslot.Notifications.GuestNotifications
+
+  @behaviour Handler
 
   # The meeting was cancelled, moved or started after the guests were added.
   @meeting_closed "Meeting no longer open to guests"
 
-  @doc """
-  Whether `reason`, from a discard this module returned, is an expected end
-  of the email job rather than a fault
-  (see `Tymeslot.Infrastructure.ExpectedJobOutcome`).
-  """
-  @spec expected_discard?(term()) :: boolean()
+  @impl Handler
   def expected_discard?(reason), do: reason == @meeting_closed
 
   @doc """
@@ -97,7 +94,7 @@ defmodule Tymeslot.Notifications.Email.GuestEmails do
   that guest. A send that fails releases the claim, so the guest is unsent
   again for the next retry.
 
-  As with `Tymeslot.Workers.DeliveryClaims`, a node stopping between the claim
+  As with `Tymeslot.Jobs.DeliveryClaims`, a node stopping between the claim
   and the send loses that one invitation rather than risking two.
 
   `appointment_details` is the payload for `meeting` as given; a guest with a
@@ -187,7 +184,7 @@ defmodule Tymeslot.Notifications.Email.GuestEmails do
 
   # Custom SMTP has an independent breaker and connection budget. Returning
   # its refusals keeps an accepted booking from silently losing guest copies.
-  defp guest_result(results, %{email_sender: %Sender{kind: :user_smtp}} = meeting, kind),
+  defp guest_result(results, %{email_sender: %Sender{kind: :custom_sender}} = meeting, kind),
     do: DeliveryOutcome.from_results("guest #{kind}", [meeting_id: meeting.id], results)
 
   defp guest_result(_results, _meeting, _kind), do: :ok

@@ -1,35 +1,34 @@
 defmodule TymeslotWeb.SeatControllerTest do
-  # Uses the global ETS rate limiter; must not run concurrently.
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   @moduletag :controllers
   @moduletag :bookings
 
   import Mox
   import Tymeslot.AvailabilityTestHelpers, only: [open_schedule_for: 1]
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   alias Ecto.Changeset
   alias Tymeslot.Bookings.Cancel
   alias Tymeslot.Bookings.Create
+  alias Tymeslot.ContentTranslations.Languages
   alias Tymeslot.Locales
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.MeetingTypes.Slugs
   alias Tymeslot.Profiles
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.TestMocks
 
   setup :verify_on_exit!
 
   setup do
-    RateLimiter.clear_all()
     TestMocks.setup_calendar_mocks()
 
     stub(Tymeslot.CalendarMock, :get_events_for_range_fresh, fn _user_id, _start, _end ->
       {:ok, []}
     end)
 
-    user = insert(:user, email: "organizer@example.com", name: "Test Organizer")
+    user = insert(:user, email: "organizer-seat-controller@example.com", name: "Test Organizer")
 
     profile =
       insert(:profile, user: user, timezone: "America/New_York", username: "test-organizer")
@@ -125,14 +124,7 @@ defmodule TymeslotWeb.SeatControllerTest do
     end
 
     test "an unknown token shows the instance defaults only", %{conn: conn} do
-      previous = Application.get_env(:tymeslot, :booking_legal_notice_url)
-      Application.put_env(:tymeslot, :booking_legal_notice_url, "https://instance.example/legal")
-
-      on_exit(fn ->
-        if previous,
-          do: Application.put_env(:tymeslot, :booking_legal_notice_url, previous),
-          else: Application.delete_env(:tymeslot, :booking_legal_notice_url)
-      end)
+      with_scoped_config(:tymeslot, :booking_legal_notice_url, "https://instance.example/legal")
 
       html = conn |> get(~p"/seat/nope-not-a-token/cancel") |> html_response(404)
 
@@ -300,6 +292,33 @@ defmodule TymeslotWeb.SeatControllerTest do
 
       assert html =~ "Ihren Platz stornieren?"
       assert html =~ ~s(lang="de")
+    end
+
+    # The link is the participant's own, like their emails, so the language
+    # they booked in holds whatever the host's booking page offers today: a
+    # booking-only one the host never added, or has since removed, included.
+    test "a seat page is written in a booking-only language the participant booked in",
+         %{conn: conn, leaver: leaver, meeting: meeting} do
+      refute "nl" in Languages.offered(Profiles.get_profile(meeting.organizer_user_id))
+      leaver |> Changeset.change(%{locale: "nl"}) |> Repo.update!()
+
+      html =
+        conn
+        |> put_req_header("accept-language", "de")
+        |> get(~p"/seat/#{leaver.management_token}/cancel")
+        |> html_response(200)
+
+      assert html =~ "Je plek annuleren?"
+      assert html =~ ~s(lang="nl")
+
+      cancelled =
+        conn
+        |> recycle()
+        |> post(~p"/seat/#{leaver.management_token}/cancel")
+        |> html_response(200)
+
+      assert cancelled =~ ~s(lang="nl")
+      refute cancelled =~ ~s(lang="de")
     end
 
     test "a seat page names the meeting as the participant's copy does", %{

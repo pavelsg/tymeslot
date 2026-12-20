@@ -18,14 +18,22 @@ defmodule Tymeslot.MeetingTypes.OneOffEvents do
   through (`BookingEligibility`), as the public booking page does
   (`Tymeslot.Scheduling.LinkAccessPolicy.check_public_readiness/1`):
   without one, nobody could sign up for the event.
+
+  Once its sessions are over, an event is archived (`archive_finished/1`,
+  daily), so it stops counting towards the host's total of meeting types
+  (`Tymeslot.AccountLimits.AccountTotals`) while it stays listed under events.
+  A session planned on it again brings it back (`reopen/1`).
   """
 
+  alias Tymeslot.BookingPages
+  alias Tymeslot.Clock
   alias Tymeslot.Integrations.Calendar.BookingEligibility
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Meetings.PlannedSessions
   alias Tymeslot.MeetingTypes
-  alias Tymeslot.MeetingTypes.{FormValidation, MeetingTypeQueries, Slugs}
+  alias Tymeslot.MeetingTypes.{FormValidation, MeetingTypeQueries, SlugRules, Slugs, Telemetry}
   alias Tymeslot.Repo
+  alias Tymeslot.Utils.TextLength
   alias Tymeslot.Validation.Constraints
 
   @type location :: {:venue, pos_integer()} | {:video, pos_integer()}
@@ -51,7 +59,9 @@ defmodule Tymeslot.MeetingTypes.OneOffEvents do
   again), the new type is named after the title and its date instead
   ("Workshop · 2026-11-03"), numbered on when that is taken as well; the
   existing type is never touched. The link is derived from the name too,
-  and made random only when that one is taken.
+  and made random only when the host could not have that one: another
+  meeting type or a booking page of theirs holds it, or it is reserved, too
+  long or empty.
   """
   @spec create(params()) ::
           {:ok, %{meeting_type: map(), session: map()}}
@@ -61,19 +71,30 @@ defmodule Tymeslot.MeetingTypes.OneOffEvents do
 
     with :ok <- check_bookable_calendar(user_id),
          :ok <- FormValidation.check(user_id, attrs) do
-      Repo.transaction(fn ->
-        with {:ok, meeting_type} <- MeetingTypes.create_meeting_type(attrs),
-             {:ok, session} <-
-               PlannedSessions.add(meeting_type, user_id, params.starts_at,
-                 registration_closes_at: Map.get(params, :registration_closes_at)
-               ) do
-          %{meeting_type: meeting_type, session: session}
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
+      result =
+        Repo.transaction(fn ->
+          with {:ok, meeting_type} <- MeetingTypes.create_meeting_type(attrs),
+               {:ok, session} <-
+                 PlannedSessions.add(meeting_type, user_id, params.starts_at,
+                   registration_closes_at: Map.get(params, :registration_closes_at)
+                 ) do
+            %{meeting_type: meeting_type, session: session}
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
+
+      report_created(result)
+      result
     end
   end
+
+  # Once the type and its session are committed together; the type alone is
+  # not reported by `MeetingTypes.create_meeting_type/2`.
+  defp report_created({:ok, %{meeting_type: meeting_type}}),
+    do: Telemetry.changed(:created, meeting_type)
+
+  defp report_created({:error, _reason}), do: :ok
 
   defp check_bookable_calendar(user_id) do
     bookable =
@@ -104,6 +125,22 @@ defmodule Tymeslot.MeetingTypes.OneOffEvents do
   defp sooner?(nil, _other), do: false
   defp sooner?(_start, nil), do: true
   defp sooner?(left, right), do: DateTime.compare(left, right) != :gt
+
+  @doc """
+  Archives the events none of whose sessions, cancelled ones aside, ends
+  after `now`, returning how many. Archiving changes nothing but the flag:
+  nobody is told, and nothing on a calendar changes.
+  """
+  @spec archive_finished(DateTime.t()) :: non_neg_integer()
+  def archive_finished(now \\ Clock.utc_now()),
+    do: MeetingTypeQueries.archive_finished_one_offs(now)
+
+  @doc """
+  Brings the event `meeting_type` back from the archive, for a session just
+  planned on it; a type that is no archived event is left as it is.
+  """
+  @spec reopen(%{:id => pos_integer(), optional(atom()) => any()}) :: :ok
+  def reopen(%{id: meeting_type_id}), do: MeetingTypeQueries.unarchive_one_off(meeting_type_id)
 
   @doc "Whether `meeting_type` was created as a one-off event."
   @spec one_off?(map() | nil) :: boolean()
@@ -147,23 +184,18 @@ defmodule Tymeslot.MeetingTypes.OneOffEvents do
   defp suffix(date, n), do: " · #{date} (#{n})"
 
   defp fit(name, suffix) do
-    room = Constraints.name_length_range().last - String.length(suffix)
-    (name |> String.slice(0, room) |> String.trim_trailing()) <> suffix
+    room = Constraints.name_length_range().last - TextLength.count(suffix)
+    (name |> TextLength.cut(room) |> String.trim_trailing()) <> suffix
   end
 
-  # The name-derived slug the schema would accept, or a random one when it is
-  # taken, too long, empty or reserved (`30min`, `poll`).
+  # The host never chose this link, so one they cannot have is replaced
+  # rather than refused.
   defp unique_slug(name, user_id, existing) do
-    slug =
-      name
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9]+/, "-")
-      |> String.trim("-")
+    slug = SlugRules.from_name(name)
+    taken = MapSet.new(existing, &SlugRules.effective/1)
 
-    taken = MapSet.new(existing, &Slugs.effective_slug/1)
-
-    if slug == "" or String.length(slug) > 80 or slug == "poll" or
-         Regex.match?(~r/^\d+min$/, slug) or MapSet.member?(taken, slug),
+    if slug == "" or String.length(slug) > SlugRules.max_length() or SlugRules.reserved?(slug) or
+         MapSet.member?(taken, slug) or BookingPages.slug_in_use?(user_id, slug),
        do: Slugs.generate_random_slug(user_id),
        else: slug
   end

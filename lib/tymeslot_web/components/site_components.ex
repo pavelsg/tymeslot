@@ -36,6 +36,12 @@ defmodule TymeslotWeb.Components.SiteComponents do
       `%{label:, url:, icon:}` entries. A `:menu` with no `pages` collapses to a
       plain link to its `url`.
 
+  ## Logo link
+
+  `home_path` is where the logo takes a signed-out visitor when the logo links
+  to the marketing site, for a caller whose home page has an address per
+  language. It defaults to the configured `site_home_path`.
+
   ## Slots
 
     * `end_actions` — optional controls rendered in the desktop right-hand action
@@ -48,6 +54,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
   """
   attr :current_user, :map, default: nil
   attr :menu_sections, :list, default: []
+  attr :home_path, :string, default: nil
   slot :end_actions, required: false
   slot :mobile_actions, required: false
 
@@ -57,7 +64,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
     <nav class="bg-white border-b-4 border-turquoise-500 shadow-xl relative z-50">
       <div class="container mx-auto flex justify-between items-center gap-2 2xl:gap-4 px-6 xl:px-4 2xl:px-6 py-5">
         <.nav_sublink
-          url={logo_link(@current_user)}
+          url={logo_link(@current_user, @home_path)}
           class="flex items-center shrink-0 text-tymeslot-900 hover:text-turquoise-600 transition-all hover:scale-105"
         >
           <.logo mode={:full} img_class="h-12 xl:h-10 2xl:h-12 shrink-0" />
@@ -79,7 +86,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
               data-tymeslot-suppress-lv-disconnect
               class="px-4 py-2 whitespace-nowrap font-semibold text-tymeslot-700 hover:text-turquoise-600 hover:bg-turquoise-50 transition-all rounded-2xl"
             >
-              {dgettext("common", "Dashboard")}
+              {dgettext("dashboard_common", "Dashboard")}
             </.link>
             <div class="h-6 w-px bg-tymeslot-200" aria-hidden="true"></div>
             <.link
@@ -87,14 +94,14 @@ defmodule TymeslotWeb.Components.SiteComponents do
               method="delete"
               class="px-4 py-2 whitespace-nowrap font-semibold text-tymeslot-700 hover:text-red-600 hover:bg-red-50 transition-all rounded-2xl"
             >
-              {dgettext("common", "Logout")}
+              {dgettext("dashboard_common", "Logout")}
             </.link>
           <% else %>
             <.link
               href={~p"/auth/login"}
               class="px-4 py-2 whitespace-nowrap font-semibold text-tymeslot-700 hover:text-turquoise-600 hover:bg-turquoise-50 transition-all rounded-2xl"
             >
-              {dgettext("common", "Login")}
+              {dgettext("dashboard_common", "Login")}
             </.link>
             <div class="h-6 w-px bg-tymeslot-200" aria-hidden="true"></div>
             <.link
@@ -103,7 +110,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
               data-analytics-props={Jason.encode!(%{source_page: "marketing", cta_location: "nav"})}
               class="px-6 py-3 whitespace-nowrap font-black text-white bg-linear-to-br from-turquoise-600 via-cyan-600 to-blue-600 hover:from-turquoise-500 hover:to-blue-500 rounded-2xl shadow-xl hover:shadow-turquoise-500/40 transition-all duration-300 hover:-translate-y-1"
             >
-              {dgettext("common", "Get Started")}
+              {dgettext("dashboard_common", "Get Started")}
             </.link>
           <% end %>
         </div>
@@ -115,7 +122,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
             JS.toggle(to: "#mobile-menu")
             |> JS.toggle_class("mobile-menu-open", to: ".mobile-menu-toggle")
           }
-          aria-label={dgettext("common", "Toggle menu")}
+          aria-label={dgettext("dashboard_common", "Toggle menu")}
         >
           <.icon
             name="hero-bars-3"
@@ -141,21 +148,21 @@ defmodule TymeslotWeb.Components.SiteComponents do
                 data-tymeslot-suppress-lv-disconnect
                 class="mobile-nav-link block px-4 py-3 text-tymeslot-800 hover:bg-turquoise-50 hover:text-turquoise-600 rounded-lg transition-colors"
               >
-                {dgettext("common", "Dashboard")}
+                {dgettext("dashboard_common", "Dashboard")}
               </.link>
               <.link
                 href={~p"/auth/logout"}
                 method="delete"
                 class="mobile-nav-link block px-4 py-3 text-tymeslot-800 hover:bg-turquoise-50 hover:text-turquoise-600 rounded-lg transition-colors"
               >
-                {dgettext("common", "Logout")}
+                {dgettext("dashboard_common", "Logout")}
               </.link>
             <% else %>
               <.link
                 href={~p"/auth/login"}
                 class="mobile-nav-link block px-4 py-3 text-tymeslot-800 hover:bg-turquoise-50 hover:text-turquoise-600 rounded-lg transition-colors"
               >
-                {dgettext("common", "Login")}
+                {dgettext("dashboard_common", "Login")}
               </.link>
               <.link
                 href={~p"/auth/signup"}
@@ -165,7 +172,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
                 }
                 class="mobile-nav-button block justify-center px-4 py-3 bg-turquoise-600 text-white text-center rounded-lg hover:bg-turquoise-700 transition-colors"
               >
-                {dgettext("common", "Get Started")}
+                {dgettext("dashboard_common", "Get Started")}
               </.link>
             <% end %>
           </div>
@@ -376,8 +383,10 @@ defmodule TymeslotWeb.Components.SiteComponents do
       link labels are a caller concern (they live in the caller's gettext
       catalogues), so Core does not build them here. Core standalone passes none,
       leaving just the brand column and copyright.
+    * `home_path` — where the logo links.
   """
   attr :link_columns, :list, default: []
+  attr :home_path, :string, default: "/"
 
   @spec site_footer(map()) :: Phoenix.LiveView.Rendered.t()
   def site_footer(assigns) do
@@ -387,11 +396,14 @@ defmodule TymeslotWeb.Components.SiteComponents do
         <div class="flex flex-col lg:flex-row gap-12 mb-12">
           <%!-- Brand column --%>
           <div class="lg:w-72 shrink-0">
-            <.link href={~p"/"} class="inline-block mb-5">
+            <.link href={@home_path} class="inline-block mb-5">
               <.logo mode={:full} img_class="h-10" />
             </.link>
             <p class="text-tymeslot-400 text-token-sm leading-relaxed mb-6 max-w-xs">
-              {dgettext("common", "Beautiful, on-brand meeting scheduling. No ads, no tracking.")}
+              {dgettext(
+                "dashboard_common",
+                "Beautiful, on-brand meeting scheduling. No ads, no tracking."
+              )}
             </p>
             <a
               href="https://github.com/tymeslot/tymeslot"
@@ -399,10 +411,10 @@ defmodule TymeslotWeb.Components.SiteComponents do
               rel="noopener noreferrer"
               data-analytics-event="github_cta_clicked"
               data-analytics-props={Jason.encode!(%{source_page: "footer"})}
-              class="inline-flex items-center gap-2 px-4 py-2 bg-linear-to-r from-turquoise-500 to-turquoise-600 text-white font-semibold rounded-token-lg hover:from-turquoise-600 hover:to-turquoise-700 hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-turquoise-500/25 text-token-sm"
+              class="inline-flex items-center gap-2 px-4 py-2 pointer-coarse:min-h-11 bg-linear-to-r from-turquoise-500 to-turquoise-600 text-white font-semibold rounded-token-lg hover:from-turquoise-600 hover:to-turquoise-700 hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-turquoise-500/25 text-token-sm"
             >
               <.icon name="brand-github" class="w-4 h-4" />
-              {dgettext("common", "View on GitHub")}
+              {dgettext("dashboard_common", "View on GitHub")}
             </a>
           </div>
 
@@ -415,7 +427,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
         <%!-- Bottom bar --%>
         <div class="border-t border-tymeslot-700 pt-6 flex flex-col sm:flex-row justify-between items-center gap-3">
           <p class="text-tymeslot-500 text-token-xs">
-            {dgettext("common", "© %{year} Tymeslot. All rights reserved.",
+            {dgettext("dashboard_common", "© %{year} Tymeslot. All rights reserved.",
               year: DateTime.utc_now().year
             )} · v{to_string(Application.spec(:tymeslot, :vsn))}
           </p>
@@ -437,11 +449,13 @@ defmodule TymeslotWeb.Components.SiteComponents do
       <h3 class="text-white font-bold text-token-sm mb-4 uppercase tracking-widest">
         {@heading}
       </h3>
-      <ul class="space-y-3">
+      <%!-- On touch screens each link is a 44px row of its own, and the list
+           drops its spacing so the rhythm stays about the same. --%>
+      <ul class="space-y-3 pointer-coarse:space-y-0">
         <li :for={link <- @links}>
           <.nav_sublink
             url={link.url}
-            class="text-tymeslot-400 hover:text-turquoise-400 transition-colors text-token-sm hyphens-auto wrap-break-word"
+            class="text-tymeslot-400 hover:text-turquoise-400 transition-colors text-token-sm hyphens-auto wrap-break-word pointer-coarse:inline-flex pointer-coarse:items-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           >
             {link.label}
           </.nav_sublink>
@@ -468,8 +482,8 @@ defmodule TymeslotWeb.Components.SiteComponents do
   end
 
   # Private helper function to determine logo link destination
-  @spec logo_link(map() | nil) :: String.t()
-  defp logo_link(current_user) do
+  @spec logo_link(map() | nil, String.t() | nil) :: String.t()
+  defp logo_link(current_user, home_path) do
     cond do
       # If user is logged in, always go to dashboard
       current_user ->
@@ -477,7 +491,7 @@ defmodule TymeslotWeb.Components.SiteComponents do
 
       # If logo should link to marketing, go to the site home path
       Config.logo_links_to_marketing?() ->
-        Config.site_home_path()
+        home_path || Config.site_home_path()
 
       # If standalone, go to login
       true ->

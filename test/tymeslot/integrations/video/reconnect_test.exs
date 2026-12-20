@@ -1,23 +1,28 @@
 defmodule Tymeslot.Integrations.Video.ReconnectTest do
   @moduledoc """
-  A proven reconnect catches the integration's rooms up on the changes they
-  missed while it needed reconnecting: live bookings' rooms are updated,
-  released bookings' rooms deleted, and only when the row was flagged and its
-  provider keeps the booking's time on the room.
+  A proven reconnect resets the integration's health row and catches its rooms
+  up on the changes they missed while it needed reconnecting: live bookings'
+  rooms are updated, released bookings' rooms deleted, and only when the row
+  was flagged and its provider keeps the booking's time on the room. Whatever
+  the provider, upcoming bookings without a room get one.
   """
 
-  # Not async: one test asserts on a log line, and a `:logger` handler is
-  # global.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :integrations
   @moduletag :video
 
+  import Tymeslot.WorkerTestHelpers, only: [insert_unhealthy_health_row: 3]
+
   alias Ecto.Changeset
+  alias Tymeslot.Integrations.HealthCheck
   alias Tymeslot.Integrations.Video.Reconnect
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Test.LogCapture
+  alias Tymeslot.Test.TelemetryCapture
+  alias Tymeslot.Workers.IntegrationHealthWorker
+  alias Tymeslot.Workers.VideoRoomWorker
   alias Tymeslot.Workers.VideoSyncWorker
 
   setup do
@@ -38,6 +43,86 @@ defmodule Tymeslot.Integrations.Video.ReconnectTest do
     refute updated.needs_reauth
     assert queued("update") == Enum.sort([live.id, pending.id])
     assert queued("delete") == Enum.sort([cancelled.id, expired.id])
+  end
+
+  describe "bookings without a room" do
+    # Google Meet and Whereby rooms are never updated on a reschedule, so the
+    # catch-up of existing rooms leaves them out.
+    for provider <- ~w(zoom teams google_meet nextcloud_talk whereby) do
+      test "get one created when #{provider} is reconnected", %{user: user} do
+        integration =
+          insert(:video_integration, user: user, provider: unquote(provider), needs_reauth: true)
+
+        missing = room(integration, 1, video_room_id: nil)
+
+        assert {:ok, _updated} = Reconnect.save(integration, %{name: "Reconnected"})
+
+        assert rooms_to_create() == [missing.id]
+      end
+    end
+
+    test "get one too when the integration was switched off, not flagged", %{user: user} do
+      integration = insert(:video_integration, user: user, provider: "zoom", is_active: false)
+      missing = room(integration, 1, video_room_id: nil)
+
+      assert {:ok, _updated} = Reconnect.save(integration, %{is_active: true})
+
+      assert rooms_to_create() == [missing.id]
+    end
+
+    test "are left alone when over, released, or on another integration", %{user: user} do
+      integration = insert(:video_integration, user: user, provider: "zoom", needs_reauth: true)
+      other = insert(:video_integration, user: user, provider: "teams")
+
+      room(integration, -1, video_room_id: nil)
+      room(integration, 1, video_room_id: nil, status: :cancelled)
+      room(integration, 2)
+      room(other, 3, video_room_id: nil)
+
+      assert {:ok, _updated} = Reconnect.save(integration, %{access_token: "new-token"})
+
+      assert rooms_to_create() == []
+    end
+  end
+
+  describe "health" do
+    test "a saved reconnect clears the unhealthy badge and queues a probe", %{user: user} do
+      integration = insert(:video_integration, user: user, provider: "nextcloud_talk")
+      insert_unhealthy_health_row(user, :video, integration.id)
+      assert video_health(user, integration.id).status == :unhealthy
+
+      assert {:ok, _updated} = Reconnect.save(integration, %{access_token: "new-token"})
+
+      assert video_health(user, integration.id) == nil
+
+      assert_enqueued(
+        worker: IntegrationHealthWorker,
+        args: %{"type" => "video", "integration_id" => integration.id}
+      )
+    end
+
+    test "a refused save leaves the health row unhealthy", %{user: user} do
+      integration = insert(:video_integration, user: user, provider: "nextcloud_talk")
+      insert_unhealthy_health_row(user, :video, integration.id)
+
+      assert {:error, %Changeset{}} = Reconnect.save(integration, %{name: nil})
+
+      assert video_health(user, integration.id).status == :unhealthy
+      refute_enqueued(worker: IntegrationHealthWorker)
+    end
+  end
+
+  test "a saved reconnect is reported, a refused one is not", %{user: user} do
+    integration = insert(:video_integration, user: user, provider: "zoom", needs_reauth: true)
+    ref = TelemetryCapture.attach([[:tymeslot, :integration, :reconnected]])
+
+    assert {:error, %Changeset{}} = Reconnect.save(integration, %{name: nil})
+    refute_received {[:tymeslot, :integration, :reconnected], ^ref, _, _}
+
+    assert {:ok, _updated} = Reconnect.save(integration, %{access_token: "new-token"})
+
+    assert_received {[:tymeslot, :integration, :reconnected], ^ref, %{count: 1},
+                     %{kind: :video, provider: :zoom}}
   end
 
   test "queues nothing for an integration that was not flagged", %{user: user} do
@@ -142,4 +227,11 @@ defmodule Tymeslot.Integrations.Video.ReconnectTest do
     |> Enum.map(& &1.args["meeting_id"])
     |> Enum.sort()
   end
+
+  defp rooms_to_create,
+    do: Enum.map(all_enqueued(worker: VideoRoomWorker), & &1.args["meeting_id"])
+
+  # The row the dashboard reads; `nil` once the integration is no longer unhealthy.
+  defp video_health(user, integration_id),
+    do: HealthCheck.health_states_for_user(user.id).video[integration_id]
 end

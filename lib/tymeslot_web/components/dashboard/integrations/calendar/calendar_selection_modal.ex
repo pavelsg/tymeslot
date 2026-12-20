@@ -4,16 +4,22 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
   what colour its events are shown in, and for each of its calendars whether
   Tymeslot uses it and whether its busy time blocks the booking page.
 
-  Hosts the calendar-selection chip grid that previously lived behind the
-  connection row's expand chevron. Surfacing it as an explicit "Manage
-  calendars" action keeps the row itself flat.
+  Hosts the calendar-selection chip grid. Surfacing it as an explicit "Manage
+  calendars" action keeps the connection row itself flat.
 
   Stateless — `show` and the selected integration are owned by the parent
   `CalendarSettingsComponent`. Each control dispatches its event back to
   `@target` (`rename_integration`, `set_integration_colour`,
-  `set_calendar_state`, and for an Exchange mailbox's main calendar
-  `set_calendar_shown` and `set_calendar_blocking`); the parent
+  `set_calendar_state`, `use_for_bookings`, and for an Exchange mailbox's
+  main calendar `set_calendar_shown` and `set_calendar_blocking`); the parent
   reloads and re-renders this modal with the updated integration.
+
+  A calendar bookings go to says so, and how many meeting types book into
+  it, with a link to the meeting types, where each one's calendar is chosen.
+  The default booking calendar, which takes the bookings of meeting types
+  naming no calendar, is told apart from one a meeting type names, and on
+  the integration that takes those bookings any other calendar that can take
+  them offers to become the default ("Use for bookings").
 
   Each calendar is one of:
 
@@ -23,28 +29,39 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
       whole mailbox: whether it blocks is chosen apart from whether it is
       shown, so switching it off never hides that it still blocks;
     * another Exchange folder, which cannot block at all;
+    * a calendar of another person's mailbox an Exchange login lists, whose
+      busy time stands for that mailbox: off, show only, or show and block;
     * any other calendar: off, show only, or show and block.
+
+  For an Exchange integration it also hosts `DelegatedMailboxesSection`, where
+  the other people's mailboxes the login lists are added and removed.
   """
   use TymeslotWeb, :html
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Integrations.Calendar.Blocking
+  alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.DisplayHelpers
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Utils.UriUtils
   alias TymeslotWeb.Components.Dashboard.ColourSwatches
+  alias TymeslotWeb.Components.Dashboard.Integrations.Calendar.DelegatedMailboxesSection
+
+  @no_bookings %{ids: [], fallback?: false, default_id: nil, meeting_types: %{}}
 
   attr :id, :string, required: true
   attr :show, :boolean, default: false
   attr :integration, :map, default: nil, doc: "the integration being managed, or nil when closed"
 
-  attr :booking_calendar_ids, :list,
-    default: [],
-    doc: "ids of the integration's calendars bookings go to, which always block"
+  attr :booking_calendars, :map,
+    default: nil,
+    doc:
+      "where the integration's bookings go (`Tymeslot.Integrations.Calendar.BookingCalendars`), or nil when closed"
 
   attr :rename_error, :string, default: nil
   attr :rename_value, :string, default: nil, doc: "the refused name, kept beside its error"
   attr :target, :any, required: true
+  attr :current_user, :map, default: nil, doc: "the owner, for the mailboxes section"
   attr :on_cancel, JS, default: %JS{}
 
   @spec calendar_selection_modal(map()) :: Phoenix.LiveView.Rendered.t()
@@ -52,19 +69,26 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
     calendar_list = (assigns.integration && assigns.integration.calendar_list) || []
     exchange? = assigns.integration && ProviderConfig.ews?(assigns.integration.provider)
     whole_mailbox? = exchange? && Blocking.mailbox_without_main?(assigns.integration)
-    rows = Enum.map(calendar_list, &{&1, kind(&1, exchange?, assigns.booking_calendar_ids)})
+    booking = assigns.booking_calendars || @no_bookings
+    rows = Enum.map(calendar_list, &{&1, kind(&1, exchange?, booking.ids)})
 
     assigns =
       assign(assigns,
         rows: Enum.with_index(rows),
+        booking: booking,
+        choosable?:
+          Enum.any?(rows, fn {calendar, kind} ->
+            choosable?(assigns.integration, calendar, kind, booking)
+          end),
+        exchange?: exchange?,
         whole_mailbox?: whole_mailbox?,
         total_count: length(calendar_list),
         used_count: Enum.count(calendar_list, & &1.selected),
         # A mailbox listing no main calendar blocks as one, however many
-        # folders it lists.
+        # folders it lists, beside any other person's mailbox that blocks.
         blocking_count:
           if(whole_mailbox?,
-            do: 1,
+            do: 1 + Enum.count(calendar_list, &delegated_blocking?(assigns.integration, &1)),
             else: Enum.count(calendar_list, &Blocking.blocks?(assigns.integration, &1))
           )
       )
@@ -127,6 +151,14 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
             />
           </div>
 
+          <.live_component
+            :if={@exchange? && @current_user}
+            module={DelegatedMailboxesSection}
+            id={"#{@id}-mailboxes"}
+            integration={@integration}
+            current_user={@current_user}
+          />
+
           <p class="mb-4 text-token-sm text-tymeslot-500">
             {dgettext(
               "dashboard_calendar_providers",
@@ -134,10 +166,27 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
             )}
           </p>
 
+          <p
+            :if={@booking.fallback?}
+            id={"#{@id}-default-booking"}
+            class="mb-4 text-token-sm text-tymeslot-500"
+          >
+            {dgettext(
+              "dashboard_calendar_providers",
+              "Meeting types that name no calendar book into your default booking calendar."
+            )}
+            <span :if={@choosable?}>
+              {dgettext(
+                "dashboard_calendar_providers",
+                "Use for bookings makes another calendar the default for their future bookings. Meetings already booked stay where they are, and the previous default keeps blocking your availability until you change it."
+              )}
+            </span>
+          </p>
+
           <div class="mb-3 flex items-center gap-2">
             <span
               id={"#{@id}-count"}
-              class="text-token-2xs font-black uppercase tracking-widest text-tymeslot-400"
+              class="text-token-2xs font-black uppercase tracking-widest text-tymeslot-500"
             >
               {dngettext(
                 "dashboard_calendar_providers",
@@ -193,7 +242,10 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
                   <.calendar_badge :if={calendar.primary}>
                     {dgettext("dashboard_calendar_providers", "Primary")}
                   </.calendar_badge>
-                  <.calendar_badge :if={kind == :booking}>
+                  <.calendar_badge :if={role(calendar, kind, @booking) == :default}>
+                    {dgettext("dashboard_calendar_providers", "Default for bookings")}
+                  </.calendar_badge>
+                  <.calendar_badge :if={role(calendar, kind, @booking) == :booking}>
                     {dgettext("dashboard_calendar_providers", "Booking calendar")}
                   </.calendar_badge>
                   <.calendar_badge :if={calendar.free_busy_only}>
@@ -210,13 +262,40 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
                   kind={kind}
                   integration_id={@integration.id}
                   target={@target}
-                  booking?={booking_calendar?(calendar, @booking_calendar_ids)}
+                  booking?={booking_calendar?(calendar, @booking.ids)}
                 />
               </div>
 
-              <p :if={helper(kind, @whole_mailbox?)} class="text-token-xs text-tymeslot-500">
-                {helper(kind, @whole_mailbox?)}
+              <.booking_line
+                :if={role(calendar, kind, @booking)}
+                id={"#{@id}-calendar-#{index}-booking"}
+                role={role(calendar, kind, @booking)}
+                blocks?={kind == :booking}
+                meeting_types={Map.get(@booking.meeting_types, calendar.id, 0)}
+              />
+
+              <p
+                :if={helper(kind, calendar, @whole_mailbox?)}
+                class="text-token-xs text-tymeslot-500"
+              >
+                {helper(kind, calendar, @whole_mailbox?)}
               </p>
+
+              <div :if={choosable?(@integration, calendar, kind, @booking)}>
+                <.action_button
+                  id={"#{@id}-calendar-#{index}-use-for-bookings"}
+                  variant={:outline}
+                  size={:sm}
+                  phx-click={push("use_for_bookings", @integration.id, calendar.id, @target)}
+                  aria-label={
+                    dgettext("dashboard_calendar_providers", "Use %{calendar} for bookings",
+                      calendar: name(calendar)
+                    )
+                  }
+                >
+                  {dgettext("dashboard_calendar_providers", "Use for bookings")}
+                </.action_button>
+              </div>
             </li>
           </ul>
 
@@ -245,6 +324,41 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
         </:footer>
       </TymeslotWeb.Components.CoreComponents.Modal.modal>
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :role, :atom, required: true, values: [:default, :booking]
+  attr :blocks?, :boolean, required: true, doc: "whether the booking rule keeps it blocking"
+  attr :meeting_types, :integer, required: true, doc: "how many meeting types book into it"
+
+  defp booking_line(assigns) do
+    ~H"""
+    <p id={@id} class="text-token-xs text-tymeslot-500">
+      <span :if={@role == :default}>
+        {dgettext(
+          "dashboard_calendar_providers",
+          "Meeting types that name no calendar book into this one."
+        )}
+      </span>
+      <span :if={@meeting_types > 0}>
+        {dngettext(
+          "dashboard_calendar_providers",
+          "%{count} meeting type books into this calendar.",
+          "%{count} meeting types book into this calendar.",
+          @meeting_types
+        )}
+      </span>
+      <span :if={@blocks?}>
+        {dgettext("dashboard_calendar_providers", "It always blocks your availability.")}
+      </span>
+      <.link
+        navigate={~p"/dashboard/meeting-settings"}
+        class="font-semibold text-turquoise-700 hover:text-turquoise-800"
+      >
+        {dgettext("dashboard_calendar_providers", "Choose a calendar per meeting type")}
+      </.link>
+    </p>
     """
   end
 
@@ -351,55 +465,102 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CalendarSelecti
 
   defp name(calendar), do: DisplayHelpers.extract_calendar_display_name(calendar)
 
+  # What bookings make of a calendar: the default one, which takes the
+  # bookings of meeting types naming no calendar, another one bookings go
+  # to, or neither. A mailbox folder of an Exchange login other than its
+  # main calendar is only the default if it was stored as one; a meeting
+  # type naming it does not make it a booking calendar (`Calendar.Blocking`).
+  defp role(calendar, kind, booking) do
+    cond do
+      booking.default_id && UriUtils.uri_safe_match?(booking.default_id, calendar.id) -> :default
+      kind != :exchange_folder and booking_calendar?(calendar, booking.ids) -> :booking
+      true -> nil
+    end
+  end
+
+  # Only the integration that takes the bookings of meeting types naming no
+  # calendar offers to change where they go; on any other the choice would
+  # move no booking.
+  defp choosable?(integration, calendar, kind, booking) do
+    booking.fallback? and role(calendar, kind, booking) != :default and
+      Blocking.takes_bookings?(integration, calendar)
+  end
+
   # The same id matcher the context refuses by, so the options disabled here
   # are exactly the ones it would refuse.
   defp booking_calendar?(calendar, booking_calendar_ids),
     do: Enum.any?(booking_calendar_ids, &UriUtils.uri_safe_match?(&1, calendar.id))
 
+  # Another person's calendar is held to the booking rule as the main one is,
+  # so one bookings go to shows as a booking calendar.
   defp kind(calendar, exchange?, booking_calendar_ids) do
     cond do
-      exchange? and calendar.primary -> :exchange_main
-      exchange? -> :exchange_folder
-      booking_calendar?(calendar, booking_calendar_ids) -> :booking
-      calendar.free_busy_only -> :free_busy_only
-      true -> :other
+      exchange? and calendar.primary ->
+        :exchange_main
+
+      exchange? and not CalendarEntry.own?(calendar) ->
+        delegated_kind(calendar, booking_calendar_ids)
+
+      exchange? ->
+        :exchange_folder
+
+      booking_calendar?(calendar, booking_calendar_ids) ->
+        :booking
+
+      calendar.free_busy_only ->
+        :free_busy_only
+
+      true ->
+        :other
     end
   end
 
-  defp helper(:booking, _whole_mailbox?),
-    do:
-      dgettext(
-        "dashboard_calendar_providers",
-        "Your booking calendar always blocks your availability."
-      )
+  defp delegated_kind(calendar, booking_calendar_ids) do
+    if booking_calendar?(calendar, booking_calendar_ids),
+      do: :booking,
+      else: :exchange_delegated
+  end
 
-  defp helper(:free_busy_only, _whole_mailbox?),
+  defp delegated_blocking?(integration, calendar),
+    do: not CalendarEntry.own?(calendar) and Blocking.blocks?(integration, calendar)
+
+  defp helper(:booking, _calendar, _whole_mailbox?), do: nil
+
+  defp helper(:free_busy_only, _calendar, _whole_mailbox?),
     do:
       dgettext(
         "dashboard_calendar_providers",
         "Shared with you as busy times only. Tymeslot can block these times but cannot show the events."
       )
 
-  defp helper(:exchange_main, _whole_mailbox?),
+  defp helper(:exchange_main, _calendar, _whole_mailbox?),
     do:
       dgettext(
         "dashboard_calendar_providers",
         "Exchange reports busy times for your whole mailbox from your main calendar, so this choice works whether or not the calendar is shown."
       )
 
-  defp helper(:exchange_folder, true),
+  defp helper(:exchange_delegated, calendar, _whole_mailbox?),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "Exchange reports busy times for %{owner}'s whole mailbox from this calendar.",
+        owner: CalendarEntry.owner_label(calendar)
+      )
+
+  defp helper(:exchange_folder, _calendar, true),
     do:
       dgettext(
         "dashboard_calendar_providers",
         "This folder's events are shown only; busy times come from your whole mailbox."
       )
 
-  defp helper(:exchange_folder, false),
+  defp helper(:exchange_folder, _calendar, false),
     do:
       dgettext(
         "dashboard_calendar_providers",
         "Exchange reports busy times for your main calendar only."
       )
 
-  defp helper(:other, _whole_mailbox?), do: nil
+  defp helper(:other, _calendar, _whole_mailbox?), do: nil
 end

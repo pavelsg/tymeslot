@@ -1,8 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.DiscoveryTest do
-  # async: false — CalDAV discovery runs HTTP calls inside a circuit-breaker
-  # GenServer; in async (private) mode that process has no Mox allowance and
-  # the stub is bypassed, causing the success branch to never fire.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :integrations
 
   alias Tymeslot.Integrations.Calendar.CalendarEntry
@@ -11,6 +8,7 @@ defmodule Tymeslot.Integrations.Calendar.DiscoveryTest do
   alias Tymeslot.Integrations.Calendar.Reconnection
   alias Tymeslot.Integrations.Calendar.Shared.ErrorHandler
   alias Tymeslot.Security.Encryption
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
   import Mox
 
@@ -44,6 +42,11 @@ defmodule Tymeslot.Integrations.Calendar.DiscoveryTest do
     test "handles unknown provider" do
       assert {:error, "Unknown provider: unknown"} =
                Discovery.discover_calendars_for_integration(%{provider: "unknown"})
+    end
+
+    test "answers an error for a provider without the optional discovery callback" do
+      assert {:error, :discovery_unsupported} =
+               Discovery.discover_calendars_for_integration(%{provider: "debug"})
     end
 
     test "discovers for baikal provider via decrypt chain" do
@@ -110,34 +113,52 @@ defmodule Tymeslot.Integrations.Calendar.DiscoveryTest do
           password_encrypted: Encryption.encrypt("app-password")
         )
 
-      stub(Tymeslot.HTTPClientMock, :request, fn :propfind, url, _body, _headers, _opts ->
-        assert url =~ "/remote.php/dav/calendars/alice/", "probed wrong URL: #{url}"
+      stub(Tymeslot.HTTPClientMock, :request, fn :propfind, url, body, _headers, _opts ->
+        # The principal probe the delegated-calendar step sends after the
+        # listing; with no principal, the listing's calendars stand alone.
+        if body =~ "current-user-principal" do
+          {:ok, %Req.Response{status: 404, body: ""}}
+        else
+          assert url =~ "/remote.php/dav/calendars/alice/", "probed wrong URL: #{url}"
 
-        {:ok,
-         %Req.Response{
-           status: 207,
-           body: """
-           <d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
-             <d:response>
-               <d:href>/remote.php/dav/calendars/alice/personal/</d:href>
-               <d:propstat>
-                 <d:prop>
-                   <d:displayname>Personal</d:displayname>
-                   <d:resourcetype>
-                     <d:collection/>
-                     <cal:calendar/>
-                   </d:resourcetype>
-                 </d:prop>
-                 <d:status>HTTP/1.1 200 OK</d:status>
-               </d:propstat>
-             </d:response>
-           </d:multistatus>
-           """
-         }}
+          {:ok,
+           %Req.Response{
+             status: 207,
+             body: """
+             <d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
+               <d:response>
+                 <d:href>/remote.php/dav/calendars/alice/personal/</d:href>
+                 <d:propstat>
+                   <d:prop>
+                     <d:displayname>Personal</d:displayname>
+                     <d:resourcetype>
+                       <d:collection/>
+                       <cal:calendar/>
+                     </d:resourcetype>
+                   </d:prop>
+                   <d:status>HTTP/1.1 200 OK</d:status>
+                 </d:propstat>
+               </d:response>
+             </d:multistatus>
+             """
+           }}
+        end
       end)
 
       assert {:ok, calendars} = Discovery.discover_calendars_for_integration(integration)
       assert Enum.map(calendars, & &1.name) == ["Personal"]
+    end
+  end
+
+  describe "discovers_calendars?/1" do
+    test "is true for a provider that implements discovery" do
+      assert Discovery.discovers_calendars?(%{provider: "google"})
+      assert Discovery.discovers_calendars?(%{provider: "caldav"})
+    end
+
+    test "is false for a provider without the callback, and for an unknown one" do
+      refute Discovery.discovers_calendars?(%{provider: "debug"})
+      refute Discovery.discovers_calendars?(%{provider: "unknown"})
     end
   end
 
@@ -203,19 +224,10 @@ defmodule Tymeslot.Integrations.Calendar.DiscoveryTest do
 
   describe "error classification under a non-English locale" do
     setup do
-      original = Application.get_env(:tymeslot, :pseudo_locale_enabled)
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, true)
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, true)
       Gettext.put_locale(TymeslotWeb.Gettext, "pseudo")
 
-      on_exit(fn ->
-        Gettext.put_locale(TymeslotWeb.Gettext, "en")
-
-        if is_nil(original) do
-          Application.delete_env(:tymeslot, :pseudo_locale_enabled)
-        else
-          Application.put_env(:tymeslot, :pseudo_locale_enabled, original)
-        end
-      end)
+      on_exit(fn -> Gettext.put_locale(TymeslotWeb.Gettext, "en") end)
 
       :ok
     end

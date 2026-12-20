@@ -4,7 +4,7 @@ defmodule Tymeslot.Validation.Constraints do
 
   This module is the single source of truth for numeric bounds, length limits,
   and Ecto-ready option lists used across schemas and domain modules. The
-  validation architecture has three layers:
+  validation architecture has four layers:
 
   1. **This module** defines the values (bounds, ranges, limits).
   2. **Field validators** (`Tymeslot.Security.FieldValidators.*`) own format
@@ -163,6 +163,16 @@ defmodule Tymeslot.Validation.Constraints do
   def decline_reason_max_length, do: 500
 
   @doc """
+  The longest free-text place a meeting's location may carry.
+
+  One value for the details of a phone or custom location on a meeting type,
+  its translations, and the place an organiser types for an ad hoc booking or
+  a poll, so that a poll and the meeting it creates accept the same text.
+  """
+  @spec location_details_max_length() :: pos_integer()
+  def location_details_max_length, do: 500
+
+  @doc """
   The approval window applied when a meeting type stores none.
 
   A day is long enough to cover an overnight or a weekend gap on either side of
@@ -315,8 +325,10 @@ defmodule Tymeslot.Validation.Constraints do
       when is_binary(submitted) and is_binary(stored_name) do
     limit = integration_name_length_range().last
 
+    # Codepoints, the unit of `validate_length/3`. Counted here because modules
+    # read this one at compile time, and would recompile with any it called.
     if String.trim(submitted) == stored_name,
-      do: max(limit, String.length(stored_name)),
+      do: max(limit, length(String.codepoints(stored_name))),
       else: limit
   end
 

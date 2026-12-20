@@ -7,18 +7,32 @@ defmodule Tymeslot.Notifications.Email.BookingApprovalEmails do
 
   require Logger
 
-  alias Tymeslot.Bookings.MeetingLinks
   alias Tymeslot.Emails.RecipientLocale
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Meetings.ApprovalToken
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Notifications.Email.DeliveryOutcome
+  alias Tymeslot.Notifications.Email.Handler
   alias Tymeslot.Notifications.Email.MeetingEmails
   alias Tymeslot.Notifications.GuestNotifications
-  alias Tymeslot.Workers.DeliveryClaims
+
+  @behaviour Handler
+
+  # The request was answered, withdrawn or sent back into the gate between
+  # enqueue and execution, so the email no longer describes the meeting. A
+  # host notice for a lapsed reschedule of a booking that was never confirmed
+  # is a fault: nothing schedules one.
+  @request_answered "Booking request already answered"
+  @status_moved_on "Meeting status no longer matches the email"
+  @never_confirmed "Meeting was never a confirmed booking"
+
+  @impl Handler
+  def expected_discard?(reason), do: reason in [@request_answered, @status_moved_on]
 
   @doc """
   Sends the invitee's acknowledgement and the host's request.
@@ -129,47 +143,19 @@ defmodule Tymeslot.Notifications.Email.BookingApprovalEmails do
   is precisely why it is being sent. It is guarded on the status matching the
   variant instead, so a decline email cannot be delivered for a request that
   a later reschedule returned to the gate.
-
-  New jobs may carry `notify_guests: true` when approval release deferred
-  guest cancellations. That marker, rather than the current feature flag,
-  decides whether they are owed. The attendee and every guest are claimed
-  separately, so retries send only copies an earlier run did not settle.
   """
-  @spec handle_booking_request_outcome(%{String.t() => term()}, DeliveryClaims.job_id()) ::
+  @spec handle_booking_request_outcome(%{String.t() => term()}) ::
           :ok | {:error, term()} | {:discard, String.t()}
-  def handle_booking_request_outcome(args, job_id \\ nil)
-
-  def handle_booking_request_outcome(
-        %{"meeting_id" => meeting_id, "variant" => variant} = args,
-        job_id
-      )
+  def handle_booking_request_outcome(%{"meeting_id" => meeting_id, "variant" => variant})
       when variant in ["declined", "expired"] do
     MeetingEmails.with_meeting(meeting_id, "booking request outcome", fn meeting ->
-      send_outcome(
-        meeting,
-        String.to_existing_atom(variant),
-        args["notify_guests"] == true,
-        job_id
-      )
+      send_outcome(meeting, String.to_existing_atom(variant))
     end)
   end
 
-  defp send_outcome(meeting, variant, notify_guests, job_id) do
+  defp send_outcome(meeting, variant) do
     if outcome_still_true?(meeting, variant) do
-      attendee =
-        leg(job_id, "booking_request_outcome:attendee", false, fn ->
-          Config.email_service_module().send_booking_request_outcome(variant, meeting)
-        end)
-
-      guests =
-        if notify_guests,
-          do: GuestNotifications.notify_released(meeting, &DeliveryClaims.once(job_id, &1, &2)),
-          else: :ok
-
-      DeliveryOutcome.combine("booking request outcome", [meeting_id: meeting.id], [
-        attendee,
-        guests
-      ])
+      deliver_outcome(meeting, variant)
     else
       Logger.info("Skipping booking request outcome - status no longer matches",
         meeting_id: meeting.id,
@@ -177,13 +163,20 @@ defmodule Tymeslot.Notifications.Email.BookingApprovalEmails do
         status: meeting.status
       )
 
-      {:discard, "Meeting #{meeting.status}"}
+      {:discard, @status_moved_on}
     end
   end
 
   defp outcome_still_true?(%{status: :cancelled}, :declined), do: true
   defp outcome_still_true?(%{status: :expired}, :expired), do: true
   defp outcome_still_true?(_meeting, _variant), do: false
+
+  defp deliver_outcome(meeting, variant) do
+    case Config.email_service_module().send_booking_request_outcome(variant, meeting) do
+      {:ok, _sent} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc """
   Tells the host a confirmed booking was cancelled because the invitee's
@@ -208,13 +201,47 @@ defmodule Tymeslot.Notifications.Email.BookingApprovalEmails do
     end
   end
 
+  defp send_reschedule_request_expired(%{status: :expired} = meeting) do
+    Logger.warning("Skipping reschedule request expired - never a confirmed booking",
+      meeting_id: meeting.id
+    )
+
+    {:discard, @never_confirmed}
+  end
+
   defp send_reschedule_request_expired(meeting) do
     Logger.info("Skipping reschedule request expired - not a lapsed reschedule",
       meeting_id: meeting.id,
       status: meeting.status
     )
 
-    {:discard, "Meeting #{meeting.status}"}
+    {:discard, @status_moved_on}
+  end
+
+  @doc """
+  Tells the guests of a released held request, one a reschedule sent back
+  into the gate, that the booking is off. Each guest's send is claimed on
+  the job, so a retry writes only to the guests a failed run missed.
+
+  Guest-only by design: the booker and the host were given the request's
+  outcome (`handle_booking_request_outcome/1`), which the meeting's ordinary
+  cancellation would repeat.
+  """
+  @spec handle_released_guest_cancellations(%{String.t() => term()}, term()) ::
+          :ok | {:error, term()} | {:discard, String.t()}
+  def handle_released_guest_cancellations(%{"meeting_id" => meeting_id}, job_id) do
+    MeetingEmails.with_meeting(meeting_id, "released guest cancellations", fn
+      %{status: status} = meeting when status in [:cancelled, :expired] ->
+        GuestNotifications.notify_released(meeting, &DeliveryClaims.once(job_id, &1, &2))
+
+      meeting ->
+        Logger.info("Skipping released guest cancellations - meeting not released",
+          meeting_id: meeting.id,
+          status: meeting.status
+        )
+
+        {:discard, @status_moved_on}
+    end)
   end
 
   defp send_nudge(meeting) do
@@ -279,7 +306,7 @@ defmodule Tymeslot.Notifications.Email.BookingApprovalEmails do
           status: meeting.status
         )
 
-        {:discard, "Meeting #{meeting.status}"}
+        {:discard, @request_answered}
       end
     end)
   end

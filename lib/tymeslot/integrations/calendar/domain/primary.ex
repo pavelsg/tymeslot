@@ -14,7 +14,7 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Defaults
   alias Tymeslot.Integrations.Calendar.Discovery
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.IntegrationLookup
   alias Tymeslot.Integrations.Calendar.Selection
   alias Tymeslot.Profiles.ProfileQueries
 
@@ -32,8 +32,8 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
   def set_primary_calendar_integration(user_id, integration_id) do
     with {:ok, integration} <- validate_and_prepare_integration(user_id, integration_id),
          {:ok, _profile} <- update_profile_primary(user_id, integration_id) do
-      # We no longer clear other booking calendars here, as booking is managed per meeting type.
-      # We just ensure the newly primary integration has a default set for fallback.
+      # Booking is managed per meeting type, so other booking calendars are
+      # left alone; the new primary just gets a default set for fallback.
       updated = ensure_default_booking_calendar(integration)
       {:ok, updated}
     else
@@ -52,7 +52,7 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
         {:error, :no_primary_set}
 
       {:ok, %{primary_calendar_integration_id: id}} ->
-        Management.get_calendar_integration(id, user_id)
+        IntegrationLookup.fetch_integration_for_user(id, user_id)
 
       {:error, _reason} ->
         {:error, :not_found}
@@ -116,7 +116,7 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
 
   defp validate_and_prepare_integration(user_id, integration_id) do
     with {:ok, integration} <-
-           Management.get_calendar_integration(integration_id, user_id),
+           IntegrationLookup.fetch_integration_for_user(integration_id, user_id),
          :ok <- verify_active(integration),
          :ok <- verify_bookable(integration) do
       {:ok, integration}

@@ -3,6 +3,7 @@ defmodule Tymeslot.Bookings.CreateTest do
 
   use Tymeslot.DataCase, async: false
   @moduletag :bookings
+  @moduletag sync: [:telemetry, :app_env]
 
   alias __MODULE__.MockCalendar
   alias Tymeslot.Availability.Schedules
@@ -13,7 +14,7 @@ defmodule Tymeslot.Bookings.CreateTest do
 
   import Tymeslot.AvailabilityTestHelpers
 
-  # Create assigns the meeting's public identifier with UUID.uuid4/0.
+  # Create assigns the meeting's public identifier with Ecto.UUID.generate/0.
   @uuid_v4 ~r/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
   # Shared test setup helper
@@ -21,13 +22,16 @@ defmodule Tymeslot.Bookings.CreateTest do
     # An always-open host: these tests are about the calendar conflict check,
     # so the schedule must never be the reason a booking is refused.
     %{user: user} = create_always_bookable_profile(timezone: "America/New_York")
+    # A plain type with no rules of its own, so it adds no reason to refuse.
+    meeting_type = insert(:meeting_type, user: user, duration_minutes: 60)
 
     meeting_params = %{
       date: Date.add(Date.utc_today(), 1),
       time: "14:00",
       duration: "60min",
       user_timezone: "America/New_York",
-      organizer_user_id: user.id
+      organizer_user_id: user.id,
+      meeting_type_id: meeting_type.id
     }
 
     form_data = %{
@@ -36,16 +40,17 @@ defmodule Tymeslot.Bookings.CreateTest do
       "message" => "Test message"
     }
 
-    %{user: user, meeting_params: meeting_params, form_data: form_data}
+    %{
+      user: user,
+      meeting_type: meeting_type,
+      meeting_params: meeting_params,
+      form_data: form_data
+    }
   end
 
   # Helper functions for MockCalendar responses
   defp set_calendar_events(events) do
     MockCalendar.set_response({:ok, events})
-  end
-
-  defp set_calendar_error(error_type) do
-    MockCalendar.set_response({:error, error_type})
   end
 
   defp set_calendar_empty do
@@ -213,55 +218,6 @@ defmodule Tymeslot.Bookings.CreateTest do
       assert meeting.uid =~ @uuid_v4
     end
 
-    test "succeeds when calendar check times out (transport error)", %{
-      meeting_params: meeting_params,
-      form_data: form_data
-    } do
-      # Mock calendar timeout/network error
-      set_calendar_error(:timeout)
-
-      # Should succeed despite calendar error - booking proceeds
-      assert {:ok, meeting} = Create.execute(meeting_params, form_data)
-      assert meeting.uid =~ @uuid_v4
-      assert meeting.attendee_name == "Test Attendee"
-    end
-
-    test "succeeds when calendar check returns network error", %{
-      meeting_params: meeting_params,
-      form_data: form_data
-    } do
-      # Mock calendar network error
-      set_calendar_error(:network_error)
-
-      # Should succeed despite calendar error
-      assert {:ok, meeting} = Create.execute(meeting_params, form_data)
-      assert meeting.uid =~ @uuid_v4
-    end
-
-    test "succeeds when calendar check returns connection error", %{
-      meeting_params: meeting_params,
-      form_data: form_data
-    } do
-      # Mock calendar connection error
-      set_calendar_error(:connection_failed)
-
-      # Should succeed despite calendar error
-      assert {:ok, meeting} = Create.execute(meeting_params, form_data)
-      assert meeting.uid =~ @uuid_v4
-    end
-
-    test "succeeds when calendar check returns server error", %{
-      meeting_params: meeting_params,
-      form_data: form_data
-    } do
-      # Mock calendar server error
-      set_calendar_error(:server_error)
-
-      # Should succeed despite calendar error
-      assert {:ok, meeting} = Create.execute(meeting_params, form_data)
-      assert meeting.uid =~ @uuid_v4
-    end
-
     test "inherits calendar and video settings from meeting type", %{
       user: user,
       form_data: form_data
@@ -334,6 +290,7 @@ defmodule Tymeslot.Bookings.CreateTest do
 
     test "ignores video_integration_id that does not belong to organizer", %{
       user: user,
+      meeting_type: meeting_type,
       form_data: form_data
     } do
       other_user = insert(:user)
@@ -346,16 +303,17 @@ defmodule Tymeslot.Bookings.CreateTest do
       meeting_params = %{
         date: Date.add(Date.utc_today(), 1),
         time: "11:00",
-        duration: "30min",
+        duration: "60min",
         user_timezone: "UTC",
         organizer_user_id: user.id,
+        meeting_type_id: meeting_type.id,
         video_integration_id: other_video_integration.id
       }
 
       assert {:ok, meeting} = Create.execute(meeting_params, form_data)
 
       assert meeting.video_integration_id == nil
-      assert meeting.meeting_type == "General Meeting"
+      assert meeting.meeting_type == meeting_type.name
     end
 
     test "fails when meeting type is inactive", %{
@@ -412,18 +370,6 @@ defmodule Tymeslot.Bookings.CreateTest do
       setup_booking_test()
     end
 
-    test "succeeds when calendar check times out", %{
-      meeting_params: meeting_params,
-      form_data: form_data
-    } do
-      # Mock calendar timeout
-      set_calendar_error(:timeout)
-
-      # Should succeed despite calendar error
-      assert {:ok, meeting} = Create.execute(meeting_params, form_data, with_video_room: true)
-      assert meeting.uid =~ @uuid_v4
-    end
-
     test "refuses when calendar check detects conflict", %{
       meeting_params: meeting_params,
       form_data: form_data
@@ -464,7 +410,7 @@ defmodule Tymeslot.Bookings.CreateTest do
       on_exit(fn -> :telemetry.detach("test-booking-created") end)
 
       assert {:ok, _meeting} = Create.execute(meeting_params, form_data)
-      assert_received {:telemetry, %{count: 1}, %{}}
+      assert_received {:telemetry, %{count: 1}, %{kind: :one_to_one, gate: :none}}
     end
   end
 
@@ -475,6 +421,7 @@ defmodule Tymeslot.Bookings.CreateTest do
 
     test "rejects booking when a required custom field answer is missing", %{
       user: user,
+      meeting_type: meeting_type,
       form_data: form_data
     } do
       set_calendar_empty()
@@ -491,9 +438,10 @@ defmodule Tymeslot.Bookings.CreateTest do
       meeting_params = %{
         date: Date.add(Date.utc_today(), 1),
         time: "15:00",
-        duration: "30min",
+        duration: "60min",
         user_timezone: "UTC",
         organizer_user_id: user.id,
+        meeting_type_id: meeting_type.id,
         custom_fields_snapshot: snapshot,
         # No answer provided for the required field
         custom_field_answers: %{}
@@ -511,6 +459,7 @@ defmodule Tymeslot.Bookings.CreateTest do
 
     test "accepts booking when all required custom field answers are present", %{
       user: user,
+      meeting_type: meeting_type,
       form_data: form_data
     } do
       set_calendar_empty()
@@ -526,10 +475,11 @@ defmodule Tymeslot.Bookings.CreateTest do
 
       meeting_params = %{
         date: Date.add(Date.utc_today(), 1),
-        time: "15:30",
-        duration: "30min",
+        time: "16:00",
+        duration: "60min",
         user_timezone: "UTC",
         organizer_user_id: user.id,
+        meeting_type_id: meeting_type.id,
         custom_fields_snapshot: snapshot,
         custom_field_answers: %{"field-1" => "Acme Corp"}
       }

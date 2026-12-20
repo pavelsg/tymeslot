@@ -92,7 +92,7 @@
           #
           {CredoChecks.ThinWrapperFunctions, [priority: :low]},
           {CredoChecks.EmptyFiles, [priority: :low]},
-          {CredoChecks.LargeModules, [priority: :low]},
+          {CredoChecks.LargeModules, [priority: :low, max_lines: 650, hard_max_lines: 750]},
           # Suggest ~p/url(~p) in appropriate contexts (conservative by default)
           {CredoChecks.Phoenix.UsePSigil, [priority: :low, mode: :moderate, ignore_tests?: true]},
           {CredoChecks.UseCoreInputs, []},
@@ -138,6 +138,7 @@
           {CredoChecks.Phoenix.RequireComponentAttrs, [priority: :high]},
           {CredoChecks.TestModuleTagRequired, [priority: :high]},
           {CredoChecks.TestGlobalConfigRequiresSync, [priority: :high]},
+          {CredoChecks.AppEnvAccessor, [priority: :high]},
           # Logger hygiene: violations are :low while being cleared; raise to :high after Phase 3-4
           {CredoChecks.NoStringInterpolationInLogger, [priority: :high]},
           {CredoChecks.NoMapMetadataInLogger, [priority: :high]},
@@ -145,6 +146,24 @@
           {CredoChecks.MigrationConstraintSafety, [priority: :high, enforce_after: "20260329"]},
           {CredoChecks.RepoCallBoundary, [priority: :normal]},
           {CredoChecks.WebLayerBoundary, [priority: :normal]},
+          {CredoChecks.WorkerCallBoundary, [priority: :normal]},
+          # Files that name the web layer on purpose:
+          # - reserved_paths.ex: no username may shadow a static path, and the
+          #   endpoint's own list is the only complete one.
+          # - url_builder.ex and secret_key_base.ex: the domain's one way to the
+          #   endpoint's address and to its secret.
+          # - auth/session.ex: disconnects a signed-out session's live sockets
+          #   through the endpoint's broadcast.
+          {CredoChecks.DomainLayerBoundary,
+           [
+             priority: :normal,
+             allowed: [
+               "lib/tymeslot/profiles/reserved_paths.ex",
+               "lib/tymeslot/utils/url_builder.ex",
+               "lib/tymeslot/security/secret_key_base.ex",
+               "lib/tymeslot/auth/session.ex"
+             ]
+           ]},
           {CredoChecks.RateLimiterBoundary, [priority: :normal]},
           {CredoChecks.ConnectionProbeBoundary, [priority: :normal]},
           {CredoChecks.ClockUsage,
@@ -154,12 +173,14 @@
                "/tymeslot/bookings/",
                "/tymeslot/availability/",
                "/tymeslot/security/",
+               "/tymeslot/account_limits/",
                "/tymeslot/integrations/shared/oauth/",
                # No trailing slash: also covers the top-level context module
                # beside the directory, which `String.contains?` would miss.
                "/tymeslot/analytics",
+               "/tymeslot/captcha",
+               "/tymeslot/credential_reencryption",
                "/tymeslot/integrations/health_check",
-               "/tymeslot_web/live/dashboard/calendar_grid/event_handlers/",
                "/tymeslot/free_busy",
                "/tymeslot/timezones/",
                # The directory only: `calendar_grid.ex` itself still reads the
@@ -187,6 +208,9 @@
           {CredoChecks.NoSwallowedException, [priority: :normal]},
           {CredoChecks.NoInlineCaldavList, [priority: :normal]},
           {CredoChecks.AttendeeNotificationsBoundary, []},
+          {CredoChecks.ContextDirection, [priority: :normal]},
+          # Infrastructure, security and utils name no domain context.
+          {CredoChecks.FoundationLayerBoundary, [priority: :normal]},
           # The block below mechanises rules that were previously enforced by
           # review alone. All are at zero findings and gated: they are
           # regression guards for failure modes this codebase has either
@@ -194,7 +218,11 @@
           # of them fails silently rather than raising.
           {CredoChecks.PhantomLiveCallback, [priority: :high]},
           {CredoChecks.PutFlashInLiveComponent, [priority: :normal]},
-          {CredoChecks.HttpClientBoundary, [priority: :normal]},
+          # The Stripe client talks to one fixed host with its own Req.Test
+          # stub, retry policy and timeouts; the wrapper's SSRF guard, body cap
+          # and shared test stub are for user-supplied destinations.
+          {CredoChecks.HttpClientBoundary,
+           [priority: :normal, allowed: ["lib/tymeslot/integrations/stripe/client.ex"]]},
           {CredoChecks.ProviderResponseBoundary,
            [
              priority: :normal,
@@ -206,6 +234,7 @@
           {CredoChecks.PreloadOrderThroughAssociation, [priority: :normal]},
           {CredoChecks.ObanQueueDeclared, [priority: :high]},
           {CredoChecks.TestGlobalStateRequiresSync, [priority: :high]},
+          {CredoChecks.TestSyncReasonRequired, [priority: :high]},
           {CredoChecks.MoxExpectRequiresVerify, [priority: :low]},
 
           #

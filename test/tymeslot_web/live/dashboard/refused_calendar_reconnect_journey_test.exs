@@ -7,7 +7,7 @@ defmodule TymeslotWeb.Dashboard.RefusedCalendarReconnectJourneyTest do
   flow and every one of those warnings goes away again.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   import Mox
   import Tymeslot.AuthTestHelpers
@@ -16,11 +16,10 @@ defmodule TymeslotWeb.Dashboard.RefusedCalendarReconnectJourneyTest do
   @moduletag :calendar
 
   alias Tymeslot.BookingTestHelpers
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar
+  alias Tymeslot.Integrations.Calendar.Reconnection
   alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Onboarding
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Test.CalDAVAccountStub
   alias Tymeslot.TestMocks
 
@@ -35,8 +34,6 @@ defmodule TymeslotWeb.Dashboard.RefusedCalendarReconnectJourneyTest do
   setup :verify_on_exit!
 
   setup %{conn: conn} do
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
     TestMocks.setup_all_mocks()
 
     %{user: user, profile: profile} =
@@ -99,14 +96,24 @@ defmodule TymeslotWeb.Dashboard.RefusedCalendarReconnectJourneyTest do
     params = %{"url" => @dav_url, "username" => "bob", "password" => "new-password"}
 
     assert {:ok, :needs_calendar_selection, payload} =
-             Calendar.reconnect_caldav_integration(user.id, integration.id, params)
+             Reconnection.reconnect_for_user(
+               user.id,
+               integration.id,
+               params,
+               recent_auth(user.id)
+             )
 
     assert [%{path: path}] = payload.calendars
 
     assert {:ok, %{needs_reauth: false}} =
-             Calendar.finalise_caldav_reconnect(user.id, integration.id, %{
-               payload: payload,
-               selected_paths: [path]
-             })
+             Reconnection.finalise_for_user(
+               user.id,
+               integration.id,
+               %{
+                 payload: payload,
+                 selected_paths: [path]
+               },
+               recent_auth(user.id)
+             )
   end
 end

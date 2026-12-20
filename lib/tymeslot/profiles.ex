@@ -9,6 +9,8 @@ defmodule Tymeslot.Profiles do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AbuseReports
+  alias Tymeslot.AppEnv
   alias Tymeslot.Availability
   alias Tymeslot.Availability.Schedules
   alias Tymeslot.MeetingTypes
@@ -17,7 +19,6 @@ defmodule Tymeslot.Profiles do
   alias Tymeslot.Profiles.OrganizerContext
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Profiles.ProfileSchema
-  alias Tymeslot.Profiles.ReservedPaths
   alias Tymeslot.Profiles.Scheduling
   alias Tymeslot.Profiles.Timezone
   alias Tymeslot.Profiles.Usernames
@@ -25,6 +26,7 @@ defmodule Tymeslot.Profiles do
   alias Tymeslot.Security.EncryptedString
   alias Tymeslot.Security.FieldValidators.UsernameValidator
   alias Tymeslot.Themes.Catalog
+  alias Tymeslot.Themes.Telemetry, as: ThemeTelemetry
 
   @type user_id :: pos_integer()
   @type username :: String.t()
@@ -35,7 +37,8 @@ defmodule Tymeslot.Profiles do
   @type uploaded_entry :: map()
   @type legal_links :: %{
           legal_notice_url: String.t() | nil,
-          privacy_policy_url: String.t() | nil
+          privacy_policy_url: String.t() | nil,
+          report_url: String.t() | nil
         }
   @type profile_settings :: %{
           timezone: timezone,
@@ -113,17 +116,28 @@ defmodule Tymeslot.Profiles do
   def create_profile(user_id) do
     result =
       Repo.transaction(fn ->
-        with {:ok, profile} <- ProfileQueries.insert_profile(user_id),
-             {:ok, _schedule} <- Schedules.create_default(profile.id) do
-          :ok = MeetingTypes.seed_default_meeting_types(user_id)
-          profile
-        else
+        case insert_with_defaults(user_id) do
+          {:ok, profile} -> profile
           {:error, %Ecto.Changeset{} = changeset} -> Repo.rollback(changeset)
           {:error, _reason} -> Repo.rollback(:failed_to_create_schedule)
         end
       end)
 
     settle_insert_race(result, user_id)
+  end
+
+  @doc """
+  The inserts behind `create_profile/1`, for a caller that runs them in a
+  transaction of its own and rolls it back on an error.
+  """
+  @spec insert_with_defaults(user_id, %{optional(:full_name) => String.t()}) ::
+          {:ok, profile} | {:error, term()}
+  def insert_with_defaults(user_id, attrs \\ %{}) do
+    with {:ok, profile} <- ProfileQueries.insert_profile(user_id, attrs),
+         {:ok, _schedule} <- Schedules.create_default(profile.id) do
+      :ok = MeetingTypes.seed_default_meeting_types(user_id)
+      {:ok, profile}
+    end
   end
 
   defp settle_insert_race({:error, %Ecto.Changeset{errors: errors}} = error, user_id) do
@@ -276,28 +290,25 @@ defmodule Tymeslot.Profiles do
   @spec update_booking_languages(profile, map()) :: result(profile)
   defdelegate update_booking_languages(profile, attrs), to: ProfileQueries
 
-  @doc "A changeset for the booking languages form."
-  @spec change_booking_languages(profile, map()) :: Ecto.Changeset.t()
-  def change_booking_languages(%ProfileSchema{} = profile, attrs \\ %{}),
-    do: ProfileSchema.booking_languages_changeset(profile, attrs)
-
   @doc """
-  The legal links a booking page shows. Each link is the organiser's own, else
-  the instance default (`:booking_legal_notice_url`, `:booking_privacy_policy_url`),
-  else `nil`. Always returns both keys; a `nil` profile yields the defaults.
-
-  The config is read at call time so runtime configuration takes effect.
+  The links at the foot of the organiser's public pages: each legal link is
+  the organiser's own, else the instance default (`:booking_legal_notice_url`,
+  `:booking_privacy_policy_url`), else `nil`, and `report_url` is
+  `Tymeslot.AbuseReports.page_report_url/1`'s. Always returns all three keys; a
+  `nil` profile yields the defaults and no report link. Config is read at
+  call time so runtime configuration takes effect.
   """
   @spec public_legal_links(profile | nil) :: legal_links()
   def public_legal_links(profile) do
     %{
       legal_notice_url: legal_link(profile, :legal_notice_url, :booking_legal_notice_url),
-      privacy_policy_url: legal_link(profile, :privacy_policy_url, :booking_privacy_policy_url)
+      privacy_policy_url: legal_link(profile, :privacy_policy_url, :booking_privacy_policy_url),
+      report_url: AbuseReports.page_report_url(profile)
     }
   end
 
   defp legal_link(profile, field, config_key),
-    do: (profile && Map.get(profile, field)) || Application.get_env(:tymeslot, config_key)
+    do: (profile && Map.get(profile, field)) || AppEnv.get_env(:tymeslot, config_key)
 
   @doc """
   Updates the full name for a profile.
@@ -444,12 +455,6 @@ defmodule Tymeslot.Profiles do
   @spec ensure_default_username(profile()) :: result(profile())
   defdelegate ensure_default_username(profile), to: Usernames, as: :ensure_default
 
-  @doc """
-  Returns a list of reserved paths.
-  """
-  @spec reserved_paths() :: [String.t()]
-  defdelegate reserved_paths, to: ReservedPaths, as: :list
-
   # --- Scheduling Preferences ---
 
   @doc """
@@ -550,9 +555,9 @@ defmodule Tymeslot.Profiles do
   Same precedence as `display_name/1`, for callers that hold a user rather
   than a profile (the email templates, for instance). `:profile` must be
   preloaded: raises `ArgumentError` when it is an
-  `Ecto.Association.NotLoaded` struct, since silently falling back to the
-  user's own name is indistinguishable from an email/password signup that
-  legitimately has none. Callers must fetch the user via a function that
+  `Ecto.Association.NotLoaded` struct, since a profile that is not loaded
+  would silently yield no name, which looks like an email/password signup
+  that legitimately has none. Callers must fetch the user via a function that
   preloads `:profile`, such as `Auth.UserQueries.get_user_with_profile/1`.
   """
   @spec user_display_name(map() | nil) :: String.t() | nil
@@ -587,8 +592,16 @@ defmodule Tymeslot.Profiles do
   @spec update_booking_theme(profile, term()) :: result(profile)
   def update_booking_theme(%ProfileSchema{} = profile, theme_id) do
     if Catalog.valid_id?(to_string(theme_id)),
-      do: ProfileQueries.update_theme(profile, %{booking_theme: theme_id}),
+      do: select_theme(profile, theme_id),
       else: {:error, "Invalid theme ID"}
+  end
+
+  defp select_theme(profile, theme_id) do
+    with {:ok, updated} = result <-
+           ProfileQueries.update_theme(profile, %{booking_theme: theme_id}) do
+      ThemeTelemetry.theme_selected(updated.booking_theme, :profile)
+      result
+    end
   end
 
   @doc """

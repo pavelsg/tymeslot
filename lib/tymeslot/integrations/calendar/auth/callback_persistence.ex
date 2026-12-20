@@ -9,11 +9,16 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
   shared, so a change to any of them reaches both.
   """
 
+  require Logger
+
+  alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.Orchestration.Workflows
   alias Tymeslot.Integrations.Calendar.Primary
   alias Tymeslot.Integrations.Shared.OAuth.AccountMatch
+  alias Tymeslot.Integrations.Telemetry
 
   @providers %{
     "google" => %{
@@ -32,7 +37,8 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
 
   @typedoc """
   The callback's result: the tokens, and the provider account they belong to
-  (nil when the provider's id token could not be read).
+  (nil when the provider's id token could not be read). Outlook also gives
+  the account's Microsoft tenant.
   """
   @type tokens :: %{
           required(:access_token) => String.t(),
@@ -41,6 +47,7 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
           required(:scope) => String.t() | nil,
           required(:provider_account_id) => String.t() | nil,
           required(:provider_account_email) => String.t() | nil,
+          optional(:provider_tenant_id) => String.t() | nil,
           optional(atom()) => term()
         }
 
@@ -67,6 +74,17 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
       provider_account_id: tokens.provider_account_id,
       provider_account_email: tokens.provider_account_email
     }
+
+    # Only a callback that read the tenant records it: one whose id token
+    # could not be read keeps the tenant already known.
+    token_attrs =
+      case tokens do
+        %{provider_tenant_id: tenant} when is_binary(tenant) ->
+          Map.put(token_attrs, :provider_tenant_id, tenant)
+
+        _no_tenant ->
+          token_attrs
+      end
 
     match(provider, user_id, integration_id, tokens.provider_account_id, token_attrs)
   end
@@ -118,7 +136,7 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
         base_url: base_url
       })
 
-    create_fn = fn -> Management.insert_integration(attrs) end
+    create_fn = fn -> insert_integration(attrs) end
 
     result =
       if is_binary(account_id) do
@@ -128,6 +146,14 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
       end
 
     with {:ok, integration} <- result, do: configure_if_unlisted(integration)
+  end
+
+  # A new integration is a calendar connected, whichever way it was added.
+  defp insert_integration(attrs) do
+    with {:ok, integration} = created <- Management.insert_integration(attrs) do
+      Telemetry.connected(:calendar, integration.provider)
+      created
+    end
   end
 
   # A deactivated integration for the same account is brought back rather
@@ -160,19 +186,54 @@ defmodule Tymeslot.Integrations.Calendar.CallbackPersistence do
   # before discovery goes to the network.
   defp reconnect(existing, token_attrs, discovery \\ :if_unlisted) do
     with {:ok, updated} <- Management.reconnect_integration(existing, token_attrs) do
-      discover(updated, discovery)
+      Telemetry.reconnected(:calendar, updated.provider)
+      discover(updated, discovery, scope_changed?(existing.oauth_scope, updated.oauth_scope))
     end
   end
 
   # A reactivated integration has been out of use for a while, so its
   # calendar list is read afresh; an active one only when it has none yet.
-  defp discover(integration, :always),
+  defp discover(integration, :always, _scope_changed?),
     do: Primary.discover_and_configure_calendars(integration)
 
-  defp discover(integration, :if_unlisted), do: configure_if_unlisted(integration)
+  defp discover(%{calendar_list: []} = integration, :if_unlisted, _scope_changed?),
+    do: configure_if_unlisted(integration)
+
+  # A reconnect that changes the grant can make calendars reachable that
+  # were not (Microsoft 365 calendars shared with the account, once the
+  # shared-calendars scope is granted). They are listed now, merged with the
+  # host's selection, rather than at the next manual refresh.
+  defp discover(integration, :if_unlisted, true), do: rediscover(integration)
+  defp discover(integration, :if_unlisted, false), do: {:ok, integration}
+
+  # A failed discovery leaves the reconnect, which has already succeeded,
+  # with the list it had.
+  defp rediscover(integration) do
+    case Workflows.update_integration_with_discovery(integration) do
+      {:ok, updated} ->
+        {:ok, updated}
+
+      {:error, reason} ->
+        Logger.warning("Calendar rediscovery failed after OAuth scope change",
+          provider: integration.provider,
+          reason: LogFormat.reason(reason)
+        )
+
+        {:ok, integration}
+    end
+  end
 
   defp configure_if_unlisted(%{calendar_list: []} = integration),
     do: Primary.discover_and_configure_calendars(integration)
 
   defp configure_if_unlisted(integration), do: {:ok, integration}
+
+  # Scopes are compared as sets of space-separated tokens, so a provider
+  # that reorders them is not a change; a scope never recorded before is,
+  # and a callback that reports none changes nothing.
+  defp scope_changed?(_old, nil), do: false
+  defp scope_changed?(nil, _new), do: true
+  defp scope_changed?(old, new), do: scope_set(old) != scope_set(new)
+
+  defp scope_set(scope), do: scope |> String.split() |> MapSet.new()
 end

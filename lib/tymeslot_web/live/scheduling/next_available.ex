@@ -2,10 +2,10 @@ defmodule TymeslotWeb.Live.Scheduling.NextAvailable do
   @moduledoc """
   Lands the booker on the first bookable day instead of an empty grid.
 
-  Entering the schedule step used to assign nothing but the current
-  month: `selected_date` stayed `nil`, so the booker faced a month of
-  greyed-out squares and had to hunt for a live one before a single time
-  appeared. Where the host was fully booked for the rest of the month
+  Entering the schedule step assigns only the current month, so
+  `selected_date` stays `nil` and the booker would face a month of
+  greyed-out squares, hunting for a live one before a single time
+  appears. Where the host was fully booked for the rest of the month
   that hunt failed silently — the grid renders an all-disabled month
   exactly the same way it renders a month nobody has looked at yet, and
   nothing on screen suggests pressing "next month" would help.
@@ -51,6 +51,7 @@ defmodule TymeslotWeb.Live.Scheduling.NextAvailable do
 
   alias Tymeslot.Utils.DateTimeUtils
   alias TymeslotWeb.Live.Scheduling.CalendarHelpers
+  alias TymeslotWeb.Live.Scheduling.CalendarNavigation
   alias TymeslotWeb.Themes.Shared.Journey.Progress
 
   require Logger
@@ -148,11 +149,10 @@ defmodule TymeslotWeb.Live.Scheduling.NextAvailable do
   # params never reach `handle_params/3`. A linked day outside the booking
   # window never gets this far: the schedule-step entry drops it.
   #
-  # A date is the only thing that counts as chosen. A reschedule used to be
-  # treated as one too, on the belief that its link carried a date; it does
-  # not — `PathHandlers.organizer_scheduling_path/1` builds
-  # `/:username?reschedule_meeting_uid=…` and nothing else — so the check only
-  # ever switched the landing off for the people most in need of it.
+  # A date is the only thing that counts as chosen. A reschedule link carries
+  # none (`PathHandlers.organizer_scheduling_path/1` builds
+  # `/:username?reschedule_meeting_uid=…` and nothing else), so a reschedule
+  # still gets the landing.
   defp explicitly_chosen?(socket) do
     socket.assigns[:selected_date] not in [nil, ""]
   end
@@ -291,9 +291,9 @@ defmodule TymeslotWeb.Live.Scheduling.NextAvailable do
   defp next_month(year, 12), do: {year + 1, 1}
   defp next_month(year, month), do: {year, month + 1}
 
-  # Mirrors CalendarNavigation.next_month_disabled?/4 — the search must stop
-  # where the forward arrow does, or it would land the booker on a month the
-  # UI refuses to navigate to.
+  # The forward month arrow's own test (`CalendarNavigation`), so the search
+  # stops exactly where the arrow does: never on a month the arrow refuses,
+  # and never short of one it still reaches.
   #
   # Reads the `:booking_window_days` assign rather than resolving the window
   # again. The window lives on the availability schedule a meeting type
@@ -305,8 +305,7 @@ defmodule TymeslotWeb.Live.Scheduling.NextAvailable do
   defp beyond_booking_window?(socket, year, month) do
     case socket.assigns[:booking_window_days] do
       days when is_integer(days) ->
-        max_booking_date = Date.add(today_for(socket), days)
-        Date.compare(Date.new!(year, month, 1), max_booking_date) != :lt
+        CalendarNavigation.month_beyond_window?(year, month, socket.assigns[:user_timezone], days)
 
       _absent ->
         true

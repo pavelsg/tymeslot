@@ -5,18 +5,19 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
 
   @moduletag :emails
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
   alias Tymeslot.EmailSending
   alias Tymeslot.EmailSending.Sender
-  alias Tymeslot.EmailSending.UserSmtpSettingsSchema
-  alias Tymeslot.Security.Encryption
+  alias Tymeslot.EmailSending.SendingIdentitySchema
+  alias Tymeslot.EmailSendingTestHelpers
 
   setup do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
+      custom_sender_enabled: true,
       email: [from_name: "Platform bookings", from_email: "bookings@platform.example"]
     )
 
@@ -26,7 +27,7 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
   describe "resolve_booking_sender/1" do
     test "feature-off legacy resources and configured users use the platform", %{owner: owner} do
       settings(owner)
-      with_config(:tymeslot, user_smtp_enabled: false)
+      with_config(:tymeslot, custom_sender_enabled: false)
 
       assert {:ok, %Sender{kind: :platform, owner_id: nil}} =
                EmailSending.resolve_booking_sender(%{attendee_email: "guest@example.com"})
@@ -41,10 +42,26 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
         assert {:error, :invalid_sender} = EmailSending.resolve_booking_sender(invalid)
       end
 
-      for invalid <- [nil, 0, -1, "1", 1.0, 9_223_372_036_854_775_808] do
+      assert {:error, :owner_not_found} =
+               EmailSending.resolve_booking_sender(%{attendee_email: "guest@example.com"})
+
+      for invalid <- [0, -1, "1", 1.0, 9_223_372_036_854_775_808] do
         assert {:error, :owner_not_found} =
                  EmailSending.resolve_booking_sender(%{organizer_user_id: invalid})
       end
+    end
+
+    test "a resource without an organizer sends from the platform" do
+      assert {:ok, sender} = EmailSending.resolve_booking_sender(%{organizer_user_id: nil})
+      assert sender == Sender.platform(nil)
+      assert %Sender{kind: :platform, owner_id: nil} = sender
+      assert sender.from_address == "bookings@platform.example"
+
+      assert {:ok, ^sender} =
+               EmailSending.resolve_booking_sender(%{
+                 organizer_user_id: nil,
+                 email_sender: sender
+               })
     end
 
     test "a deleted owner cannot resolve an old resource", %{owner: owner} do
@@ -212,9 +229,14 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
           tested_revision: 2,
           tested_at: DateTime.utc_now(),
           host: "smtp.changed.example",
-          username_encrypted: Encryption.encrypt("updated-login"),
-          password_encrypted: Encryption.encrypt("updated-password"),
           from_address: "updated@customer.example"
+        )
+        |> Changeset.change(
+          EmailSendingTestHelpers.encrypted_credentials(
+            %{original | host: "smtp.changed.example"},
+            "updated-login",
+            "updated-password"
+          )
         )
         |> Repo.update!()
 
@@ -291,11 +313,31 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
       assert {:error, :credentials_unavailable} = EmailSending.delivery_credentials(sender)
     end
 
+    # A row rewritten in the database, bypassing the changeset that clears
+    # credentials on a server change, must not send them to the new server.
+    test "credentials stop opening when the stored host or port is rewritten", %{owner: owner} do
+      stored = settings(owner)
+      assert {:ok, sender} = EmailSending.resolve_booking_sender(resource(owner))
+
+      assert {:ok, %{password: "smtp-password-secret"}} =
+               EmailSending.delivery_credentials(sender)
+
+      for rewrite <- [[host: "relay.attacker.example"], [port: 465, security: :implicit_tls]] do
+        stored |> Changeset.change(rewrite) |> Repo.update!()
+
+        assert {:error, :credentials_unavailable} = EmailSending.delivery_credentials(sender)
+
+        stored
+        |> Changeset.change(host: stored.host, port: 587, security: :starttls)
+        |> Repo.update!()
+      end
+    end
+
     test "disabling the feature during an execution fails custom delivery closed", %{owner: owner} do
       settings(owner)
       booking = resource(owner)
       assert {:ok, sender} = EmailSending.resolve_booking_sender(booking)
-      with_config(:tymeslot, user_smtp_enabled: false)
+      with_config(:tymeslot, custom_sender_enabled: false)
 
       assert {:ok, ^sender} =
                EmailSending.resolve_booking_sender(Map.put(booking, :email_sender, sender))
@@ -311,20 +353,22 @@ defmodule Tymeslot.EmailSending.SenderResolverTest do
   # Resolution does not test SMTP: seed the same tested-row invariants as the
   # settings lifecycle so these boundary tests need no network fixture.
   defp settings(owner, attrs \\ %{}) do
-    %UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.customer.example",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("smtp-login-secret"),
-      password_encrypted: Encryption.encrypt("smtp-password-secret"),
-      from_address: "bookings@customer.example",
-      from_name: "Customer bookings",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: DateTime.utc_now()
-    }
+    EmailSendingTestHelpers.put_credentials(
+      %SendingIdentitySchema{
+        user_id: owner.id,
+        host: "smtp.customer.example",
+        port: 587,
+        security: :starttls,
+        from_address: "bookings@customer.example",
+        from_name: "Customer bookings",
+        enabled: true,
+        revision: 1,
+        tested_revision: 1,
+        tested_at: DateTime.utc_now()
+      },
+      "smtp-login-secret",
+      "smtp-password-secret"
+    )
     |> struct!(attrs)
     |> Repo.insert!()
   end

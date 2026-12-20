@@ -2,11 +2,11 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
   @moduledoc """
   What to call a calendar failure, and what to tell the account owner about it.
 
-  Split from `ErrorHandler` because this is copy, not mechanism. Every function
-  here maps a category (and sometimes a provider) onto a sentence the account
-  owner reads, which means the module is almost entirely `dgettext/2` calls and
-  changes whenever the wording does. Keeping it apart leaves the handler free
-  to be about control flow.
+  The wording lives apart from `ErrorHandler`, which handles the mechanism.
+  Every function here maps a category (and sometimes a provider) onto a
+  sentence the account owner reads, which means the module is almost entirely
+  `dgettext/2` calls and changes whenever the wording does. Keeping it apart
+  leaves the handler free to be about control flow.
 
   `categorize_error/1` sits here rather than with the handler because the
   categories exist to select copy: they are the vocabulary the messages and
@@ -15,9 +15,24 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
-  @typedoc "Coarse buckets a calendar failure falls into."
+  alias Tymeslot.Integrations.Calendar.CalDAV.Family
+  alias Tymeslot.Integrations.Calendar.ProviderConfig
+
+  @typedoc """
+  Coarse buckets a calendar failure falls into. `:delegated_mailbox` is the one
+  bucket that belongs to a single input rather than the connection: another
+  person's mailbox, listed on an Exchange login, that the server refused or
+  does not have. The connection form shows it on that list.
+  """
   @type error_category ::
-          :auth | :network | :config | :permission | :rate_limit | :timeout | :unknown
+          :auth
+          | :network
+          | :config
+          | :permission
+          | :rate_limit
+          | :timeout
+          | :delegated_mailbox
+          | :unknown
 
   @typedoc "Calendar provider the failure came from."
   @type provider :: atom() | String.t()
@@ -83,10 +98,8 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
   def categorize_error(status) when is_integer(status) and status >= 500, do: :network
 
   # The CalDAV-family `t:Tymeslot.Integrations.Calendar.CalDAV.Base.error_reason/0`
-  # atoms, reached directly now that `validate_config/1` no longer runs its own
-  # network probe ahead of discovery — previously these were caught earlier by
-  # a provider's own `error_formatter`, which happened to embed a recognisable
-  # word ("password", "not found") in the string before it ever reached here.
+  # atoms, reached directly because `validate_config/1` runs no network probe
+  # of its own ahead of discovery, so nothing formats them into a string first.
   def categorize_error(:unauthorized), do: :auth
   def categorize_error(:forbidden), do: :permission
   def categorize_error(:not_found), do: :config
@@ -128,6 +141,17 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
   # beyond that something unexpected happened and the read was refused rather
   # than answered empty.
   def categorize_error(:no_mailbox_address), do: :config
+
+  # A mailbox delegated to an Exchange login that discovery could not open
+  # (`DelegatedMailboxes.unreachable/2`). Refused or missing, the owner fixes
+  # it on the list of mailboxes, which `specific_message/2` names it for. A
+  # response code other than those two carries no advice, so it is `:unknown`
+  # like any other.
+  def categorize_error({:delegated_mailbox_unreachable, _address, code})
+      when code in [:permission, :not_found],
+      do: :delegated_mailbox
+
+  def categorize_error({:delegated_mailbox_unreachable, _address, _code}), do: :unknown
 
   def categorize_error(_error), do: :unknown
 
@@ -218,9 +242,44 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
     )
   end
 
+  # A server the owner names themselves may be reachable only from their own
+  # network or over a VPN, and from outside it times out just as a slow one
+  # does. Retrying cannot fix that, so the message names the cause the owner
+  # can act on. Providers with a fixed address keep the category's wording.
+  def specific_message(:timeout, provider) do
+    if own_server?(provider) do
+      dgettext(
+        "integrations_calendar",
+        "%{provider} did not respond in time. If the server is only reachable from your organisation's network or over a VPN, Tymeslot cannot connect to it: ask your administrator to make its calendar address reachable from the internet. Otherwise the server may be busy, so try again in a few minutes.",
+        provider: format_provider_name(provider)
+      )
+    end
+  end
+
+  # A login may list several delegated mailboxes, so the copy names the one
+  # that failed: it is the only one whose owner has anything to do.
+  def specific_message({:delegated_mailbox_unreachable, address, :permission}, _provider) do
+    dgettext(
+      "integrations_calendar",
+      "Tymeslot could not open the calendar of %{address}: ask its owner to share it with you, or remove it.",
+      address: address
+    )
+  end
+
+  def specific_message({:delegated_mailbox_unreachable, address, :not_found}, _provider) do
+    dgettext("integrations_calendar", "There is no mailbox %{address} on this server.",
+      address: address
+    )
+  end
+
   def specific_message({:error, reason}, provider), do: specific_message(reason, provider)
 
   def specific_message(_error, _provider), do: nil
+
+  # Exchange is reached over EWS only on premises (Exchange Online is the
+  # Outlook provider), so its owner always enters the address of a server
+  # their organisation runs, the classic one sitting behind a VPN.
+  defp own_server?(provider), do: ProviderConfig.ews?(provider) or Family.own_server?(provider)
 
   @doc """
   Gets a user-friendly error message for a category and provider.
@@ -244,7 +303,9 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
           provider: provider_name
         )
 
-      :permission ->
+      # Every reason in `:delegated_mailbox` has a `specific_message/2`, which
+      # replaces this one; it reads as the refusal it most often is.
+      category when category in [:permission, :delegated_mailbox] ->
         dgettext(
           "integrations_calendar",
           "Access denied. You don't have permission to access this %{provider} resource",
@@ -371,6 +432,13 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
     )
   end
 
+  defp get_config_suggestion(:config, :exchange) do
+    dgettext(
+      "integrations_calendar",
+      "Check that the server address is correct. It usually ends in /EWS/Exchange.asmx"
+    )
+  end
+
   defp get_config_suggestion(:config, _provider) do
     dgettext(
       "integrations_calendar",
@@ -403,6 +471,8 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorMessages do
       :nextcloud -> "Nextcloud"
       :radicale -> "Radicale"
       :zimbra -> "Zimbra"
+      :baikal -> "Baikal"
+      :exchange -> "Exchange"
       :mailbox_org -> "mailbox.org"
       :apple -> "Apple iCloud"
       :google -> "Google Calendar"

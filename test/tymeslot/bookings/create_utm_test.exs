@@ -4,7 +4,7 @@ defmodule Tymeslot.Bookings.CreateUtmTest do
   `Tymeslot.Bookings.Create.execute/3`.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :bookings
 
   alias __MODULE__.MockCalendar
@@ -13,6 +13,7 @@ defmodule Tymeslot.Bookings.CreateUtmTest do
   alias Tymeslot.Repo
 
   import Tymeslot.AvailabilityTestHelpers
+  import Tymeslot.ConfigTestHelpers
 
   defmodule MockCalendar do
     @moduledoc """
@@ -59,18 +60,9 @@ defmodule Tymeslot.Bookings.CreateUtmTest do
   setup do
     {:ok, _pid} = MockCalendar.start_link()
 
-    original_module = Application.get_env(:tymeslot, :calendar_module)
-    Application.put_env(:tymeslot, :calendar_module, MockCalendar)
+    with_scoped_config(:tymeslot, :calendar_module, MockCalendar)
 
-    on_exit(fn ->
-      MockCalendar.stop()
-
-      if original_module do
-        Application.put_env(:tymeslot, :calendar_module, original_module)
-      else
-        Application.delete_env(:tymeslot, :calendar_module)
-      end
-    end)
+    on_exit(fn -> MockCalendar.stop() end)
 
     {:ok, ctx: build_executable_booking_context()}
   end
@@ -121,13 +113,15 @@ defmodule Tymeslot.Bookings.CreateUtmTest do
     # Tracking params are the subject here, so the host offers every hour of
     # every day and the schedule never refuses the booking.
     %{user: user} = create_always_bookable_profile(timezone: "America/New_York")
+    meeting_type = insert(:meeting_type, user: user, duration_minutes: 60)
 
     meeting_params = %{
       date: Date.add(Date.utc_today(), 1),
       time: "14:00",
       duration: "60min",
       user_timezone: "America/New_York",
-      organizer_user_id: user.id
+      organizer_user_id: user.id,
+      meeting_type_id: meeting_type.id
     }
 
     form_data = %{

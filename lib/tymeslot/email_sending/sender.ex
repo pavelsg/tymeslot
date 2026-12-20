@@ -7,11 +7,13 @@ defmodule Tymeslot.EmailSending.Sender do
   are fetched separately against the same owner, configuration ID and revision.
   """
 
+  alias Tymeslot.AppEnv
+
   @enforce_keys [:kind, :from_name, :from_address]
   defstruct [:kind, :owner_id, :settings_id, :revision, :from_name, :from_address]
 
   @type t :: %__MODULE__{
-          kind: :platform | :user_smtp,
+          kind: :platform | :custom_sender,
           owner_id: pos_integer() | nil,
           settings_id: pos_integer() | nil,
           revision: pos_integer() | nil,
@@ -22,7 +24,7 @@ defmodule Tymeslot.EmailSending.Sender do
   @doc "Snapshots the platform From identity for an optional booking owner."
   @spec platform(pos_integer() | nil) :: t()
   def platform(owner_id \\ nil) do
-    config = Application.get_env(:tymeslot, :email, [])
+    config = AppEnv.get_env(:tymeslot, :email, [])
 
     %__MODULE__{
       kind: :platform,
@@ -33,10 +35,10 @@ defmodule Tymeslot.EmailSending.Sender do
   end
 
   @doc "Snapshots the public identity and version of an enabled settings row."
-  @spec from_settings(Tymeslot.EmailSending.UserSmtpSettingsSchema.t()) :: t()
+  @spec from_settings(Tymeslot.EmailSending.SendingIdentitySchema.t()) :: t()
   def from_settings(settings) do
     %__MODULE__{
-      kind: :user_smtp,
+      kind: :custom_sender,
       owner_id: settings.user_id,
       settings_id: settings.id,
       revision: settings.revision,

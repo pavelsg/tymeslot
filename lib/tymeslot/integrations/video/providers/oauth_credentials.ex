@@ -1,12 +1,12 @@
 defmodule Tymeslot.Integrations.Video.Providers.OAuthCredentials do
   @moduledoc """
-  The credential shape shared by every video provider authenticated with a
-  bearer access token and a refresh token.
+  The config shared by every video provider authenticated with a bearer
+  access token and a refresh token.
 
-  Zoom and Google Meet carried byte-identical copies of both functions; Teams
-  genuinely differs, because it also threads a tenant and a Microsoft user id,
-  and keeps its own. A provider whose credentials are exactly an OAuth pair
-  should delegate here rather than restate the shape.
+  Zoom and Google Meet use it as is; Teams differs, because it also threads a
+  tenant and a Microsoft user id, and keeps its own. A provider whose
+  credentials are exactly an OAuth pair delegates here rather than restating
+  the shape.
   """
 
   @doc """
@@ -22,21 +22,6 @@ defmodule Tymeslot.Integrations.Video.Providers.OAuthCredentials do
       oauth_scope: integration.oauth_scope,
       integration_id: integration.id,
       user_id: integration.user_id
-    }
-  end
-
-  @doc """
-  Which credential fields exist and which encrypted column each is stored in.
-  """
-  @spec credential_spec() :: map()
-  def credential_spec do
-    %{
-      required: [],
-      credential_pairs: [
-        {:access_token, :access_token_encrypted},
-        {:refresh_token, :refresh_token_encrypted}
-      ],
-      url_fields: []
     }
   end
 end

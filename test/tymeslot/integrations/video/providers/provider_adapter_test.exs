@@ -1,13 +1,10 @@
 defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapterTest do
-  # Not async: the Zoom describes below dispatch through the real
-  # VideoCircuitBreaker, an application-wide singleton keyed by provider, so
-  # this module needs to run with nothing else concurrently tripping it.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   @moduletag :integrations
 
   import Mox
   alias Tymeslot.HTTPClientMock
-  alias Tymeslot.Infrastructure.VideoCircuitBreaker
+  alias Tymeslot.Integrations.Video.CircuitBreaker, as: VideoCircuitBreaker
   alias Tymeslot.Integrations.Video.MeetingContext
   alias Tymeslot.Integrations.Video.Providers.JitsiProvider
   alias Tymeslot.Integrations.Video.Providers.MiroTalkProvider

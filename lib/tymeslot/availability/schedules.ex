@@ -16,12 +16,14 @@ defmodule Tymeslot.Availability.Schedules do
   alias Tymeslot.Availability.AvailabilityScheduleQueries
   alias Tymeslot.Availability.AvailabilityScheduleSchema
   alias Tymeslot.Availability.Breaks
+  alias Tymeslot.Availability.Telemetry
   alias Tymeslot.Availability.WeeklyAvailabilityQueries
   alias Tymeslot.MeetingTypes.MeetingTypeQueries
   alias Tymeslot.MeetingTypes.OfferedTimes
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Repo
+  alias Tymeslot.Utils.TextLength
   alias Tymeslot.Utils.TimeRange
   alias Tymeslot.Validation.Constraints
 
@@ -63,16 +65,13 @@ defmodule Tymeslot.Availability.Schedules do
 
   @doc """
   Creates the profile's default schedule and seeds its seven weekday rows.
-
-  Accepts an optional repo so profile creation can run it inside the surrounding
-  transaction.
   """
-  @spec create_default(integer(), Ecto.Repo.t()) :: result()
-  def create_default(profile_id, repo \\ Repo) do
+  @spec create_default(integer()) :: result()
+  def create_default(profile_id) do
     attrs = %{profile_id: profile_id, name: @default_schedule_name, is_default: true}
 
-    with {:ok, schedule} <- AvailabilityScheduleQueries.insert(attrs, repo),
-         {:ok, _count} <- WeeklyAvailabilityQueries.create_default_weekly_days(schedule.id, repo) do
+    with {:ok, schedule} <- AvailabilityScheduleQueries.insert(attrs),
+         {:ok, _count} <- WeeklyAvailabilityQueries.create_default_weekly_days(schedule.id) do
       {:ok, schedule}
     end
   end
@@ -103,17 +102,20 @@ defmodule Tymeslot.Availability.Schedules do
       |> normalise_attrs()
       |> Map.merge(%{profile_id: profile_id, is_default: false})
 
-    Repo.transaction(fn ->
-      # Counted inside the transaction so two concurrent creates cannot both
-      # read a count below the cap and each insert past it.
-      with :ok <- check_limit(profile_id),
-           {:ok, schedule} <- AvailabilityScheduleQueries.insert(attrs),
-           {:ok, _count} <- WeeklyAvailabilityQueries.create_default_weekly_days(schedule.id) do
-        schedule
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
+    result =
+      Repo.transaction(fn ->
+        # Counted inside the transaction so two concurrent creates cannot both
+        # read a count below the cap and each insert past it.
+        with :ok <- check_limit(profile_id),
+             {:ok, schedule} <- AvailabilityScheduleQueries.insert(attrs),
+             {:ok, _count} <- WeeklyAvailabilityQueries.create_default_weekly_days(schedule.id) do
+          schedule
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    Telemetry.configured(result, :schedule_created)
   end
 
   @doc """
@@ -185,7 +187,7 @@ defmodule Tymeslot.Availability.Schedules do
         end
       end)
 
-    invalidate_cache(copy, source)
+    copy |> invalidate_cache(source) |> Telemetry.configured(:schedule_duplicated)
   end
 
   @doc """
@@ -461,7 +463,7 @@ defmodule Tymeslot.Availability.Schedules do
     suffix = " " <> copy_suffix(number)
     max = AvailabilityScheduleSchema.name_max_length()
 
-    String.slice(name, 0, max - String.length(suffix)) <> suffix
+    TextLength.cut(name, max - TextLength.count(suffix)) <> suffix
   end
 
   defp copy_suffix(1), do: dgettext("dashboard_availability", "(copy)")

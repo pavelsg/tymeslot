@@ -1,9 +1,9 @@
 defmodule Tymeslot.Integrations.Calendar.CalDAV.Provider do
   @moduledoc """
-  Refactored CalDAV calendar provider using the shared base module.
+  The generic CalDAV calendar provider.
 
-  This is a cleaner implementation that delegates common CalDAV operations
-  to the base module and focuses only on provider-specific configuration.
+  It delegates common CalDAV operations to the shared base module and
+  handles only provider-specific configuration.
 
   The provider automatically detects known CalDAV server types (Radicale,
   Nextcloud, ownCloud, Baikal, SabreDAV) and adjusts path structures
@@ -28,11 +28,6 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Provider do
 
   @impl Tymeslot.Integrations.Calendar.Provider
   def connection_test_bucket, do: :caldav
-
-  @doc "Returns the component module that renders the CalDAV-family configuration form"
-  @spec setup_component() :: module()
-  def setup_component,
-    do: TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyConfig
 
   @impl Tymeslot.Integrations.Calendar.Provider
   def config_schema do
@@ -79,7 +74,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Provider do
     base_url = MapKeys.get(config, :base_url)
 
     # Auto-detect server type and use detected type for proper path construction
-    detected_provider = client_provider(base_url)
+    detected_provider = ServerDetector.client_provider(base_url)
 
     common_config = %{
       base_url: if(is_binary(base_url), do: CaldavCommon.normalize_url(base_url), else: nil),
@@ -88,44 +83,13 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Provider do
       calendar_paths: MapKeys.get(config, :calendar_paths) || [],
       writable_calendar_paths: MapKeys.get(config, :writable_calendar_paths),
       free_busy_paths: MapKeys.get(config, :free_busy_paths),
-      skip_breaker: MapKeys.get(config, :skip_breaker) || false
+      skip_breaker: MapKeys.get(config, :skip_breaker) || false,
+      calendar_integration_id: MapKeys.get(config, :calendar_integration_id),
+      known_calendars: MapKeys.get(config, :known_calendars)
     }
 
     CaldavCommon.build_client(common_config, provider: detected_provider)
   end
-
-  @doc """
-  The provider a client for a server at `base_url` carries: the server type
-  detected from the URL (`/remote.php/dav` is Nextcloud, for one), or plain
-  `:caldav` for a server nothing identifies.
-
-  The client's calls run through a host breaker keyed by this provider, so
-  this is also how that breaker is found again; see
-  `CalendarCircuitBreaker.breaker_key/2`.
-  """
-  @spec client_provider(String.t() | nil) :: atom()
-  def client_provider(base_url) when is_binary(base_url) do
-    case ServerDetector.detect_from_url(base_url) do
-      # Use detected server types for proper path handling
-      server_type
-      when server_type in [
-             :radicale,
-             :nextcloud,
-             :owncloud,
-             :baikal,
-             :baikal_legacy,
-             :sabredav,
-             :zimbra
-           ] ->
-        server_type
-
-      # Fall back to generic caldav for unknown servers
-      _other ->
-        :caldav
-    end
-  end
-
-  def client_provider(_base_url), do: :caldav
 
   @doc """
   Tests connection to the CalDAV server.
@@ -165,7 +129,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Provider do
       base_url: integration.base_url,
       username: integration.username,
       password: integration.password,
-      calendar_paths: integration.calendar_paths
+      calendar_paths: integration.calendar_paths,
+      known_calendars: integration.calendar_list
     }
 
     # Pure I/O — rate limiting and caching this call is the caller's job

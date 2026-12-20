@@ -7,7 +7,7 @@ defmodule TymeslotWeb.Live.Themes.ScrollPaidReturnTest do
   as the moments before it; a paid one shows the confirmation. The setup is
   `embed_paid_booking_test.exs`'s.
   """
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :bookings
   @moduletag :payments
@@ -20,9 +20,8 @@ defmodule TymeslotWeb.Live.Themes.ScrollPaidReturnTest do
   import Tymeslot.JourneyFixtureHelpers
 
   alias Tymeslot.CalendarMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
   alias Tymeslot.TestMocks
   alias TymeslotWeb.BookingDriver
 
@@ -32,10 +31,8 @@ defmodule TymeslotWeb.Live.Themes.ScrollPaidReturnTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       meeting_payments_enabled: true,
       payment_application_fee_bp: 50
@@ -70,9 +67,11 @@ defmodule TymeslotWeb.Live.Themes.ScrollPaidReturnTest do
   # Books in an embed up to the awaiting-payment outcome; returns the view
   # and the meeting's id.
   defp book_and_await_payment(conn, profile) do
-    expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-      {:ok, %{id: "cs_scroll", url: "https://checkout.stripe.com/cs_scroll"}}
-    end)
+    StripeStub.expect(
+      :create_checkout_session,
+      1,
+      StripeStubResponses.checkout_session("cs_scroll", "https://checkout.stripe.com/cs_scroll")
+    )
 
     conn = put_req_header(conn, "referer", "https://embedder.test/page")
     {:ok, view, _html} = live(conn, "/#{profile.username}?embed=1&timezone=UTC")

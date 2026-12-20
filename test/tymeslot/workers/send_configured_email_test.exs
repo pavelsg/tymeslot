@@ -1,8 +1,8 @@
 defmodule Tymeslot.Workers.SendConfiguredEmailTest do
   @moduledoc """
-  An email a payment webhook enqueues waits out an open mail circuit (the
-  job snoozes, spending no attempt) and goes out once it closes, instead of
-  being dropped as it was when the webhook sent it inline.
+  An email built by a template the deployment configures waits out an open
+  mail circuit (the job snoozes, spending no attempt) and goes out once it
+  closes. Only the templates the deployment lists are ever applied.
   """
 
   # async: false: the template, the mailer adapter and the email circuit
@@ -13,18 +13,23 @@ defmodule Tymeslot.Workers.SendConfiguredEmailTest do
   import ExUnit.CaptureLog
   import Tymeslot.AdminAlertsCaptureHelpers
   import Tymeslot.ConfigTestHelpers
+  import Tymeslot.Test.DirectEmailSends
 
-  @moduletag :payments
   @moduletag :emails
+  @moduletag sync: [:mailbox, :app_env]
 
+  alias Config.Reader
   alias Swoosh.Email
   alias Tymeslot.Emails.Delivery
   alias Tymeslot.Emails.EmailService
   alias Tymeslot.Infrastructure.CircuitBreaker
   alias Tymeslot.Infrastructure.CircuitBreakerSupervisor
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Test.FailingMailerAdapter
-  alias Tymeslot.Workers.DeliveryClaims
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.SendConfiguredEmail
+
+  @config_path Path.expand("../../../config/config.exs", __DIR__)
 
   defmodule Template do
     @moduledoc false
@@ -53,6 +58,9 @@ defmodule Tymeslot.Workers.SendConfiguredEmailTest do
       )
     end
   end
+
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
   setup do
     setup_config(:tymeslot, :test_configured_notice_template, Template)
@@ -100,7 +108,42 @@ defmodule Tymeslot.Workers.SendConfiguredEmailTest do
     refute_received {:email, _again}
   end
 
-  test "sends to an address, as the dispute alerts do" do
+  test "reports a snooze, a delivery and a discard under the worker's own action",
+       %{breaker: breaker} do
+    ref = TelemetryCapture.attach([[:tymeslot, :email, :job]])
+
+    :ok =
+      SendConfiguredEmail.enqueue(
+        :test_configured_notice_template,
+        :notice,
+        {:address, "ops@example.com"},
+        [%{"amount" => 3}]
+      )
+
+    [job] = all_enqueued(worker: SendConfiguredEmail)
+    open_breaker(breaker)
+
+    assert {:snooze, _seconds} = quietly(fn -> run_attempt(job) end)
+
+    assert_received {[:tymeslot, :email, :job], ^ref, %{count: 1},
+                     %{action: "send_configured_email", result: :snoozed}}
+
+    CircuitBreaker.reset(breaker)
+    assert :ok = run_attempt(job)
+
+    assert_received {[:tymeslot, :email, :job], ^ref, %{count: 1},
+                     %{action: "send_configured_email", result: :delivered}}
+
+    discarded = job_for(%{"template_key" => "no_such_template", "template_fun" => "notice"})
+
+    assert {:discard, "template not allowed"} =
+             quietly(fn -> SendConfiguredEmail.perform(discarded) end)
+
+    assert_received {[:tymeslot, :email, :job], ^ref, %{count: 1},
+                     %{action: "send_configured_email", result: :discarded}}
+  end
+
+  test "sends to an address" do
     :ok =
       SendConfiguredEmail.enqueue(
         :test_configured_notice_template,
@@ -213,15 +256,31 @@ defmodule Tymeslot.Workers.SendConfiguredEmailTest do
     assert all_enqueued(worker: SendConfiguredEmail) == []
   end
 
-  test "an extra entry naming a built-in template key is refused, not merged" do
-    setup_config(:tymeslot, :extra_configured_email_templates, %{
-      refund_processed_template: [:refund_processed_email, :halt]
-    })
+  test "a deployment that lists no templates has every one refused, at enqueue and in the job" do
+    Application.delete_env(:tymeslot, :extra_configured_email_templates)
 
-    assert {:error, {:extra_configured_email_template_is_built_in, :refund_processed_template}} =
-             quietly(fn ->
-               SendConfiguredEmail.enqueue(:refund_processed_template, :halt, {:user, 1}, [])
-             end)
+    assert {:error, {:template_not_allowed, :test_configured_notice_template, :notice}} =
+             SendConfiguredEmail.enqueue(
+               :test_configured_notice_template,
+               :notice,
+               {:address, "ops@example.com"},
+               [%{"amount" => 1}]
+             )
+
+    job =
+      job_for(%{"template_key" => "test_configured_notice_template", "template_fun" => "notice"})
+
+    assert {:discard, "template not allowed"} =
+             quietly(fn -> SendConfiguredEmail.perform(job) end)
+
+    assert all_enqueued(worker: SendConfiguredEmail) == []
+    refute_received {:email, _sent}
+  end
+
+  test "the configuration Core ships lists no templates" do
+    shipped = Reader.read!(@config_path, env: :prod)[:tymeslot]
+
+    assert shipped[:extra_configured_email_templates] == %{}
   end
 
   test "a user deleted before the job runs discards it" do

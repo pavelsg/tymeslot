@@ -20,10 +20,11 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.CircuitBreakerTest do
 
   @moduletag :integrations
   @moduletag :calendar
+  @moduletag sync: [:breaker, :app_env]
 
   alias Plug.Conn
   alias Req.Test, as: ReqTest
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Exchange.Client
 
   @find_folder "<m:FindFolder/>"

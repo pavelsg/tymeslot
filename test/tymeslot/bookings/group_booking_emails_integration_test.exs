@@ -15,7 +15,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
   on the arguments handed to the mock.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :bookings
 
@@ -46,7 +46,12 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
       {:ok, []}
     end)
 
-    user = insert(:user, email: "organizer@example.com", name: "Test Organizer")
+    user =
+      insert(:user,
+        email: "organizer-group-booking-emails-integration@example.com",
+        name: "Test Organizer"
+      )
+
     profile = insert(:profile, user: user, timezone: "America/New_York")
     open_schedule_for(profile)
 
@@ -129,7 +134,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     expect(EmailServiceMock, :send_seat_update_to_organizer, fn :booked,
                                                                 organizer_email,
                                                                 details ->
-      assert organizer_email == "organizer@example.com"
+      assert organizer_email == "organizer-group-booking-emails-integration@example.com"
       assert details.attendee_name == "Second Booker"
       assert details.attendee_email == "second@example.com"
       assert details.attendee_message == "Count me in"
@@ -193,7 +198,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
 
     expect(EmailServiceMock, :send_appointment_reminder_to_organizer, fn organizer_email,
                                                                          details ->
-      assert organizer_email == "organizer@example.com"
+      assert organizer_email == "organizer-group-booking-emails-integration@example.com"
       assert details.attendee_name == "2 participants"
       # The public links to manage a booking are refused for a group meeting.
       assert details.cancel_url == nil
@@ -205,6 +210,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_reminder_emails",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "reminder_value" => 30,
                "reminder_unit" => "minutes"
@@ -242,6 +248,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_seat_reminder",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "participant_id" => first_id,
                "reminder_value" => 30,
@@ -258,6 +265,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_seat_reminder",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "participant_id" => second_id,
                "reminder_value" => 30,

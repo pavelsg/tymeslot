@@ -220,23 +220,6 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsTest do
       assert Repo.reload!(profile).avatar == nil
     end
 
-    test "does not show error when no files are provided on submit (auto-upload fallback)", %{
-      conn: conn
-    } do
-      {:ok, view, _html} = live(conn, ~p"/dashboard/settings")
-
-      # Submit without any file selected
-      view
-      |> form("#avatar-upload-form", %{})
-      |> render_submit()
-
-      # Wait for message processing
-      render(view)
-
-      # Should NOT show "No file was uploaded" anymore as we silently ignore empty results
-      refute render(view) =~ "No file was uploaded"
-    end
-
     test "fails with invalid file type", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/dashboard/settings")
 
@@ -344,10 +327,26 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsTest do
       |> form("#display-name-form", %{full_name: "New Display Name"})
       |> render_change()
 
-      assert render(view) =~ "Display name updated"
+      assert has_element?(
+               view,
+               "#display-name-form-status[data-autosave-status='saved']",
+               "Saved"
+             )
+
+      assert_push_event(view, "autosave:clean", %{id: "display-name-form"})
 
       updated_profile = Repo.reload!(profile)
       assert updated_profile.full_name == "New Display Name"
+    end
+
+    test "Enter in the field saves the name", %{conn: conn, profile: profile} do
+      {:ok, view, _html} = live(conn, ~p"/dashboard/settings")
+
+      view
+      |> form("#display-name-form", %{full_name: "Entered Name"})
+      |> render_submit()
+
+      assert Repo.reload!(profile).full_name == "Entered Name"
     end
 
     test "shows error for invalid display name", %{conn: conn} do
@@ -361,9 +360,13 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsTest do
       |> render_change()
 
       assert render(view) =~ "too long"
+      refute_push_event(view, "autosave:clean", %{id: "display-name-form"})
     end
 
-    test "does not flash when display name is unchanged", %{conn: conn, profile: profile} do
+    test "does not report a save when display name is unchanged", %{
+      conn: conn,
+      profile: profile
+    } do
       # Set a known name first
       profile = Repo.update!(Changeset.change(profile, full_name: "Existing Name"))
 
@@ -374,7 +377,8 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsTest do
       |> form("#display-name-form", %{full_name: profile.full_name})
       |> render_change()
 
-      refute render(view) =~ "Display name updated"
+      refute has_element?(view, "#display-name-form-status[data-autosave-status='saved']")
+      assert_push_event(view, "autosave:clean", %{id: "display-name-form"})
     end
 
     test "clears display name when empty string is entered", %{conn: conn, profile: profile} do

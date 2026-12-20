@@ -2,8 +2,9 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
   @moduledoc """
   Finds and scrubs the personal data invitees give a host, across every table
   that holds it: meetings, group seats, guests, poll participants, the
-  invitees a draft poll holds, invitation links, booking payments and the
-  outgoing delivery logs.
+  invitees a draft poll holds, invitation links, booking payments, booking
+  series and the outgoing delivery logs. Seat holds are cleared by
+  `Tymeslot.InviteeData.SeatHoldErasureQueries`.
 
   Pure data access. Which rows are scrubbed, and when, is decided by
   `Tymeslot.InviteeData`.
@@ -20,12 +21,15 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
 
   import Ecto.Query
 
+  alias Tymeslot.BookingSeries.SeriesSchema, as: Series
   alias Tymeslot.Invitations.InvitationSchema, as: Invitation
+  alias Tymeslot.InviteeData.SeatHoldErasureQueries
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
   alias Tymeslot.Meetings.GuestSchema, as: Guest
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Meetings.ParticipantSchema, as: Participant
+  alias Tymeslot.Meetings.SeatHoldSchema, as: SeatHold
   alias Tymeslot.Polls.PollParticipantSchema, as: PollParticipant
   alias Tymeslot.Polls.PollSchema, as: Poll
   alias Tymeslot.Polls.PollTimeSlotSchema, as: PollTimeSlot
@@ -35,6 +39,13 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
   alias Tymeslot.Webhooks.WebhookDeliverySchema
 
   @erased_suffix "@erased.invalid"
+
+  @doc """
+  The domain of the placeholder address a scrubbed row takes, the reserved
+  `.invalid` one.
+  """
+  @spec erased_suffix() :: String.t()
+  def erased_suffix, do: @erased_suffix
 
   # The title a booking is given names the invitee ("Intro call with Ada"), so
   # a scrubbed meeting falls back to its meeting type's name.
@@ -49,16 +60,30 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
 
   @doc """
   The uids of meetings still to take place that `email` is booked into, as
-  the booker, a group seat or a guest.
+  the booker, a group seat or a guest, or is named on, as booker or guest, a
+  held seat hold still inside its window (an open checkout): one whose
+  `expires_at` is not before `hold_cutoff`
+  (`Tymeslot.Meetings.SeatHolds.overdue_cutoff/1`). A hold held past it is
+  one whose payment outcome never reached it, which must not keep the
+  person's data until the meeting ends;
+  `SeatHoldErasureQueries.scrub_held_for_email/3` clears it.
+
+  A booking still held for email confirmation is left out, whether a
+  one-to-one booking or a group seat, on a held slot or a live one: the
+  organiser must not learn of it before it is confirmed, and it may never be.
+  An open checkout counts on any slot it holds, a slot held for another
+  booker's confirmation included.
   """
-  @spec upcoming_meeting_uids(String.t(), scope(), DateTime.t()) :: [String.t()]
-  def upcoming_meeting_uids(email, scope, %DateTime{} = now) do
+  @spec upcoming_meeting_uids(String.t(), scope(), DateTime.t(), DateTime.t()) :: [String.t()]
+  def upcoming_meeting_uids(email, scope, %DateTime{} = now, %DateTime{} = hold_cutoff) do
     booked = from(m in Meeting, where: fragment("lower(?)", m.attendee_email) == ^email)
 
     seated =
       from(m in Meeting,
         join: p in Participant,
-        on: p.meeting_id == m.id and is_nil(p.cancelled_at),
+        on:
+          p.meeting_id == m.id and is_nil(p.cancelled_at) and
+            (is_nil(p.verification_deadline_at) or not is_nil(p.email_verified_at)),
         where: fragment("lower(?)", p.email) == ^email
       )
 
@@ -69,7 +94,17 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
         where: fragment("lower(?)", g.email) == ^email
       )
 
+    paying =
+      from(m in Meeting,
+        join: h in SeatHold,
+        as: :hold,
+        on: h.meeting_id == m.id and h.status == :held and h.expires_at >= ^hold_cutoff,
+        where: ^SeatHoldErasureQueries.hold_names_email(email)
+      )
+
     [booked, seated, invited]
+    |> Enum.map(&MeetingState.where_not_awaiting_verification/1)
+    |> Enum.concat([paying])
     |> Enum.flat_map(fn query ->
       query
       |> where([m], m.end_time > ^now)
@@ -79,6 +114,34 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
       |> Repo.all()
     end)
     |> Enum.uniq()
+  end
+
+  @doc "The meetings `email` booked as the attendee that are still held for email confirmation."
+  @spec held_meetings_for_attendee(String.t(), scope()) :: [Meeting.t()]
+  def held_meetings_for_attendee(email, scope) do
+    from(m in Meeting, where: fragment("lower(?)", m.attendee_email) == ^email)
+    |> MeetingState.where_awaiting_verification()
+    |> scope_meetings(scope)
+    |> Repo.all()
+  end
+
+  @doc """
+  The group seats taken under `email` that are still held for email
+  confirmation, ordered by slot so that releasing them locks the slots in a
+  stable order.
+  """
+  @spec held_seats_for_email(String.t(), scope()) :: [Participant.t()]
+  def held_seats_for_email(email, scope) do
+    from(p in Participant,
+      join: m in assoc(p, :meeting),
+      as: :meeting,
+      where:
+        fragment("lower(?)", p.email) == ^email and is_nil(p.cancelled_at) and
+          not is_nil(p.verification_deadline_at) and is_nil(p.email_verified_at),
+      order_by: [p.meeting_id, p.id]
+    )
+    |> scope_joined_meeting(scope)
+    |> Repo.all()
   end
 
   @doc "Ids of the meetings `email` booked as the attendee."
@@ -183,7 +246,9 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
   message and answers, the reasons exchanged on cancelling or declining, the
   notification snapshot that lists attendee addresses, and the tracking
   identifiers. The title, which names the attendee, becomes the meeting
-  type's name, and a phone location, which carries their number, is cleared.
+  type's name. A phone location, which carries their number, is cleared, and
+  so are the attendees' translated copies of the booking's texts, which
+  repeat it.
 
   Pass `erased_at:` to also mark the meeting as fully scrubbed for the
   retention purge.
@@ -200,6 +265,8 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
             title: fragment("coalesce(?, ?)", m.meeting_type, ^@fallback_title),
             summary: fragment("coalesce(?, ?)", m.meeting_type, ^@fallback_title),
             location: fragment("CASE WHEN ? IS NULL THEN ? END", m.attendee_phone, m.location),
+            attendee_texts:
+              fragment("CASE WHEN ? IS NULL THEN ? END", m.attendee_phone, m.attendee_texts),
             attendee_name: nil,
             attendee_email: nil,
             attendee_phone: nil,
@@ -219,6 +286,80 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
       )
 
     Repo.update_all(query, [])
+  end
+
+  @doc """
+  Clears the booker's name and email on the booking series `email` booked,
+  within `scope`, and marks each as erased. The series' sessions are the
+  person's own bookings, erased with it.
+  """
+  @spec scrub_series_for_email(String.t(), scope(), DateTime.t()) :: {non_neg_integer(), nil}
+  def scrub_series_for_email(email, scope, %DateTime{} = now) do
+    from(s in Series, where: fragment("lower(?)", s.attendee_email) == ^email)
+    |> scope_series(scope)
+    |> scrub_series(now)
+  end
+
+  @doc """
+  Clears the booker's name and email on the series that the meetings `ids`
+  (or seats on them) belong to, once every session of the series is erased
+  (`invitee_data_erased_at` on its meeting), and marks each as erased. Run
+  after the meetings are scrubbed, in the same transaction, so the last
+  session to age out takes its series with it.
+  """
+  @spec scrub_finished_series([binary()], DateTime.t()) :: {non_neg_integer(), nil}
+  def scrub_finished_series(meeting_ids, %DateTime{} = now),
+    do: meeting_ids |> finished_series() |> scrub_series(now)
+
+  # The series the meetings `ids` (or seats on them) belong to whose every
+  # session is erased.
+  defp finished_series(meeting_ids) do
+    booked =
+      from(m in Meeting,
+        where: m.id in ^meeting_ids and not is_nil(m.series_id),
+        select: m.series_id
+      )
+
+    seated =
+      from(p in Participant,
+        where: p.meeting_id in ^meeting_ids and not is_nil(p.series_id),
+        select: p.series_id
+      )
+
+    unerased_meeting =
+      from(m in Meeting,
+        where: m.series_id == parent_as(:series).id and is_nil(m.invitee_data_erased_at),
+        select: 1
+      )
+
+    unerased_seat =
+      from(p in Participant,
+        join: m in assoc(p, :meeting),
+        where: p.series_id == parent_as(:series).id and is_nil(m.invitee_data_erased_at),
+        select: 1
+      )
+
+    from(s in Series,
+      as: :series,
+      where: s.id in subquery(booked) or s.id in subquery(seated),
+      where: not exists(unerased_meeting) and not exists(unerased_seat)
+    )
+  end
+
+  # The name and email cannot be null, so they take the placeholder a seat's
+  # do. A series already erased is left as it is.
+  defp scrub_series(query, now) do
+    query
+    |> where([s], is_nil(s.invitee_data_erased_at))
+    |> update([s],
+      set: [
+        attendee_name: "",
+        attendee_email: fragment("'erased-' || ?::text || ?", s.id, ^@erased_suffix),
+        invitee_data_erased_at: ^now,
+        updated_at: ^now
+      ]
+    )
+    |> Repo.update_all([])
   end
 
   @doc "Clears the group seats selected by `rows`, keeping each seat."
@@ -285,6 +426,10 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
   Clears the attendee's name and email on booking payments, selected by the
   meetings they paid for or by `email` within `scope`. The payment itself is
   kept for its statutory period (`Tymeslot.MeetingPayments.DataRetention`).
+
+  Selected by meetings, a series payment is cleared only once every session
+  of its series is erased, as its series is (`scrub_finished_series/2`): run
+  it after the meetings are scrubbed, in the same transaction.
   """
   @spec scrub_booking_payments(
           {:meetings, [binary()]} | {:email, String.t(), scope()},
@@ -416,7 +561,14 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
   defp select_rows(query, {:ids, ids}), do: where(query, [r], r.id in ^ids)
   defp select_rows(query, {:meetings, ids}), do: where(query, [r], r.meeting_id in ^ids)
 
-  defp select_payments(query, {:meetings, ids}), do: where(query, [b], b.meeting_id in ^ids)
+  # A paid series' one payment paid for each of its sessions, so it keeps
+  # the booker's details as long as its series does: until every session
+  # is erased (`scrub_finished_series/2`).
+  defp select_payments(query, {:meetings, ids}) do
+    series_ids = ids |> finished_series() |> select([s], s.id)
+
+    where(query, [b], b.meeting_id in ^ids or b.series_id in subquery(series_ids))
+  end
 
   defp select_payments(query, {:email, email, :all}),
     do: where(query, [b], fragment("lower(?)", b.attendee_email) == ^email)
@@ -431,6 +583,11 @@ defmodule Tymeslot.InviteeData.InviteeDataQueries do
 
   defp scope_meetings(query, host_user_id) when is_integer(host_user_id),
     do: where(query, [m], m.organizer_user_id == ^host_user_id)
+
+  defp scope_series(query, :all), do: query
+
+  defp scope_series(query, host_user_id) when is_integer(host_user_id),
+    do: where(query, [s], s.organizer_user_id == ^host_user_id)
 
   defp scope_joined_meeting(query, :all), do: query
 

@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :integration
@@ -22,11 +22,11 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     user = create_user_fixture()
     {:ok, user} = OnboardingQueries.mark_onboarding_complete(user)
 
-    ConfigTestHelpers.setup_config(:tymeslot,
+    ConfigTestHelpers.with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker
     )
 
-    ConfigTestHelpers.setup_config(:tymeslot,
+    ConfigTestHelpers.with_scoped_config(:tymeslot,
       dashboard_additional_hooks: [],
       feature_placeholder_components: %{}
     )
@@ -155,11 +155,15 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
       user: user
     } do
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Keep Me Webhook",
-          url: "https://example.com/keep",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Keep Me Webhook",
+            url: "https://example.com/keep",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       {:ok, view, _html} = live(conn, "/dashboard/automation")
 
@@ -212,11 +216,15 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
   describe "Token regeneration flow" do
     setup %{user: user} do
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       {:ok, webhook: webhook}
     end
@@ -264,11 +272,15 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
       user: user
     } do
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       {:ok, view, _html} = live(conn, "/dashboard/automation")
 
@@ -292,17 +304,21 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
   describe "Test connection flow" do
     setup %{user: user} do
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       {:ok, webhook: webhook}
     end
 
     test "shows success when the endpoint responds with 2xx", %{conn: conn} do
-      ConfigTestHelpers.setup_config(:tymeslot,
+      ConfigTestHelpers.with_scoped_config(:tymeslot,
         http_client_module: TymeslotWeb.Dashboard.Automation.TestHTTPClientSuccess
       )
 
@@ -316,7 +332,7 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     end
 
     test "shows an error when the endpoint returns a non-2xx status", %{conn: conn} do
-      ConfigTestHelpers.setup_config(:tymeslot,
+      ConfigTestHelpers.with_scoped_config(:tymeslot,
         http_client_module: TymeslotWeb.Dashboard.Automation.TestHTTPClientFailure
       )
 
@@ -367,11 +383,15 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
   describe "Delivery logs modal" do
     setup %{user: user} do
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       {:ok, webhook: webhook}
     end
@@ -424,14 +444,18 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     } do
       # Create a webhook
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       # Clear any configured feature access checker safely
-      ConfigTestHelpers.with_config(
+      ConfigTestHelpers.with_scoped_config(
         :tymeslot,
         :feature_access_checker,
         Tymeslot.Features.DefaultAccessChecker
@@ -448,14 +472,18 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     } do
       # Create a webhook
       {:ok, _webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       # Configure a test feature access checker that denies access safely
-      ConfigTestHelpers.with_config(
+      ConfigTestHelpers.with_scoped_config(
         :tymeslot,
         :feature_access_checker,
         TymeslotWeb.Dashboard.Automation.TestAccessChecker
@@ -472,14 +500,18 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     } do
       # Create a webhook
       {:ok, webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       # Configure a test feature access checker that grants access safely
-      ConfigTestHelpers.with_config(
+      ConfigTestHelpers.with_scoped_config(
         :tymeslot,
         :feature_access_checker,
         TymeslotWeb.Dashboard.Automation.TestAccessCheckerAllows
@@ -496,14 +528,18 @@ defmodule TymeslotWeb.Dashboard.Automation.AutomationIntegrationTest do
     } do
       # Create a webhook
       {:ok, _webhook} =
-        Webhooks.create_webhook(user.id, %{
-          name: "Test Webhook",
-          url: "https://example.com/webhook",
-          events: ["meeting.created"]
-        })
+        Webhooks.create_webhook(
+          user.id,
+          %{
+            name: "Test Webhook",
+            url: "https://example.com/webhook",
+            events: ["meeting.created"]
+          },
+          recent_auth(user.id)
+        )
 
       # Configure a test feature access checker that returns an error safely
-      ConfigTestHelpers.with_config(
+      ConfigTestHelpers.with_scoped_config(
         :tymeslot,
         :feature_access_checker,
         TymeslotWeb.Dashboard.Automation.TestAccessCheckerFails

@@ -62,6 +62,7 @@ msgid "App password is required"
 msgstr "Потрібно вказати пароль застосунку"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Authentication failed - Please check your API key"
 msgstr "Помилка автентифікації - перевірте свій ключ API"
@@ -90,6 +91,7 @@ msgid "Connected to Nextcloud Talk %{version}"
 msgstr "Підключено до Nextcloud Talk %{version}"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Connection failed: %{reason}"
 msgstr "Не вдалося підключитися: %{reason}"
@@ -100,6 +102,7 @@ msgid "Connection refused - Server may be down or URL incorrect"
 msgstr "У підключенні відмовлено - можливо, сервер недоступний або URL-адреса неправильна"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Connection successful - API key is valid"
 msgstr "Підключення успішне - ключ API дійсний"
@@ -609,3 +612,48 @@ msgstr "У Zoom немає дозволу, потрібного, щоб пере
 #, elixir-autogen, elixir-format
 msgid "Zoom token refresh failed after 401. Please reconnect your Zoom account."
 msgstr "Не вдалося оновити токен Zoom після помилки 401. Перепідключіть свій обліковий запис Zoom."
+
+#: lib/tymeslot/integrations/video/providers/google_meet_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Google Meet was connected without permission to create meetings. Please reconnect your Google account and allow Google Meet access."
+msgstr "Google Meet підключено без дозволу на створення зустрічей. Перепідключіть свій обліковий запис Google і надайте доступ до Google Meet."
+
+#: lib/tymeslot/integrations/video/provider_config.ex
+#, elixir-autogen, elixir-format
+msgid "API key integration with automatic room creation"
+msgstr "Інтеграція за ключем API з автоматичним створенням кімнат"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Connection timed out - Please try again later"
+msgstr "Перевищено час очікування з’єднання - спробуйте пізніше"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Domain not found - Please try again later"
+msgstr "Домен не знайдено - спробуйте пізніше"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Rate limited by Whereby - Please try again shortly"
+msgstr "Перевищено ліміт запитів Whereby - спробуйте пізніше"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Unexpected response (status %{status}) - Please verify your API key"
+msgstr "Неочікувана відповідь (статус %{status}) - перевірте свій ключ API"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Whereby server error (status %{status}) - Please try again later"
+msgstr "Помилка сервера Whereby (статус %{status}) - спробуйте пізніше"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Whereby refused the API key. Edit this integration and enter a new API key."
+msgstr "Whereby відхилив ключ API. Відредагуйте цю інтеграцію та введіть новий ключ API."
+
+#: lib/tymeslot/integrations/video/join_host_restriction.ex
+#, elixir-autogen, elixir-format
+msgid "While your account is new, video links can only point to a well-known meeting service, such as Zoom, Google Meet, Microsoft Teams, Webex, Whereby or meet.jit.si. This keeps people from using new accounts to send links to unknown sites. You can use your own address once your account is a few days old."
+msgstr "Поки ваш обліковий запис новий, посилання на відеозустрічі можуть вести лише на відомі сервіси відеозустрічей, як-от Zoom, Google Meet, Microsoft Teams, Webex, Whereby або meet.jit.si. Так нові облікові записи не можна використати, щоб надсилати посилання на невідомі сайти. Власну адресу можна буде вказати, щойно вашому обліковому запису мине кілька днів."

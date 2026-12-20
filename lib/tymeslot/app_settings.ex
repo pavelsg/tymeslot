@@ -45,6 +45,7 @@ defmodule Tymeslot.AppSettings do
   require Logger
 
   alias Ecto.Changeset
+  alias Tymeslot.AppEnv
   alias Tymeslot.AppSettings.{AppSettingsQueries, AppSettingsSchema, Env}
   alias Tymeslot.AppSettings.LockoutPolicy
   alias Tymeslot.Infrastructure.AdminAlerts
@@ -57,13 +58,16 @@ defmodule Tymeslot.AppSettings do
           | :google_auth_enabled
           | :github_auth_enabled
           | :oauth_auth_enabled
-          | :recaptcha_signup_enabled
-          | :recaptcha_booking_enabled
+          | :captcha_signup_enabled
+          | :captcha_booking_enabled
           | :recaptcha_signup_min_score
           | :recaptcha_booking_min_score
+          | :captcha_provider
+          | :altcha_difficulty
           | :admin_alerts_enabled
           | :admin_alert_email
           | :meeting_payments_enabled
+          | :custom_sender_enabled
           | :booking_analytics_enabled
           | :email_brand_name
           | :email_brand_accent
@@ -197,9 +201,10 @@ defmodule Tymeslot.AppSettings do
   String keys are accepted and normalised against `keys/0`; an unrecognised
   key returns an `{:error, %Ecto.Changeset{}}` rather than silently applying.
 
-  The lockout guard is evaluated inside the row-locked update transaction,
-  against the merged row about to be committed — so two concurrent saves
-  cannot each pass the check and jointly disable the last auth path.
+  The lockout guard runs inside the row-locked update transaction, against the
+  merged row about to be committed (see
+  `Tymeslot.AppSettings.AppSettingsQueries` for why that closes the race between
+  concurrent saves).
   """
   @spec update(map()) :: {:ok, AppSettingsSchema.t()} | {:error, update_error()}
   def update(attrs) when is_map(attrs) do
@@ -342,7 +347,7 @@ defmodule Tymeslot.AppSettings do
   @spec warn_unrecognised_env_values() :: :ok
   def warn_unrecognised_env_values do
     :tymeslot
-    |> Application.get_env(:env_unrecognised_settings, [])
+    |> AppEnv.get_env(:env_unrecognised_settings, [])
     |> Enum.each(fn %{var: var, value: value, accepted: accepted} ->
       Logger.warning(
         "#{var}=#{inspect(value)} is not a recognised value, so it does not fix the " <>
@@ -350,6 +355,22 @@ defmodule Tymeslot.AppSettings do
           "#{accepted}.",
         env_var: var
       )
+    end)
+  end
+
+  @doc """
+  Logs one warning for each deprecated environment variable that is in effect
+  (its replacement is not set), as `Tymeslot.AppSettings.EnvPins.deprecated/1`
+  decided in `config/runtime.exs`. Run at boot, beside
+  `warn_unrecognised_env_values/0`.
+  """
+  @spec warn_deprecated_env_vars() :: :ok
+  def warn_deprecated_env_vars do
+    :tymeslot
+    |> AppEnv.get_env(:env_deprecated_vars, [])
+    |> Enum.each(fn %{var: var, replacement: replacement} ->
+      message = "#{var} is deprecated; set #{replacement} instead"
+      Logger.warning(message, env_var: var)
     end)
   end
 

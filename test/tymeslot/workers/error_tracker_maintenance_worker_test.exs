@@ -5,6 +5,7 @@ defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorkerTest do
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :infrastructure
+  @moduletag sync: [:telemetry, :app_env]
 
   import Ecto.Query
   import Tymeslot.ConfigTestHelpers
@@ -12,8 +13,8 @@ defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorkerTest do
   alias ErrorTracker.Error
   alias ErrorTracker.Occurrence
   alias Oban.Cron.Expression
+  alias Tymeslot.Application.ObanCron
   alias Tymeslot.Infrastructure.ErrorTracking.ReasonScrubber
-  alias Tymeslot.Infrastructure.ObanCron
   alias Tymeslot.Workers.ErrorTrackerMaintenanceWorker
 
   describe "perform/1" do

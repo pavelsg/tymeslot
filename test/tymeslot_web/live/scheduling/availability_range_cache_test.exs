@@ -14,7 +14,7 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityRangeCacheTest do
   results were always correct. The cost was the defect.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :scheduling
   @moduletag :calendar
@@ -22,15 +22,13 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityRangeCacheTest do
   import Mox
   import Tymeslot.Factory
 
-  alias Tymeslot.Availability.{Calculate, Offer}
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.{Cache, Calculate, Offer}
   alias Tymeslot.TestMocks
 
   setup :verify_on_exit!
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    AvailabilityCache.clear_all()
     TestMocks.setup_all_mocks()
 
     user = insert(:user)
@@ -140,7 +138,7 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityRangeCacheTest do
     # only the folded maps the page would recompute them from an event list
     # up to the TTL old, which is the staleness the invalidation exists to
     # prevent.
-    AvailabilityCache.invalidate_for_user(user.id)
+    Cache.invalidate_for_user(user.id)
 
     assert {:ok, _map} = fetch.()
     assert provider_fetch_count() == 1

@@ -10,16 +10,18 @@ defmodule Tymeslot.SignedToken do
   """
 
   alias Phoenix.Token
-  alias TymeslotWeb.Endpoint
+  alias Tymeslot.Security.SecretKeyBase
 
   @type purpose ::
           :embed_session
           | :meeting_approval
+          | :booking_email_verification
           | :oauth_signup_confirmation
           | :booking_preview
           | :cursor_page
           | :slack_oauth_state
           | :checkout_return
+          | :seat_checkout_return
           | :stripe_connect_state
 
   @purposes %{
@@ -28,6 +30,13 @@ defmodule Tymeslot.SignedToken do
     # fortnight covers a host coming back from leave to a request that has
     # long since lapsed, so they see "this expired" rather than a broken link.
     meeting_approval: [salt: "meeting approval", max_age: 28 * 24 * 3600],
+    # Two days outlasts the 30-minute hold, so a late click reads "expired"
+    # rather than "invalid", and ends soon after the prune of unverified rows
+    # would make the link unresolvable anyway.
+    booking_email_verification: [
+      salt: "booking email verification",
+      max_age: 2 * 24 * 3600
+    ],
     oauth_signup_confirmation: [
       salt: "oauth typed-email sign-up confirmation",
       max_age: 24 * 3600
@@ -44,6 +53,9 @@ defmodule Tymeslot.SignedToken do
     # URL only Stripe and the guest's browser see. A day outlasts the longest
     # checkout Stripe allows.
     checkout_return: [salt: "checkout return", max_age: 24 * 3600],
+    # The same proof for a group seat's checkout, signed over the seat hold's
+    # id rather than the meeting's, which every booker on the slot shares.
+    seat_checkout_return: [salt: "seat checkout return", max_age: 24 * 3600],
     # Far longer than Slack's: a host creating a new Stripe account fills in a
     # long form and may stop to find bank details. Single use is enforced by
     # the nonce on the connect_accounts row, not by this expiry.
@@ -54,7 +66,7 @@ defmodule Tymeslot.SignedToken do
   @spec sign(purpose(), term()) :: String.t()
   def sign(purpose, payload) do
     entry = Map.fetch!(@purposes, purpose)
-    Token.sign(Endpoint, entry[:salt], payload, max_age: entry[:max_age])
+    Token.sign(SecretKeyBase.fetch!(), entry[:salt], payload, max_age: entry[:max_age])
   end
 
   @doc """
@@ -75,7 +87,7 @@ defmodule Tymeslot.SignedToken do
     max_age = Keyword.get(opts, :max_age, entry[:max_age])
     validate = Keyword.get(opts, :validate, &{:ok, &1})
 
-    case Token.verify(Endpoint, entry[:salt], token, max_age: max_age) do
+    case Token.verify(SecretKeyBase.fetch!(), entry[:salt], token, max_age: max_age) do
       {:ok, value} -> validate.(value)
       {:error, reason} -> {:error, reason}
     end

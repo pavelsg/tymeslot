@@ -4,7 +4,7 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
   expanded by the real read path rather than handed over as occurrences.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :availability
   @moduletag :calendar
@@ -13,9 +13,9 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
   import Mox
   import Tymeslot.AvailabilityTestHelpers
 
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Bookings.Create
   alias Tymeslot.CalendarMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar.ICalParser
   alias Tymeslot.Integrations.Calendar.Runtime.EventsRead
   alias Tymeslot.TestMocks
@@ -94,6 +94,7 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
   describe "a recurring calendar event that began years ago" do
     test "still hides its slot today, and the booking API refuses it" do
       %{user: user, profile: profile} = create_bookable_profile(timezone: "Etc/UTC")
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
 
       # Three years of weekdays is far more occurrences than one expansion
@@ -120,7 +121,7 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
         {:ok, events}
       end)
 
-      AvailabilityCache.invalidate_for_user(user.id)
+      Cache.invalidate_for_user(user.id)
       slots = offered(profile, target_date, "30min")
 
       refute "11:00 AM" in slots
@@ -133,7 +134,8 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
                    time: "11:00 AM",
                    duration: "30min",
                    user_timezone: "Etc/UTC",
-                   organizer_user_id: user.id
+                   organizer_user_id: user.id,
+                   meeting_type_id: meeting_type.id
                  },
                  %{
                    "name" => "Standup Attendee",
@@ -147,6 +149,7 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
   describe "a CalDAV series created on the other side of a DST change" do
     test "blocks its local time, and a moved occurrence only its new time" do
       %{user: user, profile: profile} = create_bookable_profile(timezone: "Europe/Berlin")
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
       moved_day = Date.add(target_date, 7)
 
@@ -174,7 +177,7 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
         {:ok, events}
       end)
 
-      AvailabilityCache.invalidate_for_user(user.id)
+      Cache.invalidate_for_user(user.id)
       slots = offered(profile, target_date, "30min")
 
       refute "1:00 PM" in slots
@@ -193,7 +196,8 @@ defmodule Tymeslot.Availability.RecurringCalendarEventOfferTest do
                    time: "1:00 PM",
                    duration: "30min",
                    user_timezone: "Europe/Berlin",
-                   organizer_user_id: user.id
+                   organizer_user_id: user.id,
+                   meeting_type_id: meeting_type.id
                  },
                  %{
                    "name" => "Sync Attendee",

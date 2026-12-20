@@ -71,6 +71,13 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSending.ErrorMessages do
   def message(:invalid_settings),
     do: dgettext("dashboard_email_sending", "Check the email settings and try again.")
 
+  def message(:reauthentication_required),
+    do:
+      dgettext(
+        "dashboard_email_sending",
+        "Confirm it's you, then save these settings again. Nothing was changed."
+      )
+
   def message(:not_tested),
     do: dgettext("dashboard_email_sending", "Test and save these settings before enabling them.")
 
@@ -100,6 +107,13 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSending.ErrorMessages do
       dgettext(
         "dashboard_email_sending",
         "Verify your account email before testing or enabling custom SMTP."
+      )
+
+  def message(:not_acknowledged),
+    do:
+      dgettext(
+        "dashboard_email_sending",
+        "Confirm how custom sending works before testing your settings."
       )
 
   def message(reason) when reason in [:feature_disabled, :invalid_user] do

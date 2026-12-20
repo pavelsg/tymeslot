@@ -8,12 +8,14 @@
 #   4. Optionally runs the Docker container with --env-file .env
 #
 # Required .env variables:
-#   - SECRET_KEY_BASE (64+ chars)
 #   - PHX_HOST
 #
 # Optional .env variables:
-#   - POSTGRES_PASSWORD (only needed for an external database — the embedded
-#     one defaults this internally)
+#   - SECRET_KEY_BASE (64+ chars; without it the container generates one on
+#     first start and keeps it in /app/data/.secret_key_base)
+#   - POSTGRES_PASSWORD (only needed for an external database; without it the
+#     embedded one generates a random password on first start and keeps it in
+#     /app/data/.postgres_password)
 #
 # Run this script from anywhere — it always operates relative to its own
 # directory.
@@ -40,11 +42,6 @@ if [ ! -f .env ]; then
     echo ""
     echo "  cp .env.example .env"
     echo "  nano .env  # Edit the file"
-    echo ""
-    echo "You need to generate a secret for:"
-    echo "  - SECRET_KEY_BASE"
-    echo ""
-    echo "Use: openssl rand -base64 64 | tr -d '\\n'"
     echo "========================================"
     exit 1
 fi
@@ -66,10 +63,9 @@ echo ""
 echo "Validating required environment variables..."
 MISSING_VARS=()
 
-# Check SECRET_KEY_BASE: must be set and at least 64 characters for Phoenix security
-if [ -z "$SECRET_KEY_BASE" ]; then
-    MISSING_VARS+=("SECRET_KEY_BASE")
-elif [ ${#SECRET_KEY_BASE} -lt 64 ]; then
+# SECRET_KEY_BASE is optional, because the container generates one when it is
+# empty. One that is set needs at least 64 characters for Phoenix security.
+if [ -n "$SECRET_KEY_BASE" ] && [ ${#SECRET_KEY_BASE} -lt 64 ]; then
     echo "========================================"
     echo "✗ ERROR: SECRET_KEY_BASE too short!"
     echo "========================================"
@@ -89,7 +85,8 @@ if [ -z "$PHX_HOST" ]; then
 fi
 
 # POSTGRES_PASSWORD is optional: only needed when connecting to an external
-# database. The embedded database defaults it internally.
+# database. Without it, the embedded database generates a random password on
+# first start and keeps it in /app/data/.postgres_password.
 
 # If any variables are missing, report them and exit
 if [ ${#MISSING_VARS[@]} -ne 0 ]; then
@@ -103,9 +100,6 @@ if [ ${#MISSING_VARS[@]} -ne 0 ]; then
     done
     echo ""
     echo "Please edit your .env file and set these variables."
-    echo ""
-    echo "Generate a secure secret with:"
-    echo "  openssl rand -base64 64 | tr -d '\\n'"
     echo "========================================"
     exit 1
 fi

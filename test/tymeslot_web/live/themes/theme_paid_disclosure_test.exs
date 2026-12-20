@@ -5,7 +5,7 @@ defmodule TymeslotWeb.Live.Themes.ThemePaidDisclosureTest do
   submit that names the payment that follows. A free type shows neither.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :payments
   @moduletag :themes
@@ -17,9 +17,7 @@ defmodule TymeslotWeb.Live.Themes.ThemePaidDisclosureTest do
   import Tymeslot.JourneyFixtureHelpers, only: [seed_organiser: 3]
 
   alias Tymeslot.CalendarMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.MeetingPayments
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.TestMocks
   alias TymeslotWeb.BookingDriver
   alias TymeslotWeb.Themes.Shared.BookingText
@@ -29,10 +27,8 @@ defmodule TymeslotWeb.Live.Themes.ThemePaidDisclosureTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       meeting_payments_enabled: true
     )
@@ -87,23 +83,11 @@ defmodule TymeslotWeb.Live.Themes.ThemePaidDisclosureTest do
   defp reschedule_label(_shared), do: "Reschedule Meeting"
 
   # The submit's `aria-describedby` and the price element's id, as rendered.
-  # Quill also links the "required fields" hint while the form is incomplete,
-  # which is not what these tests are about.
   defp described_by(view) do
     view
     |> element("[data-testid='submit-booking']")
     |> render()
     |> attribute("aria-describedby")
-    |> without_required_fields_hint()
-  end
-
-  defp without_required_fields_hint(nil), do: nil
-
-  defp without_required_fields_hint(ids) do
-    case String.split(ids) -- ["submit-booking-hint"] do
-      [] -> nil
-      kept -> Enum.join(kept, " ")
-    end
   end
 
   defp attribute(html, name) do

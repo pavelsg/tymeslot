@@ -12,7 +12,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
   table, the email job and the real email templates run as they do in
   production, delivered to the test process.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -20,11 +20,12 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
@@ -36,13 +37,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
 
   setup do
     TestMocks.setup_all_mocks()
-    Application.put_env(:tymeslot, :email_service_module, Tymeslot.Emails.EmailService)
-    Application.put_env(:swoosh, :shared_test_process, self())
-
-    on_exit(fn ->
-      Application.put_env(:tymeslot, :email_service_module, Tymeslot.EmailServiceMock)
-      Application.delete_env(:swoosh, :shared_test_process)
-    end)
+    with_scoped_config(:tymeslot, :email_service_module, Tymeslot.Emails.EmailService)
 
     profile = insert(:profile, timezone: "Etc/UTC")
 
@@ -180,6 +175,37 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
       host = received_for(meeting.organizer_email)
       assert host.text_body =~ "We emailed 2 participants the new end time"
     end
+
+    test "tells neither a seat awaiting email verification nor its guests", ctx do
+      meeting =
+        ctx.meeting
+        |> Changeset.change(capacity: 4, attendee_name: nil, attendee_email: nil)
+        |> Repo.update!()
+
+      seated = insert(:participant, meeting: meeting, timezone: "Etc/UTC")
+
+      held =
+        insert(:participant,
+          meeting: meeting,
+          timezone: "Etc/UTC",
+          verification_deadline_at: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+        )
+
+      {:ok, [_guest]} =
+        Guests.create_for_participant(meeting.id, held.id, ["held-guest@example.com"])
+
+      sync(ctx, ~T[11:30:00])
+      assert [job] = all_enqueued(worker: EmailWorker)
+      assert :ok = perform_job(EmailWorker, job.args)
+
+      assert received_for(seated.email).text_body =~ "now ends at 11:30 AM UTC"
+      host = received_for(meeting.organizer_email)
+      refute host.text_body =~ "emailed too"
+
+      held_email = held.email
+      refute_received {:email, %Swoosh.Email{to: [{_name, ^held_email}]}}
+      refute_received {:email, %Swoosh.Email{to: [{_name, "held-guest@example.com"}]}}
+    end
   end
 
   describe "a meeting the host manages lengthened in Google" do
@@ -224,13 +250,17 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
       read = ctx.meeting
       read |> Changeset.change(status: :cancelled) |> Repo.update!()
 
-      assert :ok = Meetings.apply_external_end_change(read, DateTime.add(read.end_time, 1, :hour))
+      assert :ok =
+               ExternalCalendar.apply_external_end_change(
+                 read,
+                 DateTime.add(read.end_time, 1, :hour)
+               )
 
       refute_enqueued(worker: EmailWorker)
     end
 
     test "not the host, when no attendee could be reached", ctx do
-      Application.put_env(:tymeslot, :email_service_module, EmailServiceMock)
+      with_scoped_config(:tymeslot, :email_service_module, EmailServiceMock)
 
       expect(EmailServiceMock, :send_end_change_to_attendee, fn _email, _details ->
         {:error, {:recipient_rejected, "550 no such user"}}

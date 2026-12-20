@@ -16,6 +16,7 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarSweepQueries do
 
   import Ecto.Query, warn: false
 
+  alias Tymeslot.Integrations.Calendar.BookabilityOverrideQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
   alias Tymeslot.Repo
@@ -59,7 +60,9 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarSweepQueries do
   @doc """
   Deletes the rows `ids` of the integration filed under
   `provider_calendar_id` that are still unwritten since `unwritten_since`.
-  Returns the uids of the rows deleted.
+  Returns the uids of the rows deleted. The listing showed their events
+  gone, so the bookability choices no remaining row carries go with them
+  (`BookabilityOverrideQueries.delete_orphaned/2`).
   """
   @spec delete_candidates(integer(), String.t(), [integer()], DateTime.t()) :: [String.t()]
   def delete_candidates(_calendar_integration_id, _provider_calendar_id, [], _unwritten_since),
@@ -69,15 +72,35 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarSweepQueries do
     ids
     |> Enum.chunk_every(1000)
     |> Enum.flat_map(fn chunk ->
-      {_count, uids} =
-        ProviderCalendarEventSchema
-        |> where_sweepable(calendar_integration_id, provider_calendar_id, unwritten_since)
-        |> where([e], e.id in ^chunk)
-        |> select([e], e.uid)
-        |> Repo.delete_all()
-
-      uids
+      ProviderCalendarEventSchema
+      |> where_sweepable(calendar_integration_id, provider_calendar_id, unwritten_since)
+      |> where([e], e.id in ^chunk)
+      |> delete_rows(calendar_integration_id)
     end)
+  end
+
+  @doc """
+  Deletes the rows of the integration with a uid in `uids`, under whichever
+  calendar they are filed, that are still unwritten since `unwritten_since`,
+  for events a calendar reports cancelled. Otherwise as `delete_candidates/4`.
+  """
+  @spec delete_unwritten(integer(), [String.t()], DateTime.t()) :: [String.t()]
+  def delete_unwritten(calendar_integration_id, uids, unwritten_since) do
+    uids
+    |> Enum.chunk_every(1000)
+    |> Enum.flat_map(fn chunk ->
+      ProviderCalendarEventSchema
+      |> where_unwritten(calendar_integration_id, unwritten_since)
+      |> where([e], e.uid in ^chunk)
+      |> delete_rows(calendar_integration_id)
+    end)
+  end
+
+  defp delete_rows(query, calendar_integration_id) do
+    {_count, uids} = query |> select([e], e.uid) |> Repo.delete_all()
+
+    BookabilityOverrideQueries.delete_orphaned(calendar_integration_id, uids)
+    uids
   end
 
   defp where_in_series(query, nil), do: query
@@ -86,11 +109,16 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarSweepQueries do
     do: where(query, [e], e.recurring_event_id == ^master_id)
 
   defp where_sweepable(query, calendar_integration_id, provider_calendar_id, unwritten_since) do
+    query
+    |> where_unwritten(calendar_integration_id, unwritten_since)
+    |> where([e], e.provider_calendar_id == ^provider_calendar_id)
+  end
+
+  defp where_unwritten(query, calendar_integration_id, unwritten_since) do
     where(
       query,
       [e],
       e.calendar_integration_id == ^calendar_integration_id and
-        e.provider_calendar_id == ^provider_calendar_id and
         e.updated_at < ^unwritten_since and
         e.sync_state == ^@synced
     )

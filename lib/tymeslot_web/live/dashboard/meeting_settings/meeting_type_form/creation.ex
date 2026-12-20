@@ -21,6 +21,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
 
   alias Phoenix.Component
   alias Phoenix.LiveView
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Dashboard.MeetingSettings.Helpers
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView
@@ -122,9 +123,14 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
     Component.assign(socket, :form_errors, FormErrors.to_map(changeset))
   end
 
-  # Gated features refuse the whole save without naming a field.
-  def apply_result({:error, reason}, socket)
-      when reason in [:insufficient_plan, :feature_access_checker_failed] do
+  def apply_result({:error, {:total_reached, _kind} = refusal}, socket) do
+    Flash.error(AccountTotals.message(refusal))
+    socket
+  end
+
+  # A check that could not be made refuses the whole save without naming a
+  # field.
+  def apply_result({:error, :feature_access_checker_failed = reason}, socket) do
     Flash.error(error_message(reason))
     socket
   end
@@ -143,11 +149,20 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
   defp error_message(:invalid_price),
     do: dgettext("dashboard_meeting_form", "Enter a valid price for this meeting type")
 
+  defp error_message(:custom_questions_not_allowed),
+    do: ContextErrors.custom_questions_not_allowed_message()
+
   defp error_message(:group_bookings_not_allowed),
     do: ContextErrors.group_bookings_not_allowed_message()
 
-  defp error_message(:insufficient_plan),
-    do: dgettext("dashboard_meeting_form", "Custom booking questions are available on Pro plans.")
+  defp error_message(:recurring_bookings_not_allowed),
+    do: ContextErrors.recurring_bookings_not_allowed_message()
+
+  defp error_message(:meeting_payments_not_allowed),
+    do: ContextErrors.meeting_payments_not_allowed_message()
+
+  defp error_message(:meeting_payments_disabled),
+    do: ContextErrors.meeting_payments_disabled_message()
 
   defp error_message(:feature_access_checker_failed),
     do:

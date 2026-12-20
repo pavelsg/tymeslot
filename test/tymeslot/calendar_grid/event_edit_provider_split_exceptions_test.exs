@@ -11,7 +11,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
   As in `Tymeslot.CalendarGrid.EventEditProviderSplitTest`, only the HTTP
   client is mocked, and every request is recorded in the order it was made.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -19,8 +19,9 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
 
   import ExUnit.CaptureLog
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
@@ -32,21 +33,12 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
 
   setup :verify_on_exit!
 
-  defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
-  end
-
   setup do
-    swap_env(:calendar_module, Operations)
-    swap_env(:google_calendar_api_module, GoogleAPI)
-    swap_env(:outlook_calendar_api_module, OutlookAPI)
+    with_scoped_config(:tymeslot,
+      calendar_module: Operations,
+      google_calendar_api_module: GoogleAPI,
+      outlook_calendar_api_module: OutlookAPI
+    )
 
     %{user: insert(:user)}
   end
@@ -211,7 +203,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
 
       # An hour later, from 09:00 to 10:00 Berlin, and renamed.
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  %{
@@ -251,7 +243,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
       log =
         capture_log(fn ->
           assert {:ok, _updated} =
-                   CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+                   Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                      recurrence_scope: :following
                    )
         end)
@@ -399,7 +391,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
       serve(outlook())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -428,7 +420,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
       serve(outlook(%{master: html, exception: html}))
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -451,7 +443,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest do
       )
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 

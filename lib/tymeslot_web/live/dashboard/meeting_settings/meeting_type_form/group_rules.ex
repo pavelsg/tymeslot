@@ -4,8 +4,9 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.GroupRules do
   group bookings on, and how the form explains it.
 
   The rules themselves belong to the domain: the meeting-type changeset
-  refuses a group type that is invitation-only, requires payment or
-  approval, offers more than one length, or whose location is not fixed in advance (`Tymeslot.MeetingTypes.GroupLocationRule`), and
+  refuses a group type that is invitation-only, requires approval, offers
+  more than one length, is a paid series, or whose location is not fixed in
+  advance (`Tymeslot.MeetingTypes.GroupLocationRule`), and
   `Tymeslot.MeetingTypes.FormValidation` refuses enabling group bookings
   without plan access. This module asks the same questions of the form's
   unsaved state, so the toggle can be disabled with a reason instead of
@@ -16,17 +17,21 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.GroupRules do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.MeetingTypes.GroupLocationRule
-  alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.OfferedTimeHandlers
+
+  alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.{
+    OfferedTimeHandlers,
+    SeriesHandlers
+  }
 
   @typedoc "Why group bookings cannot be turned on right now."
   @type blocker ::
           :plan
           | :invitation_only
-          | :payment
           | :approval
           | :lengths
           | :offered_times
           | :hidden_offered_times
+          | {:series, String.t()}
           | {:location, GroupLocationRule.reason()}
 
   @doc """
@@ -43,11 +48,6 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.GroupRules do
       match?(%{type: %{invitation_only: true}}, assigns) ->
         :invitation_only
 
-      # Hosts who lost charge capability cannot reach the payments toggle, so
-      # turning group bookings on clears `payment_required` for them instead.
-      assigns.payment_required and assigns.payments_charges_enabled ->
-        :payment
-
       assigns.requires_approval ->
         :approval
 
@@ -63,6 +63,9 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.GroupRules do
       # each booker's choice (`Tymeslot.MeetingTypes.Lengths`).
       extra_lengths(assigns) != [] ->
         :lengths
+
+      conflict = SeriesHandlers.setting_conflict(assigns, :group_bookings) ->
+        {:series, conflict}
 
       true ->
         location_blocker(assigns.locations)

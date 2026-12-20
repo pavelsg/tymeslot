@@ -7,12 +7,13 @@ defmodule Tymeslot.Emails.GroupParticipantEmailsTest do
   cancelled exactly as a solo cancellation cancels one.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :emails
   @moduletag :bookings
 
   import Tymeslot.Factory
+  import Tymeslot.Test.DirectEmailSends
 
   alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.Emails.EmailService.AppointmentEmails
@@ -20,10 +21,10 @@ defmodule Tymeslot.Emails.GroupParticipantEmailsTest do
   alias Tymeslot.Emails.Templates.AppointmentConfirmation
   alias Tymeslot.Meetings.Recipient
 
-  setup do
-    Application.put_env(:swoosh, :shared_test_process, self())
-    on_exit(fn -> Application.delete_env(:swoosh, :shared_test_process) end)
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
+  setup do
     organizer = insert(:user, name: "Host")
     insert(:profile, user: organizer, timezone: "Europe/London", username: "group-host")
 

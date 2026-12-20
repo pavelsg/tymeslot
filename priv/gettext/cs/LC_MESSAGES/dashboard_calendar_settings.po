@@ -79,7 +79,7 @@ msgstr "Připojte kalendář, aby služba Tymeslot znala vaši dostupnost a ned
 msgid "Connection issues"
 msgstr "Problémy s připojením"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Connection test failed: %{reason}"
 msgstr "Test připojení se nezdařil: %{reason}"
@@ -114,6 +114,7 @@ msgstr "Kanál volno/obsazeno"
 msgid "Healthy"
 msgstr "V pořádku"
 
+#: lib/tymeslot_web/live/dashboard/calendar_settings/provider_consent.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Integration not found"
@@ -124,6 +125,7 @@ msgstr "Integrace nebyla nalezena."
 msgid "Invalid calendar ID"
 msgstr "Neplatné ID kalendáře"
 
+#: lib/tymeslot_web/live/dashboard/calendar_settings/provider_consent.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Invalid request"
@@ -138,11 +140,6 @@ msgstr "Spravovat kalendáře"
 #, elixir-autogen, elixir-format
 msgid "No calendars connected yet"
 msgstr "Zatím nejsou připojeny žádné kalendáře"
-
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Not a Google Calendar"
-msgstr "Nejedná se o Google Calendar"
 
 #: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
@@ -199,6 +196,7 @@ msgstr "Synchronizujte svou dostupnost, aby nedocházelo k dvojím rezervacím.
 msgid "These calendars are currently ignored during conflict checking."
 msgstr "Tyto kalendáře se při kontrole konfliktů aktuálně ignorují."
 
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
 #: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "This calendar integration is no longer available."
@@ -423,7 +421,7 @@ msgid "Block the time of every event in this feed, also those it marks as free"
 msgstr ""
 "Blokovat čas každé události v tomto zdroji, i těch označených jako volné"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Events this calendar marks as free no longer block time"
 msgstr "Události, které tento kalendář označuje jako volné, už neblokují čas"
@@ -433,7 +431,7 @@ msgstr "Události, které tento kalendář označuje jako volné, už neblokují
 msgid "Every event busy"
 msgstr "Každá událost obsazená"
 
-#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/helpers.ex
 #, elixir-autogen, elixir-format
 msgid "Every event in this calendar now blocks time"
 msgstr "Každá událost tohoto kalendáře teď blokuje čas"
@@ -443,137 +441,22 @@ msgstr "Každá událost tohoto kalendáře teď blokuje čas"
 msgid "read-only, every event blocks time, also those marked free"
 msgstr "jen pro čtení, každá událost blokuje čas, i ty označené jako volné"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "12-hour or 24-hour clock"
-msgstr "12hodinový nebo 24hodinový formát"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "12h"
-msgstr "12 h"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "24h"
-msgstr "24 h"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Also switches the current view"
-msgstr "Zároveň přepne aktuální zobrazení"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Calendar Settings"
-msgstr "Nastavení kalendáře"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Day"
-msgstr "Den"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Default view"
-msgstr "Výchozí zobrazení"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Desktop reminders"
-msgstr "Připomínky na ploše"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Display Saturday and Sunday in week view"
-msgstr "Zobrazit sobotu a neděli v týdenním zobrazení"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "First day of week"
-msgstr "První den týdne"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Mon"
-msgstr "Po"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Month"
-msgstr "Měsíc"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show ISO week numbers in month view"
-msgstr "Zobrazit čísla týdnů podle ISO v měsíčním zobrazení"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show browser notifications before events while Tymeslot is open"
-msgstr "Zobrazovat oznámení prohlížeče před událostmi, když je aplikace Tymeslot otevřená"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Show weekends"
-msgstr "Zobrazit víkendy"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Start weeks on Monday or Sunday"
-msgstr "Začínat týden v pondělí nebo v neděli"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Sun"
-msgstr "Ne"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Time format"
-msgstr "Formát času"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Week"
-msgstr "Týden"
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Week numbers"
-msgstr "Čísla týdnů"
-
 #: lib/tymeslot_web/live/dashboard/calendar_settings/feed_controls.ex
 #, elixir-autogen, elixir-format
 msgid "Turn on Block to use this: a calendar that doesn't block busy times has nothing for it to change"
 msgstr "Pro použití zvolte „Blokovat“: u kalendáře, který neblokuje obsazené časy, by tato volba nic nezměnila"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/connection_row.ex
 #, elixir-autogen, elixir-format
-msgid "Allow notifications"
-msgstr "Povolit oznámení"
+msgid "Allow Tymeslot to use calendars other people share with you"
+msgstr "Povolit službě Tymeslot používat kalendáře, které s vámi sdílejí jiní lidé"
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
-msgid "Blocked in your browser settings. Allow notifications for this site there, then switch reminders on again."
-msgstr "Blokováno v nastavení prohlížeče. Povolte tam oznámení pro tento web a pak připomínky znovu zapněte."
+msgid "Meeting types that name no calendar now book into this one."
+msgstr "Typy schůzek bez zvoleného kalendáře teď ukládají rezervace do tohoto kalendáře."
 
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings_component.ex
 #, elixir-autogen, elixir-format
-msgid "Notifications were not allowed, so reminders are still off."
-msgstr "Oznámení nebyla povolena, takže připomínky zůstávají vypnuté."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Reminders are on, but your browser has not allowed notifications yet."
-msgstr "Připomínky jsou zapnuté, ale prohlížeč zatím oznámení nepovolil."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "This browser does not support notifications."
-msgstr "Tento prohlížeč oznámení nepodporuje."
-
-#: lib/tymeslot_web/live/dashboard/calendar_grid/modals/settings_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Reminders are on, but your browser is blocking notifications. Allow notifications for this site in your browser settings and reminders will start."
-msgstr "Připomínky jsou zapnuté, ale prohlížeč blokuje oznámení. Povolte oznámení pro tento web v nastavení prohlížeče a připomínky se spustí."
+msgid "This calendar cannot take bookings."
+msgstr "Tento kalendář nemůže přijímat rezervace."

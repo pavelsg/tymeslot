@@ -1,5 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.AccountCleanupTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :integrations
   @moduletag :calendar
@@ -140,7 +140,7 @@ defmodule Tymeslot.Integrations.Calendar.AccountCleanupTest do
       {:ok, %Req.Response{status: 200, body: ""}}
     end)
 
-    LogCapture.attach(level: :warning)
+    LogCapture.attach(level: :warning, scope: :test)
 
     assert AccountCleanup.run(user.id) == :ok
 
@@ -169,7 +169,7 @@ defmodule Tymeslot.Integrations.Calendar.AccountCleanupTest do
       {:ok, %Req.Response{status: 204, body: ""}}
     end)
 
-    LogCapture.attach(level: :warning)
+    LogCapture.attach(level: :warning, scope: :test)
 
     assert AccountCleanup.run(user.id) == :ok
 
@@ -230,7 +230,7 @@ defmodule Tymeslot.Integrations.Calendar.AccountCleanupTest do
       {:ok, %Req.Response{status: 200, body: ""}}
     end)
 
-    LogCapture.attach(level: :warning)
+    LogCapture.attach(level: :warning, scope: :test)
 
     assert AccountCleanup.run(user.id) == :ok
 

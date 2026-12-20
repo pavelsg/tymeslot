@@ -1,23 +1,33 @@
 defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :database
   @moduletag :payments
 
-  import Mox
   import Phoenix.LiveViewTest
   import Tymeslot.AuthTestHelpers
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.MeetingPayments.Workers.ResyncConnectAccount
   alias Tymeslot.MeetingTypes.MeetingTypeQueries
+  alias Tymeslot.StripeConnectTestHelpers
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
 
-  setup :verify_on_exit!
-  setup :set_mox_from_context
+  defp oauth_incomplete_account(user, stripe_account_id) do
+    insert(:connect_account,
+      user: user,
+      stripe_account_id: stripe_account_id,
+      oauth_connected_at: DateTime.utc_now(:second),
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: false
+    )
+  end
 
   defp create_onboarded_user do
     user = insert(:user, onboarding_completed_at: DateTime.utc_now(:second))
@@ -28,38 +38,16 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
   setup do
     # Force the Core default checker so the runtime feature flag is
     # honoured regardless of whether the SaaS overlay is configured.
-    previous_checker = Application.get_env(:tymeslot, :feature_access_checker)
-
-    Application.put_env(
-      :tymeslot,
-      :feature_access_checker,
-      Tymeslot.Features.DefaultAccessChecker
-    )
-
-    on_exit(fn ->
-      if previous_checker do
-        Application.put_env(:tymeslot, :feature_access_checker, previous_checker)
-      else
-        Application.delete_env(:tymeslot, :feature_access_checker)
-      end
-    end)
-
-    :ok
+    with_scoped_config(:tymeslot, :feature_access_checker, Tymeslot.Features.DefaultAccessChecker)
   end
 
   defp enable_payments do
-    previous = Application.get_env(:tymeslot, :meeting_payments_enabled)
-    Application.put_env(:tymeslot, :meeting_payments_enabled, true)
-    on_exit(fn -> Application.put_env(:tymeslot, :meeting_payments_enabled, previous) end)
-    :ok
+    with_scoped_config(:tymeslot, :meeting_payments_enabled, true)
   end
 
   describe "/dashboard/payments — when feature disabled" do
     setup do
-      previous = Application.get_env(:tymeslot, :meeting_payments_enabled)
-      Application.put_env(:tymeslot, :meeting_payments_enabled, false)
-      on_exit(fn -> Application.put_env(:tymeslot, :meeting_payments_enabled, previous) end)
-      :ok
+      with_scoped_config(:tymeslot, :meeting_payments_enabled, false)
     end
 
     test "keeps the payments tab hidden inside the hub", %{conn: conn} do
@@ -303,7 +291,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
       # The host can resume onboarding rather than landing on a dead-end card.
       assert html =~ "Finish connecting Stripe"
       assert html =~ "Connect your Stripe account"
-      assert html =~ ~s(action="/dashboard/payments/connect")
+      assert html =~ ~s(phx-click="connect_stripe")
 
       # The status conflation bug: an unsubmitted account must NOT claim to be
       # under Stripe review.
@@ -321,8 +309,8 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
       conn = log_in_user(conn, user)
       {:ok, view, html} = live(conn, "/dashboard/integrations?tab=payments")
 
-      assert has_element?(view, "#stripe-connect-form")
-      refute has_element?(view, "#stripe-connect-continue-form")
+      assert has_element?(view, "#stripe-connect-start")
+      refute has_element?(view, "#stripe-connect-continue")
       refute html =~ "Finish connecting Stripe"
       refute html =~ "needs attention"
       refute has_element?(view, "button[phx-click=open_disconnect_modal]")
@@ -345,6 +333,69 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
       {:ok, view, _html} = live(conn, "/dashboard/integrations?tab=payments")
 
       assert has_element?(view, "button[phx-click=open_disconnect_modal]")
+    end
+
+    # A host who finishes in Stripe's own dashboard comes back by no return
+    # link, so Check again reads the account from Stripe there and then.
+    test "Check again shows an OAuth account Stripe has since enabled as ready", %{conn: conn} do
+      user = create_onboarded_user()
+      oauth_incomplete_account(user, "acct_check_ready")
+
+      StripeConnectTestHelpers.expect_retrieve("acct_check_ready", %{
+        "charges_enabled" => true,
+        "payouts_enabled" => true,
+        "details_submitted" => true,
+        "default_currency" => "eur"
+      })
+
+      conn = log_in_user(conn, user)
+      {:ok, view, _html} = live(conn, "/dashboard/integrations?tab=payments")
+
+      view |> element("#stripe-connect-check-again") |> render_click()
+      # The toast is sent once the task's result is handled, so render again.
+      render_async(view, 5_000)
+      html = render(view)
+
+      assert html =~ "Connected and ready"
+      refute has_element?(view, "#stripe-connect-check-again")
+
+      assert %{charges_enabled: true} =
+               ConnectAccountQueries.by_stripe_account_id("acct_check_ready")
+    end
+
+    test "Check again says so when Stripe still needs details", %{conn: conn} do
+      user = create_onboarded_user()
+      oauth_incomplete_account(user, "acct_check_incomplete")
+      StripeConnectTestHelpers.expect_retrieve("acct_check_incomplete", %{})
+
+      conn = log_in_user(conn, user)
+      {:ok, view, _html} = live(conn, "/dashboard/integrations?tab=payments")
+
+      view |> element("#stripe-connect-check-again") |> render_click()
+      # The toast is sent once the task's result is handled, so render again.
+      render_async(view, 5_000)
+      html = render(view)
+
+      assert html =~ "Stripe still needs some details. Finish setup in Stripe, then check again."
+      assert has_element?(view, "#stripe-connect-check-again")
+    end
+
+    test "Check again reports a Stripe that cannot be reached", %{conn: conn} do
+      user = create_onboarded_user()
+      oauth_incomplete_account(user, "acct_check_down")
+      # A 5xx on a GET is sent 3 times in all.
+      StripeStub.expect(:retrieve_account, 3, {:error_fixture, "api_error"})
+
+      conn = log_in_user(conn, user)
+      {:ok, view, _html} = live(conn, "/dashboard/integrations?tab=payments")
+
+      view |> element("#stripe-connect-check-again") |> render_click()
+      # The toast is sent once the task's result is handled, so render again.
+      render_async(view, 5_000)
+      html = render(view)
+
+      assert html =~ "Could not reach Stripe to check your account. Please try again."
+      assert html =~ "Finish connecting Stripe"
     end
 
     test "lets the host disconnect an account that never finished onboarding", %{conn: conn} do
@@ -370,7 +421,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
       |> render_click()
 
       refute ConnectAccountQueries.live_for_user(user.id)
-      assert has_element?(view, "#stripe-connect-form")
+      assert has_element?(view, "#stripe-connect-start")
     end
   end
 
@@ -428,10 +479,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
 
       payment = paid_payment_for(user)
 
-      expect(StripeAdapterMock, :create_refund, fn params, opts ->
-        assert params.amount == 5000
-        assert opts[:idempotency_key] == "refund:#{payment.id}:5000:5000"
-        {:ok, %{id: "re_full"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["amount"] == "5000"
+        StripeStubResponses.refund(request, "re_full")
       end)
 
       conn = log_in_user(conn, user)
@@ -505,9 +555,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsTest do
 
       payment = paid_payment_for(user)
 
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.amount == 1500
-        {:ok, %{id: "re_partial"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["amount"] == "1500"
+        StripeStubResponses.refund(request, "re_partial")
       end)
 
       conn = log_in_user(conn, user)

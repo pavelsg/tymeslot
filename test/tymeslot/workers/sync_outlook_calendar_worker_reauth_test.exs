@@ -10,14 +10,15 @@ defmodule Tymeslot.Workers.SyncOutlookCalendarWorkerReauthTest do
   @moduletag :workers
   @moduletag :calendar
   @moduletag :security
+  @moduletag sync: :mox_global
 
   use Oban.Testing, repo: Tymeslot.Repo
 
   import Mox
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
   alias Tymeslot.Workers.SyncOutlookCalendarWorker

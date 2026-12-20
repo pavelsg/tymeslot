@@ -165,7 +165,7 @@ defmodule Tymeslot.Test.MigrationRunner do
 
     case :persistent_term.get({__MODULE__, path}, nil) do
       nil ->
-        module = compile!(path)
+        module = loaded_migration(path) || compile!(path)
         :persistent_term.put({__MODULE__, path}, module)
         module
 
@@ -175,6 +175,8 @@ defmodule Tymeslot.Test.MigrationRunner do
   end
 
   defp migrate(direction, version, opts) do
+    fire_deferred_checks(opts)
+
     apply(Migrator, direction, [
       repo(opts),
       version,
@@ -183,12 +185,46 @@ defmodule Tymeslot.Test.MigrationRunner do
     ])
   end
 
+  # The sandbox never commits, so a row the test inserted leaves any deferred
+  # foreign-key check (`booking_payments_seat_hold_id_fkey`) pending, and
+  # Postgres refuses to ALTER a table with pending trigger events. Running the
+  # checks now empties that queue before the migration's DDL.
+  defp fire_deferred_checks(opts) do
+    SQL.query!(Keyword.get(opts, :dynamic_repo, repo(opts)), "SET CONSTRAINTS ALL IMMEDIATE")
+  end
+
   # `migration_lock: false` is the load-bearing option; see the moduledoc.
   defp migrator_opts(opts) do
     Keyword.merge(
       [migration_lock: false, log: false],
       Keyword.take(opts, [:dynamic_repo, :log, :log_migrations_sql])
     )
+  end
+
+  # The test aliases migrate the database in the same VM before the suite
+  # starts, and `Ecto.Migrator` loads each pending migration by compiling its
+  # file. On a newly built database the module is therefore already in memory,
+  # and compiling it again would warn about redefining it, which fails a
+  # `--warnings-as-errors` run.
+  defp loaded_migration(path) do
+    Enum.find_value(:code.all_loaded(), fn {module, _file} ->
+      migration?(module) and same_file?(module.module_info(:compile)[:source], path) and module
+    end)
+  end
+
+  # The migrator and this module reach the same file by different paths:
+  # `_build/<env>/lib/<app>/priv` is a symlink to the project's `priv`. The
+  # file's identity settles it where the path strings differ.
+  defp same_file?(nil, _path), do: false
+
+  defp same_file?(source, path) do
+    source = List.to_string(source)
+
+    Path.basename(source) == Path.basename(path) and
+      case {File.stat(source), File.stat(path)} do
+        {{:ok, a}, {:ok, b}} -> {a.major_device, a.inode} == {b.major_device, b.inode}
+        _missing -> false
+      end
   end
 
   # Compiling the file is how the module gets loaded at all: `priv` is not on

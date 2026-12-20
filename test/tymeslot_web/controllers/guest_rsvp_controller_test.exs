@@ -1,17 +1,17 @@
 defmodule TymeslotWeb.GuestRsvpControllerTest do
-  # Uses the global ETS rate limiter; must not run concurrently.
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   @moduletag :meetings
   @moduletag :controllers
+
+  import Tymeslot.ConfigTestHelpers
 
   alias Tymeslot.Factory
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Profiles
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.Test.TelemetryCapture
 
   setup do
-    RateLimiter.clear_all()
     meeting = Factory.insert(:meeting)
     {:ok, [guest]} = Guests.create_for_meeting(meeting.id, ["guest@example.com"])
     %{guest: guest}
@@ -102,6 +102,16 @@ defmodule TymeslotWeb.GuestRsvpControllerTest do
       assert reloaded.status == :declined
     end
 
+    test "an answer is counted once", %{conn: conn, guest: guest} do
+      ref = TelemetryCapture.attach([[:tymeslot, :guest, :rsvp]])
+
+      post(conn, ~p"/guest/#{guest.rsvp_token}/accept")
+
+      assert_received {[:tymeslot, :guest, :rsvp], ^ref, %{count: 1}, metadata}
+      assert metadata == %{response: :accepted, result: :ok}
+      refute_received {[:tymeslot, :guest, :rsvp], ^ref, _measurements, _metadata}
+    end
+
     test "an unknown token shows the invalid page", %{conn: conn} do
       conn = post(conn, ~p"/guest/nope-not-a-token/accept")
 
@@ -183,6 +193,37 @@ defmodule TymeslotWeb.GuestRsvpControllerTest do
 
       assert html_response(conn, 429) =~ "Too many attempts"
       assert {:ok, %{status: :pending}} = GuestQueries.get_by_token(guest.rsvp_token)
+    end
+  end
+
+  describe "rate limiting telemetry" do
+    test "an answer turned away for want of patience is counted as rate limited", %{
+      conn: conn,
+      guest: guest
+    } do
+      for _attempt <- 1..60 do
+        assert build_conn() |> get(~p"/guest/#{guest.rsvp_token}/accept") |> html_response(200)
+      end
+
+      ref = TelemetryCapture.attach([[:tymeslot, :guest, :rsvp]])
+
+      assert html_response(post(conn, ~p"/guest/#{guest.rsvp_token}/decline"), 429)
+
+      assert_received {[:tymeslot, :guest, :rsvp], ^ref, %{count: 1}, metadata}
+      assert metadata == %{response: :declined, result: :rate_limited}
+      refute_received {[:tymeslot, :guest, :rsvp], ^ref, _measurements, _metadata}
+    end
+
+    test "a landing page turned away is not an answer", %{conn: conn, guest: guest} do
+      for _attempt <- 1..60 do
+        assert build_conn() |> get(~p"/guest/#{guest.rsvp_token}/accept") |> html_response(200)
+      end
+
+      ref = TelemetryCapture.attach([[:tymeslot, :guest, :rsvp]])
+
+      assert html_response(get(conn, ~p"/guest/#{guest.rsvp_token}/accept"), 429)
+
+      refute_received {[:tymeslot, :guest, :rsvp], ^ref, _measurements, _metadata}
     end
   end
 
@@ -279,19 +320,11 @@ defmodule TymeslotWeb.GuestRsvpControllerTest do
     end
 
     test "an unknown token shows the instance defaults only", %{conn: conn} do
-      previous = Application.get_env(:tymeslot, :booking_privacy_policy_url)
-
-      Application.put_env(
+      with_scoped_config(
         :tymeslot,
         :booking_privacy_policy_url,
         "https://instance.example/privacy"
       )
-
-      on_exit(fn ->
-        if previous,
-          do: Application.put_env(:tymeslot, :booking_privacy_policy_url, previous),
-          else: Application.delete_env(:tymeslot, :booking_privacy_policy_url)
-      end)
 
       html = conn |> get(~p"/guest/nope-not-a-token/accept") |> html_response(404)
 

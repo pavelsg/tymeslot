@@ -13,9 +13,7 @@ defmodule Tymeslot.Bookings.LinkVideoProviderBookingLifecycleTest do
   start it was minted for, so a reschedule mints both again.
   """
 
-  # Not async: the room job calls the provider from a supervised task, which
-  # needs the global Mox mode.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :bookings
@@ -66,7 +64,9 @@ defmodule Tymeslot.Bookings.LinkVideoProviderBookingLifecycleTest do
 
   describe "a booking on a kMeet integration" do
     setup %{user: user} do
-      {:ok, integration} = Video.create_integration(user.id, :kmeet, %{name: "My kMeet"})
+      {:ok, integration} =
+        Video.create_integration(user.id, :kmeet, %{name: "My kMeet"}, recent_auth(user.id))
+
       %{meeting_type: insert_meeting_type(user, integration)}
     end
 
@@ -306,7 +306,8 @@ defmodule Tymeslot.Bookings.LinkVideoProviderBookingLifecycleTest do
     Video.create_integration(
       user.id,
       :jitsi,
-      Map.merge(%{name: "Our Jitsi", base_url: server}, Map.new(credentials))
+      Map.merge(%{name: "Our Jitsi", base_url: server}, Map.new(credentials)),
+      recent_auth(user.id)
     )
   end
 end

@@ -6,18 +6,17 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   `PaymentReturnComponents`) inside the theme's shell.
 
   The shell is a function component. It receives `page` (`:reschedule`,
-  `:cancel`, `:cancel_confirmed`, `:poll`, `:payment_processing`,
-  `:payment_cancelled`), the page's `theme_tokens` (`nil` on a payment
-  page's dead render, which reads no data), the organiser's
-  `organizer_profile` (`nil` on that dead render too), the organiser's
-  `legal_links` (which the shell hands to its wrapper), `locale`,
-  `language_dropdown_open` and `offered_locales` (the languages the
-  organiser offers, nil for every one, which the shell hands to its wrapper
-  for the switcher), and the body as its inner block; it draws the
-  theme's wrapper and card (with the `booker-card` hook class) around it. A
-  shell is free to ignore any of them but `page`: only Folio's draws the
-  organiser, so a shell that has no use for the profile declares no attr
-  for it.
+  `:cancel`, `:cancel_confirmed`, `:series`, `:poll`, `:payment_processing`,
+  `:payment_cancelled`), the page's `theme_tokens` (`nil` on a payment page's
+  dead render, which reads no data), the organiser's `organizer_profile`
+  (`nil` on that dead render too), the organiser's `legal_links` (which the
+  shell hands to its wrapper), `locale`, `language_dropdown_open` and
+  `offered_locales` (the languages the organiser offers, with nil meaning
+  every supported locale, which the shell hands to its wrapper for the
+  switcher), and the body as its inner block; it draws the theme's wrapper and
+  card (with the `booker-card` hook class) around it. A shell is free to
+  ignore any of them but `page`: only Folio's draws the organiser, so a shell
+  that has no use for the profile declares no attr for it.
 
   Every body sits in `<div class="manage-page manage-page--<page>"
   data-testid="<theme key>-<page>">`, so the payment pages carry the
@@ -31,11 +30,18 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
 
   alias Tymeslot.Themes.Catalog
   alias TymeslotWeb.Themes.Shared.Components.MeetingPageBodies
-  alias TymeslotWeb.Themes.Shared.{PaymentReturn, PaymentReturnComponents, PollVotingComponents}
+  alias TymeslotWeb.Themes.Shared.Components.SeriesPage
+
+  alias TymeslotWeb.Themes.Shared.{
+    PathHandlers,
+    PaymentReturn,
+    PaymentReturnComponents,
+    PollVotingComponents
+  }
 
   @type shell :: (map() -> Phoenix.LiveView.Rendered.t())
 
-  @meeting_actions [:reschedule, :cancel, :cancel_confirmed]
+  @meeting_actions [:reschedule, :cancel, :cancel_confirmed, :series]
 
   @doc "A meeting page (`render_meeting_action/2`); any other action raises."
   @spec meeting_action(map(), atom(), shell()) :: Phoenix.LiveView.Rendered.t()
@@ -67,6 +73,7 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
         loading: assigns[:loading] || false,
         meeting_kept: assigns[:meeting_kept] || false,
         meeting_uid: assigns[:meeting_uid],
+        booking_path: PathHandlers.booking_path(assigns),
         organizer_profile: assigns[:organizer_profile],
         participant: assigns[:participant],
         link_request: assigns[:link_request],
@@ -103,6 +110,7 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   defp body(%{page: :reschedule} = assigns), do: MeetingPageBodies.reschedule(assigns)
   defp body(%{page: :cancel} = assigns), do: MeetingPageBodies.cancel(assigns)
   defp body(%{page: :cancel_confirmed} = assigns), do: MeetingPageBodies.cancel_confirmed(assigns)
+  defp body(%{page: :series} = assigns), do: SeriesPage.from_page(assigns)
 
   defp body(%{page: :poll} = assigns) do
     ~H"""
@@ -121,16 +129,19 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   end
 
   defp body(%{page: :payment_processing} = assigns) do
-    outcome = PaymentReturn.outcome(assigns.loading, assigns.payment, assigns.meeting)
+    outcome = PaymentReturn.page_outcome(assigns)
     assigns = assign(assigns, :status, payment_status(PaymentReturn.progress(outcome)))
 
     ~H"""
     <MeetingPageBodies.status_icon icon={elem(@status, 0)} tone={elem(@status, 1)} />
     <PaymentReturnComponents.processing_body
       loading={@loading}
+      series_count={assigns[:series_count]}
       payment={@payment}
       meeting={@meeting}
       rebook_path={@rebook_path}
+      outcome={assigns[:outcome]}
+      seat_hold={assigns[:seat_hold]}
     />
     """
   end

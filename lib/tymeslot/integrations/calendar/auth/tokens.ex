@@ -15,8 +15,8 @@ defmodule Tymeslot.Integrations.Calendar.Tokens do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
-  alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Shared.OAuth.Refresh
+  alias Tymeslot.Integrations.Shared.ReauthHandling
 
   require Logger
 
@@ -90,15 +90,14 @@ defmodule Tymeslot.Integrations.Calendar.Tokens do
   the flag could not be recorded. When they do not decrypt because their key
   is missing from the keyring, the answer is the same
   `{:error, :requires_reencryption}`, but nothing is flagged: the operator is
-  alerted instead (`Tymeslot.Integrations.Shared.ReauthHandling.flag/3`). An integration deleted before the re-read
-  is `{:error, :integration_not_found}`, distinct from an event's
-  `:not_found`. A wait for another holder of the lock that outlasts the lock
-  timeout is `{:error, :lock_timeout}`.
+  alerted instead (`Tymeslot.Integrations.Shared.ReauthHandling.flag/3`). An
+  integration deleted before the re-read is `{:error, :integration_not_found}`,
+  distinct from an event's `:not_found`. A wait for another holder of the lock
+  that outlasts the lock timeout is `{:error, :lock_timeout}`.
 
   ## Options
 
-    * `:buffer_seconds` — refresh a token expiring within this many seconds
-      (5 minutes).
+    * `:buffer_seconds` — as for `with_access_token/4`.
     * `:lock_timeout` — how long to wait for another refresh's lock, in
       milliseconds (`Tymeslot.Integrations.Shared.OAuth.Refresh.run/3`).
   """
@@ -158,12 +157,13 @@ defmodule Tymeslot.Integrations.Calendar.Tokens do
     end
   end
 
-  # `handle_reauth_required/1` answers in Oban's terms; this module's callers
-  # expect `{:ok, _} | {:error, _}`.
+  # A flag that could not be recorded with its email is the caller's to retry;
+  # every other outcome, a key missing from the keyring included, leaves the
+  # credentials unreadable.
   defp flag_unreadable(stale) do
-    case Management.handle_reauth_required(stale) do
-      {:discard, _reason} -> {:error, :requires_reencryption}
-      {:error, _reason} -> {:error, :reauth_flag_failed}
+    case ReauthHandling.flag(:calendar, stale) do
+      {:error, :notification_failed} -> {:error, :reauth_flag_failed}
+      _flagged_or_unflaggable -> {:error, :requires_reencryption}
     end
   end
 

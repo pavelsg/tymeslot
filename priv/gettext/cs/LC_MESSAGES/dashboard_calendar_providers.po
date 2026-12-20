@@ -264,7 +264,6 @@ msgstr "Synchronizujte kalendáře z účtu mailbox.org"
 msgid "Testing..."
 msgstr "Testování…"
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "Unnamed Calendar"
@@ -576,7 +575,6 @@ msgid "This calendar stays read-only: bookings are never written to it. Choose a
 msgstr "Tento kalendář zůstává jen pro čtení: rezervace se do něj nikdy nezapisují. Jako cíl rezervací zvolte jiný kalendář."
 
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_reconnect_modal.ex
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Your booking calendar always blocks your availability."
 msgstr "Rezervační kalendář vždy blokuje vaši dostupnost."
@@ -664,3 +662,115 @@ msgstr "V části Přihlášení a zabezpečení vyberte Hesla pro konkrétní
 #, elixir-autogen, elixir-format
 msgid "iCloud needs an app-specific password, not your Apple ID password."
 msgstr "iCloud vyžaduje heslo pro konkrétní aplikaci, ne heslo k účtu Apple."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Exchange reports busy times for %{owner}'s whole mailbox from this calendar."
+msgstr "Exchange hlásí obsazené časy celé poštovní schránky uživatele %{owner} prostřednictvím tohoto kalendáře."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add"
+msgstr "Přidat"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add a mailbox"
+msgstr "Přidat poštovní schránku"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Checking..."
+msgstr "Ověřování…"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Mailboxes updated"
+msgstr "Poštovní schránky byly aktualizovány"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
+#, elixir-autogen, elixir-format
+msgid "One address per line. Add the mailboxes whose calendars you manage, such as a manager's. Their owner must have shared their calendar with you in Outlook."
+msgstr "Jedna adresa na řádek. Přidejte poštovní schránky, jejichž kalendáře spravujete, například schránku nadřízeného. Vlastník schránky s vámi musí mít svůj kalendář v Outlooku sdílený."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/config_view_component.ex
+#, elixir-autogen, elixir-format
+msgid "Other people's mailboxes"
+msgstr "Poštovní schránky jiných lidí"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
+#, elixir-autogen, elixir-format
+msgid "Other people's mailboxes (optional)"
+msgstr "Poštovní schránky jiných lidí (nepovinné)"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Remove %{address}"
+msgstr "Odebrat %{address}"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "The mailboxes could not be updated. Please try again."
+msgstr "Poštovní schránky se nepodařilo aktualizovat. Zkuste to prosím znovu."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "The main calendar of each mailbox is listed below with its owner's address. Its owner must have shared that calendar with you in Outlook."
+msgstr "Hlavní kalendář každé schránky je uveden níže spolu s adresou jejího vlastníka. Vlastník s vámi musí mít tento kalendář v Outlooku sdílený."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "%{names} books into this mailbox's calendar. Choose another calendar for it first."
+msgid_plural "%{names} book into this mailbox's calendar. Choose another calendar for them first."
+msgstr[0] "Typ schůzky %{names} ukládá rezervace do kalendáře této poštovní schránky. Nejprve mu vyberte jiný kalendář."
+msgstr[1] "Typy schůzek %{names} ukládají rezervace do kalendáře této poštovní schránky. Nejprve jim vyberte jiný kalendář."
+msgstr[2] "Typy schůzek %{names} ukládají rezervace do kalendáře této poštovní schránky. Nejprve jim vyberte jiný kalendář."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "%{count} meeting type books into this calendar."
+msgid_plural "%{count} meeting types book into this calendar."
+msgstr[0] "%{count} typ schůzky ukládá rezervace do tohoto kalendáře."
+msgstr[1] "%{count} typy schůzek ukládají rezervace do tohoto kalendáře."
+msgstr[2] "%{count} typů schůzek ukládá rezervace do tohoto kalendáře."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Choose a calendar per meeting type"
+msgstr "Zvolit kalendář pro každý typ schůzky"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Default for bookings"
+msgstr "Výchozí pro rezervace"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "It always blocks your availability."
+msgstr "Vždy blokuje vaši dostupnost."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that name no calendar book into this one."
+msgstr "Typy schůzek bez zvoleného kalendáře ukládají rezervace do tohoto kalendáře."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that name no calendar book into your default booking calendar."
+msgstr "Typy schůzek bez zvoleného kalendáře ukládají rezervace do vašeho výchozího rezervačního kalendáře."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use %{calendar} for bookings"
+msgstr "Použít kalendář %{calendar} pro rezervace"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use for bookings"
+msgstr "Použít pro rezervace"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use for bookings makes another calendar the default for their future bookings. Meetings already booked stay where they are, and the previous default keeps blocking your availability until you change it."
+msgstr "Tlačítkem „Použít pro rezervace“ nastavíte pro jejich budoucí rezervace jiný výchozí kalendář. Už zarezervované schůzky zůstanou tam, kde jsou, a dosavadní výchozí kalendář bude blokovat vaši dostupnost, dokud to nezměníte."

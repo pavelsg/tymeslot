@@ -22,6 +22,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
   import Ecto.Changeset
   alias Tymeslot.ChangesetValidators.URL, as: URLValidator
   alias Tymeslot.Integrations.Calendar.CalendarEntry
+  alias Tymeslot.Integrations.Calendar.DelegatedMailboxes
   alias Tymeslot.Integrations.Calendar.EventColour
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Integrations.Calendar.RemovedCalendar
@@ -55,10 +56,12 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
           verify_ssl: boolean(),
           is_active: boolean(),
           all_events_busy: boolean(),
+          redirect_port_rule_exempt: boolean(),
           needs_reauth: boolean(),
           reauth_flagged_at: DateTime.t() | nil,
           provider_account_id: String.t() | nil,
           provider_account_email: String.t() | nil,
+          provider_tenant_id: String.t() | nil,
           sync_error: String.t() | nil,
           google_channel_id: String.t() | nil,
           google_channel_resource_id: String.t() | nil,
@@ -116,6 +119,11 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
     # by `Ics.Provider.list_events/2` and by `FreeBusy`, which reads the event
     # cache directly; no other provider honours it.
     field(:all_events_busy, :boolean, default: false)
+    # A subscription saved before its feed's redirects were held to the port
+    # rule, which `Ics.Feed` therefore follows to any port; the private
+    # address checks still apply. Set only by the migration that introduced
+    # it and never cast: a new subscription is held to the rule.
+    field(:redirect_port_rule_exempt, :boolean, default: false)
     field(:needs_reauth, :boolean, default: false)
     # When `needs_reauth` last went from false to true. Deliberately left in
     # place when the flag clears, so a flag raised and resolved within the
@@ -123,6 +131,13 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
     field(:reauth_flagged_at, :utc_datetime)
     field(:provider_account_id, :string)
     field(:provider_account_email, :string)
+    # The Microsoft tenant of an Outlook account (the id token's `tid`); nil
+    # for every other provider, and for an Outlook integration not connected
+    # since it was recorded.
+    field(:provider_tenant_id, :string)
+    # Other people's mailboxes an Exchange login can open, lower-cased and
+    # without repeats; see `DelegatedMailboxes`. Empty for every other provider.
+    field(:delegated_mailboxes, {:array, :string}, default: [])
     field(:sync_error, :string)
 
     # Google webhook channel fields
@@ -153,7 +168,12 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
       redact: true
     )
 
+    # The delta link of the default calendar's feed. Every other calendar the
+    # integration caches has its own feed, keyed by calendar id in
+    # `graph_calendar_feeds` (see `Outlook.CalendarFeed`); a null column reads
+    # as no such feed yet.
     field(:graph_delta_link, :string)
+    field(:graph_calendar_feeds, :map, default: %{})
     field(:last_outlook_notification_at, :utc_datetime)
 
     # CalDAV sync fields
@@ -242,9 +262,12 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
       :all_events_busy,
       :provider_account_id,
       :provider_account_email,
+      :provider_tenant_id,
+      :delegated_mailboxes,
       :user_id,
       :sync_error
     ])
+    |> update_change(:delegated_mailboxes, &DelegatedMailboxes.normalise/1)
     |> update_change(:base_url, &PathUtils.normalize_base_url/1)
     |> prune_caldav_sync_tokens()
     |> validate_required([:name, :provider, :user_id])
@@ -256,6 +279,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
     # boundary; this is the floor under every path.
     |> validate_length(:name, max: 255)
     |> validate_base_url_for_caldav()
+    |> validate_delegated_mailboxes()
     |> validate_inclusion(
       :provider,
       ProviderConfig.provider_constraint_list()
@@ -268,6 +292,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
     )
     |> URLValidator.validate_url(:base_url,
       block_private_ips: not SsrfGuard.allow_private_for_calendar?()
+    )
+    |> URLValidator.validate_port(:base_url,
+      allow_private: SsrfGuard.allow_private_for_calendar?()
     )
     |> encrypt_credentials()
     |> foreign_key_constraint(:user_id)
@@ -284,6 +311,80 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
       name: :unique_active_calendar_null_account_per_user,
       message: dgettext_noop("errors", "an integration for this provider already exists")
     )
+  end
+
+  # Checked whenever the list, the provider or the account address changes, so
+  # moving either of the latter cannot leave a list that now breaks a rule.
+  defp validate_delegated_mailboxes(changeset) do
+    mailboxes = get_field(changeset, :delegated_mailboxes) || []
+
+    if mailboxes != [] and
+         Enum.any?(
+           [:delegated_mailboxes, :provider, :provider_account_email],
+           &Map.has_key?(changeset.changes, &1)
+         ) do
+      changeset
+      |> reject_delegated_mailboxes_off_exchange()
+      |> reject_malformed_delegated_mailboxes(mailboxes)
+      |> reject_own_delegated_mailbox(mailboxes)
+    else
+      changeset
+    end
+  end
+
+  defp reject_delegated_mailboxes_off_exchange(changeset) do
+    if get_field(changeset, :provider) == "exchange" do
+      changeset
+    else
+      add_error(
+        changeset,
+        :delegated_mailboxes,
+        dgettext_noop("errors", "can only be set on an Exchange integration")
+      )
+    end
+  end
+
+  defp reject_malformed_delegated_mailboxes(changeset, mailboxes) do
+    case DelegatedMailboxes.validate(mailboxes) do
+      {:ok, _mailboxes} ->
+        changeset
+
+      {:error, :too_many} ->
+        # A counted message: `ChangesetErrors.translate/1` looks it up as a
+        # plural, so it is registered with `dngettext_noop/3` in
+        # `TymeslotWeb.Gettext.EctoErrorMsgids`, not here.
+        add_error(
+          changeset,
+          :delegated_mailboxes,
+          "can list at most %{count} mailboxes",
+          count: DelegatedMailboxes.max_mailboxes()
+        )
+
+      {:error, {:invalid_address, address}} ->
+        add_error(
+          changeset,
+          :delegated_mailboxes,
+          dgettext_noop("errors", "%{address} is not a valid mailbox address"),
+          address: address
+        )
+    end
+  end
+
+  # The login's own mailbox is already read; listing it again would show its
+  # calendars twice.
+  defp reject_own_delegated_mailbox(changeset, mailboxes) do
+    own =
+      changeset
+      |> get_field(:provider_account_email)
+      |> to_string()
+      |> String.trim()
+      |> String.downcase()
+
+    if own != "" and own in mailboxes do
+      add_error(changeset, :delegated_mailboxes, dgettext_noop("errors", "is your own mailbox"))
+    else
+      changeset
+    end
   end
 
   # A path's sync token only describes that path while it is synced. Kept after

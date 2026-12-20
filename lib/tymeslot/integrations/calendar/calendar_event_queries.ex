@@ -6,7 +6,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarEventQueries do
   `ProviderCalendarEventSchema.to_calendar_event/1`, so callers work with
   domain structs rather than database records. `ProviderCalendarEventQueries`
   remains the row-level module for the same table, and
-  `IntegrationCacheQueries.replace_cached_rows/3` the replacement a provider
+  `IntegrationCacheQueries.replace_cached_rows/4` the replacement a provider
   with more than one read path makes, one role at a time.
 
   It is also where the `role` column is honoured on the read side:
@@ -95,15 +95,37 @@ defmodule Tymeslot.Integrations.Calendar.CalendarEventQueries do
   end
 
   @doc """
+  The all-day rows of `in_range/3` over a date range: the cached events the
+  bookability rule weighs (`Tymeslot.Availability.Bookability`), as
+  `CalendarEvent` structs. `blocking_rules` as for `in_range/3`.
+  """
+  @spec all_day_in_range(
+          [integer()],
+          {Date.t(), Date.t()},
+          %{integer() => Selection.visibility_rule()}
+        ) :: [CalendarEvent.t()]
+  def all_day_in_range([], _range, _blocking_rules), do: []
+
+  def all_day_in_range(integration_ids, {%Date{} = range_start, %Date{} = range_end}, rules) do
+    ProviderCalendarEventSchema
+    |> where([e], e.calendar_integration_id in ^integration_ids)
+    |> where([e], e.role != ^@role_display_only)
+    |> where([e], ^Visibility.dynamic_for(rules))
+    |> where(
+      [e],
+      e.all_day == true and e.start_date <= ^range_end and e.end_date > ^range_start
+    )
+    |> Repo.all()
+    |> Enum.map(&ProviderCalendarEventSchema.to_calendar_event/1)
+  end
+
+  @doc """
   Returns the cached rows for the given integration IDs that overlap the range
   and are allowed to block availability.
 
   This is the **availability** read at row level: `display_only` rows are
-  excluded, because such a row describes an event the grid should render but
-  whose times cannot be trusted to block — Exchange's item path answers a
-  recurring series as a single master dated to its first occurrence, so
-  blocking on it would free up every later occurrence. `busy_only` rows, which
-  the display read excludes, are returned here.
+  excluded, for the reason `in_range/3`'s doc gives, and `busy_only` rows,
+  which the display read excludes, are returned here.
 
   `in_range/2` is the same read in canonical `CalendarEvent` terms and is
   defined in terms of this one, so the two cannot disagree about which rows may
@@ -135,22 +157,46 @@ defmodule Tymeslot.Integrations.Calendar.CalendarEventQueries do
 
   @doc """
   Says whether the integration already holds a row overlapping the window:
-  a row of `role`, or of any role when `role` is nil.
+  a row of `role`, of `role` in the one calendar `{:calendar,
+  provider_calendar_id, role}` names, of `role` in every calendar but those
+  `{:role_except_calendars, role, provider_calendar_ids}` names, or of any
+  role when nil.
 
   The input to a sync's empty-response guard. Scoped to a role, a run that
   read no busy intervals is judged against the busy rows it is about to
-  replace, not against the item rows it is not touching.
+  replace, not against the item rows it is not touching; scoped to a
+  calendar, a read answering for that calendar alone is judged against its
+  rows alone.
   """
-  @spec any_in_range?(integer(), String.t() | nil, DateTime.t(), DateTime.t()) :: boolean()
-  def any_in_range?(calendar_integration_id, role, range_start, range_end)
-      when is_nil(role) or role in @roles do
+  @spec any_in_range?(
+          integer(),
+          String.t()
+          | {:calendar, String.t(), String.t()}
+          | {:role_except_calendars, String.t(), [String.t()]}
+          | nil,
+          DateTime.t(),
+          DateTime.t()
+        ) :: boolean()
+  def any_in_range?(calendar_integration_id, scope, range_start, range_end) do
     ProviderCalendarEventSchema
     |> where([e], e.calendar_integration_id == ^calendar_integration_id)
-    |> where_role(role)
+    |> where_scope(scope)
     |> ProviderCalendarEventQueries.where_overlapping_range(range_start, range_end)
     |> Repo.exists?()
   end
 
-  defp where_role(query, nil), do: query
-  defp where_role(query, role), do: where(query, [e], e.role == ^role)
+  defp where_scope(query, nil), do: query
+  defp where_scope(query, role) when role in @roles, do: where(query, [e], e.role == ^role)
+
+  defp where_scope(query, {:calendar, provider_calendar_id, role}) when role in @roles,
+    do: where(query, [e], e.provider_calendar_id == ^provider_calendar_id and e.role == ^role)
+
+  defp where_scope(query, {:role_except_calendars, role, provider_calendar_ids})
+       when role in @roles,
+       do:
+         where(
+           query,
+           [e],
+           e.role == ^role and e.provider_calendar_id not in ^provider_calendar_ids
+         )
 end

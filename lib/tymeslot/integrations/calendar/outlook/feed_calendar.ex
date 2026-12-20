@@ -1,7 +1,8 @@
 defmodule Tymeslot.Integrations.Calendar.Outlook.FeedCalendar do
   @moduledoc """
-  The calendar an Outlook integration's delta feed covers, and the label its
-  cached rows are filed under.
+  The calendar an Outlook integration's default delta feed covers, and the
+  label its cached rows are filed under. Every other selected calendar has a
+  feed of its own (`Outlook.CalendarFeed`).
 
   The feed is `/me/calendarView/delta`: the account's default calendar. Its
   rows are filed under that calendar's real Graph id, as discovery lists it
@@ -10,11 +11,9 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.FeedCalendar do
   before the field existed), they are filed under `"primary"`, the name the
   rest of the Outlook code gives the default calendar.
 
-  The bootstrap and the delta used to label the same rows differently (the
-  booking calendar's id, and `"primary"`), and the cache keeps a row's first
-  label. `relabel/2` corrects that on every feed read: the rows the read
-  returned, and every row still filed under `"primary"`, move to the feed's
-  calendar.
+  The cache keeps a row's first label, so `relabel/2` runs on every feed
+  read: the rows the read returned, and every row still filed under
+  `"primary"`, move to the feed's calendar.
   """
 
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema

@@ -5,6 +5,7 @@ defmodule TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPickerTest do
 
   alias Tymeslot.Integrations.Shared.Providers.Descriptor
   alias Tymeslot.Integrations.Video.ProviderConfig
+  alias Tymeslot.Integrations.Video.Providers.ProviderRegistry
   alias TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPicker
 
   defp descriptor(type) do
@@ -13,13 +14,23 @@ defmodule TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPickerTest do
       type: type,
       display_name: ProviderConfig.display_name(type),
       config_schema: %{},
-      provider_module: ProviderConfig.get_provider_module(type)
+      provider_module: ProviderRegistry.get_provider_module(type)
     }
   end
 
   defp all_descriptors do
     Enum.map(
-      [:google_meet, :teams, :zoom, :kmeet, :mirotalk, :jitsi, :nextcloud_talk, :custom],
+      [
+        :google_meet,
+        :teams,
+        :zoom,
+        :kmeet,
+        :whereby,
+        :mirotalk,
+        :jitsi,
+        :nextcloud_talk,
+        :custom
+      ],
       &descriptor/1
     )
   end
@@ -35,7 +46,7 @@ defmodule TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPickerTest do
     test "files each provider in its group" do
       [hosted, self_hosted, other] = ProviderPicker.groups(all_descriptors(), [])
 
-      assert providers(hosted) == ~w(google_meet teams zoom kmeet)
+      assert providers(hosted) == ~w(google_meet teams zoom kmeet whereby)
       assert providers(self_hosted) == ~w(mirotalk jitsi nextcloud_talk)
       assert providers(other) == ~w(custom)
     end
@@ -45,7 +56,9 @@ defmodule TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPickerTest do
       all = Enum.flat_map(groups, &providers/1)
 
       assert Enum.sort(all) ==
-               Enum.sort(~w(google_meet teams zoom kmeet mirotalk jitsi nextcloud_talk custom))
+               Enum.sort(
+                 ~w(google_meet teams zoom kmeet whereby mirotalk jitsi nextcloud_talk custom)
+               )
 
       assert Enum.uniq(all) == all
     end

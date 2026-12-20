@@ -3,12 +3,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
   The connected CalDAV client every CalDAV-family provider hands to
   `Base.*` and `Http.*`.
 
-  A struct rather than a plain map for one reason: it carries the
-  integration's decrypted password, and only a struct can refuse to print it.
+  A struct rather than a plain map because it carries the integration's
+  decrypted password, and only a struct can refuse to print it:
   `@derive {Inspect, except: [:password]}` masks the field wherever the client
-  is inspected — an exception message, a `dbg/1`, an OTP crash report that
-  prints a task's arguments — which is what a plain map cannot do however
-  carefully the schema that produced the value marked it `redact: true`.
+  is inspected, however carefully the schema that produced the value marked it
+  `redact: true`. See `Tymeslot.Infrastructure.ProxyCredentials` for the full
+  reasoning.
 
   Build one through `build_client/2`, or `build_provider_client/4` and
   `client_for_integration/1` on top of it (`Providers.CaldavCommon`
@@ -16,7 +16,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
   """
 
   alias Tymeslot.Integrations.Calendar.CalDAV.Family
-  alias Tymeslot.Integrations.Calendar.CalDAV.Provider, as: CalDAVProvider
+  alias Tymeslot.Integrations.Calendar.CalDAV.ServerDetector
 
   @derive {Inspect, except: [:password]}
   defstruct [
@@ -24,6 +24,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
     :username,
     :password,
     :provider,
+    # The integration the client was built for, carried for log context
+    # only; a client built from a submitted form has none yet.
+    :calendar_integration_id,
     calendar_paths: [],
     # Every collection on the integration a write is allowed to target, which
     # is not the same as the one this client defaults to. A booking client
@@ -39,7 +42,11 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
     # reconnecting it): it has to reach a server whose host breaker its
     # earlier failures opened, since that is how the breaker gets closed.
     # Those paths are rate-limited per user already.
-    skip_breaker: false
+    skip_breaker: false,
+    # The integration's stored calendar list, for a rediscovery only: a
+    # delegator whose server does not answer keeps the calendars last listed
+    # for them (`CalDAV.ProxyDiscovery`). Empty for every other client.
+    known_calendars: []
   ]
 
   @type t :: %__MODULE__{
@@ -47,10 +54,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
           username: String.t() | nil,
           password: String.t() | nil,
           provider: atom(),
+          calendar_integration_id: pos_integer() | nil,
           calendar_paths: [String.t()],
           writable_calendar_paths: [String.t()],
           free_busy_paths: [String.t()],
-          skip_breaker: boolean()
+          skip_breaker: boolean(),
+          known_calendars: [Tymeslot.Integrations.Calendar.CalendarEntry.t()]
         }
 
   @doc """
@@ -71,9 +80,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
   base URL and calendar paths already put into that provider's own form.
 
   The credentials and `:writable_calendar_paths` are carried over as given.
-  A provider that rebuilt the config by hand used to drop the writable paths,
-  and the client then wrote every event to its booking calendar, whichever
-  calendar the organiser had picked.
+  Dropping the writable paths would make the client write every event to its
+  booking calendar, whichever calendar the organiser had picked.
   """
   @spec build_provider_client(map(), atom(), String.t() | nil, [String.t()]) :: t()
   def build_provider_client(config, provider, base_url, calendar_paths) do
@@ -85,7 +93,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
         calendar_paths: calendar_paths,
         writable_calendar_paths: config[:writable_calendar_paths],
         free_busy_paths: config[:free_busy_paths],
-        skip_breaker: config[:skip_breaker] || false
+        skip_breaker: config[:skip_breaker] || false,
+        calendar_integration_id: config[:calendar_integration_id],
+        known_calendars: config[:known_calendars]
       },
       provider: provider
     )
@@ -114,6 +124,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
           Map.get(config, "writable_calendar_paths") || [],
       free_busy_paths: Map.get(config, :free_busy_paths) || [],
       skip_breaker: Map.get(config, :skip_breaker, false),
+      calendar_integration_id: Map.get(config, :calendar_integration_id),
+      known_calendars: Map.get(config, :known_calendars) || [],
       provider: provider
     }
   end
@@ -123,8 +135,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
   # `"caldav"` row is not in it: its client takes the server type detected
   # from the URL, as every other generic CalDAV client does, so that its
   # calls trip the host breaker a reset closes
-  # (`CalendarCircuitBreaker.breaker_key/2`). Read at runtime rather than
-  # into a module attribute, so the struct module, which much of the app
+  # (`Tymeslot.Integrations.Calendar.CircuitBreaker.breaker_key/2`). Read at
+  # runtime rather than into a module attribute, so the struct module, which much of the app
   # compiles against, takes no compile-time dependency on `Family`.
 
   @doc """
@@ -137,7 +149,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
         base_url: integration.base_url,
         username: integration.username,
         password: integration.password,
-        calendar_paths: integration.calendar_paths
+        calendar_paths: integration.calendar_paths,
+        calendar_integration_id: Map.get(integration, :id)
       },
       provider: client_provider(integration)
     )
@@ -146,7 +159,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Client do
   defp client_provider(%{provider: provider, base_url: base_url}) do
     case Map.fetch(Family.client_providers(), provider) do
       {:ok, provider_atom} -> provider_atom
-      :error -> CalDAVProvider.client_provider(base_url)
+      :error -> ServerDetector.client_provider(base_url)
     end
   end
 end

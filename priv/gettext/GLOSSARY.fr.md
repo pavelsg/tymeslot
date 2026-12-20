@@ -98,6 +98,7 @@ one-way and strict: the same English word gets the same French word everywhere.
 | upgrade | **mettre à niveau** |
 | payment | **paiement** |
 | **refund** | **remboursement**: full → **remboursement intégral** **[SETTLED]** (never *total*); partial → **remboursement partiel** |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **réseau de cartes bancaires** |
 | video call | **appel vidéo** |
 | location | **lieu** |
 | reminder | **rappel** |
@@ -135,7 +136,7 @@ Settled while translating; reuse rather than re-coining.
 | booking link | **lien de réservation** |
 | link (the username field: the host's address at `/<username>`) | **lien** (*Votre lien*, *Commencez votre lien par une lettre…*); never *nom d’utilisateur* in the onboarding wizard |
 | **keep** (your link: save it somewhere you will find it) | **garder** (*Ou gardez-le pour plus tard*, *Commencez par envoyer ou garder votre lien*); never *conserver* or *enregistrer* here, which read as a save action |
-| **Live** (onboarding step name and badge) | **En ligne** (*Votre page est en ligne*, *Presque en ligne*); *Live Preview* stays **Aperçu en direct** |
+| **Live** (onboarding step name and badge) | **En ligne** (*Votre page est en ligne*, *Presque en ligne*); *Live Preview* stays **Aperçu en direct** (see the *Preview / Live Preview* row) |
 | Look (onboarding step: the theme) | **Style** (*Votre style*, *Comparer les styles*) |
 | double bookings | **doubles réservations** |
 | minimum notice | **préavis minimum** |
@@ -155,6 +156,17 @@ Settled while translating; reuse rather than re-coining.
 | **popup modal** | **Fenêtre modale** **[SETTLED]**, over marketing's *Modale popup*; in prose *en fenêtre modale* |
 | floating button | **Bouton flottant** |
 | Close modal | **Fermer la fenêtre modale** **[SETTLED]**, distinct from *Close dialogs* → **Fermer les boîtes de dialogue**; the English keeps modal and dialog apart, so French does too |
+| **bookable times** (the hatched layer on the organiser's calendar) | **plages réservables**; *bookable* (pill) → **Réservable**. Not *disponibilités* and not *créneaux libres*: *free* is the opposite of *busy* |
+| **Open for booking** (opening extra time for a meeting type) | **Ouvrir à la réservation**; the toast "Open for %{name} …" → **Ouvert pour %{name} …**; "Just this once" → **Uniquement cette fois**, "Every week" → **Chaque semaine** |
+| **Layers** (calendar rail heading) | **Calques** |
+| **Treat as Busy / Treat as Free** | **Considérer comme occupé / libre**; "Treat as" → **Considérer comme** |
+| Block this time / Blocked | **Bloquer ce créneau** / **Bloqué** |
+| Copy free times | **Copier les créneaux libres** |
+| Request (pill for a booking awaiting approval) / Expired | **Demande** / **Expirée** (feminine, agreeing with *demande*) |
+| **tell guests** (notify guests of a change to an event) | **prévenir les invités** (*Prévenir les invités*, *Supprimer et prévenir les invités*, *Impossible de prévenir les invités*, *Prévenez les invités une fois l’enregistrement terminé*); never *notifier* or *informer*. The message they receive is **une mise à jour** (*Les invités recevront une mise à jour*); the held, cancellable update is **en attente d’envoi** (*Cette mise à jour n’est plus en attente d’envoi*) |
+| **Tymeslot meeting** (a booked meeting sent from the calendar) | **réunion Tymeslot** (*Envoyer comme réunion Tymeslot*, *Ajoutez un invité pour envoyer une réunion Tymeslot*), kept apart from a plain calendar entry, which is an **événement**. Never *événement Tymeslot*, and never bare *réunion* where the two could be confused |
+| **Syncing** (a calendar write the provider has not confirmed yet) | **Synchronisation en cours**; in a sentence *Synchronisation avec votre calendrier en cours*. Never the bare *Synchronisation*, which reads as a setting or a section name |
+| **Preview** / **Live Preview** | **Aperçu** (noun: *Aperçu du thème*, *Aperçu de la réservation*) and **prévisualiser** (verb: *Connectez un calendrier pour prévisualiser*) / **Aperçu en direct**. *Live* here is **en direct**, not the onboarding badge's *En ligne* |
 | translation (noun; booking-page languages) | **traduction** (f., pl. **traductions**); *%{language} translations* → **Traductions : %{language}**, *Your %{language} translations* → **Vos traductions (%{language})**: `%{language}` is filled with the language’s own name, so it goes after a colon or in brackets, never after *en* or *de* |
 | translate | **traduire**; the participle agrees with *textes* (*%{translated}/%{total} traduits*) |
 | original language (the language the host writes their texts in) | **langue d’origine**; *in %{language}* → **dans la langue d’origine (%{language})**; the original text is **l’original** (*s’affiche dans sa version originale*); the badge beside that language is **originale**, agreeing with *langue* |
@@ -164,6 +176,12 @@ Settled while translating; reuse rather than re-coining.
 | Missing (a text not translated yet) | **Manquant** as the status pill; in running text the verb **manquer** (*certains textes manquent*) |
 | Translated (status) | **Traduit** |
 | Review (the link to a language's review page) | **Vérifier** |
+| **bot check** (the check itself, as an admin chooses it: ALTCHA or reCAPTCHA) | **vérification anti-bots** **[SETTLED]** (*Vérification anti-bots*, *la vérification anti-bots choisie ci-dessus*, *choisissez une autre vérification anti-bots*, *la vérification anti-bots facultative est émise et validée par votre propre serveur*). Never *vérification anti-spam* (the English says *bot*, not *spam*) and never *anti-robots*: *bot* is the word the catalogue already uses for Slack and Telegram bots. A bare "check" in the same admin context stays **vérification** |
+| **bot protection** (the feature an admin switches on per form) | **protection anti-bots** **[SETTLED]** (*Protection anti-bots*, *Protection anti-bots pour l’inscription*, *Protection anti-bots pour les formulaires de réservation activée / désactivée*). Never *protection anti-robots* |
+| **security verification** / **security check** (the neutral wording visitors see in errors) | **vérification de sécurité** **[SETTLED]** for both English words (*La vérification de sécurité a échoué*, *La vérification de sécurité n’a pas pu être effectuée*): visitors are not told what kind of check it is, so never *anti-bots* or *anti-spam* here, and French gains nothing from splitting *verification* and *check* into two words |
+| **spam** | **spam** (m.), only where the English says *spam*: *protégés contre le spam*, *vérification anti-spam* (*spam check*), *finissent en spam*. Never a stand-in for the bot check. The mail folder is **dossier des spams** **[SETTLED]** (*vérifiez votre dossier des spams*) |
+| **proof of work** | **preuve de travail**; "a proof-of-work check" → *une vérification par preuve de travail* |
+| **site owner** (whoever runs the Tymeslot instance or the website the page is on, as visitors are told) | **responsable du site** **[SETTLED]** (*Veuillez prévenir le responsable du site*). Not *propriétaire du site* (the person running it need not own it) and never *organisateur*: it is not the host of a meeting |
 
 **Weekday abbreviations:** `Lun.` · `Mar.` · `Mer.` · `Jeu.` · `Ven.` · `Sam.` · `Dim.`
 **[SETTLED]**, with the full stop. French abbreviation by truncation takes a point, and
@@ -171,6 +189,16 @@ Settled while translating; reuse rather than re-coining.
 
 > The **all-caps** msgids (`MON`, `TUE`, …) are a *separate* string used in the compact
 > calendar strip, and they stay periodless: `LUN`, `MAR`, … Do not "fix" them to match.
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | fr |
+|---|---|
+| session (one meeting within a booking series) | **séance** (`Séance %{position} sur %{count}`, `Gérer toutes les séances`); never `session` |
+| series (a booking series) | **série** (`Nouvelle série`) |
+| recurring bookings (the Pro feature that lets a booker book a series) | **réservations récurrentes** (`Réservations récurrentes`, `Réservations de groupe et récurrentes`); always with the noun *réservation*, never *événement*. A recurring calendar event is another notion: **événement récurrent** |
 
 ### Booking pages (a host's extra pages)
 
@@ -232,7 +260,7 @@ Analytics→Statistiques.
 
 ## 3. DO NOT TRANSLATE: keep verbatim
 
-**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google,
+**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA, Google,
 Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail,
 Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth,
 OIDC, SSO, Oban, UTM, Cloudron.
@@ -288,7 +316,8 @@ grammar forces an agreement inside a tag, change the *text*, never the tag:
 **Typography (use these characters):**
 
 - **Apostrophe `’` (U+2019), always.** Never the ASCII `'`. The whole French catalogue is
-  normalised to `’` and there is a check for it. `l’organisateur`, `n’est`, `d’origine`.
+  normalised to `’`, and the gettext completeness test fails on an ASCII `'` between two
+  letters in any French msgstr. `l’organisateur`, `n’est`, `d’origine`.
 - Quotes: **guillemets `« … »`**, with a space inside each guillemet: `« %{title} »`.
   Never `"…"`.
 - **A space before `? ! : ;`**: `Voulez-vous vraiment continuer ?`, `Réunion : %{title}`.

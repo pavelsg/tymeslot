@@ -9,18 +9,22 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
   use Tymeslot.DataCase, async: false
   use Oban.Testing, repo: Tymeslot.Repo
 
+  @moduletag sync: [:app_env, :breaker]
+
   import Tymeslot.ConfigTestHelpers
 
   alias Tymeslot.Clock
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.{Breakers, UserSmtpSettingsSchema}
+  alias Tymeslot.EmailSending.{Breakers, SendingIdentitySchema}
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.Infrastructure.CircuitBreaker
-  alias Tymeslot.Security.Encryption
   alias Tymeslot.Test.FakeSmtpRelay
   alias Tymeslot.Workers.EmailWorker
 
   @moduletag :emails
   @moduletag :integration
+
+  @platform "bookings@platform.example"
 
   defmodule Destination do
     @moduledoc false
@@ -42,13 +46,13 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
 
   setup %{certificates: certificates} do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: Destination,
-      user_smtp_cacertfile: certificates.cacertfile,
+      custom_sender_enabled: true,
+      custom_sender_destination_module: Destination,
+      custom_sender_cacertfile: certificates.cacertfile,
       email_service_module: Tymeslot.Emails.EmailService
     )
 
-    owner = insert(:user)
+    owner = EmailSendingTestHelpers.custom_sender_owner()
     settings = settings(owner, "owner-account", "owner-secret", "bookings@owner.example.com")
     %{owner: owner, settings: settings}
   end
@@ -89,7 +93,8 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
                  from_name: "Replacement brand",
                  from_address: "new@owner.example.com"
                },
-               {context.settings.id, context.settings.revision}
+               {context.settings.id, context.settings.revision},
+               recent_auth(context.owner)
              )
 
     assert replacement.enabled
@@ -153,21 +158,49 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
     refute_received {:smtp_relay, {:message, _more}}
   end
 
+  test "a meeting without an organizer is confirmed from the platform sender", context do
+    use_relay(context.certificates, auth_users: %{"owner-account" => "owner-secret"})
+
+    with_config(:tymeslot,
+      email: Keyword.put(Application.fetch_env!(:tymeslot, :email), :from_email, @platform)
+    )
+
+    meeting =
+      insert(:meeting,
+        organizer_user_id: nil,
+        organizer_email: context.owner.email,
+        attendee_email: "guest@example.com"
+      )
+
+    job =
+      %{"action" => "send_confirmation_emails", "meeting_id" => meeting.id}
+      |> EmailWorker.new()
+      |> Oban.insert!()
+
+    assert :ok = run(job)
+
+    assert_received {:email, %{to: [{_name, "guest@example.com"}], from: {_from, @platform}}}
+    refute_received {:smtp_relay, {:message, _custom}}
+  end
+
   defp settings(owner, username, password, address) do
-    settings = %UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.example.com",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt(username),
-      password_encrypted: Encryption.encrypt(password),
-      from_address: address,
-      from_name: "Booking brand",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: Clock.utc_now()
-    }
+    settings =
+      EmailSendingTestHelpers.put_credentials(
+        %SendingIdentitySchema{
+          user_id: owner.id,
+          host: "smtp.example.com",
+          port: 587,
+          security: :starttls,
+          from_address: address,
+          from_name: "Booking brand",
+          enabled: true,
+          revision: 1,
+          tested_revision: 1,
+          tested_at: Clock.utc_now()
+        },
+        username,
+        password
+      )
 
     Repo.insert!(settings)
   end

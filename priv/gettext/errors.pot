@@ -273,27 +273,27 @@ msgstr[1] ""
 msgid "video server checks"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/booking.ex
 #, elixir-autogen, elixir-format
 msgid "bookings"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/dashboard.ex
 #, elixir-autogen, elixir-format
 msgid "calendar event moves"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/accounts.ex
 #, elixir-autogen, elixir-format
 msgid "password reset requests"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/accounts.ex
 #, elixir-autogen, elixir-format
 msgid "signup attempts"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/accounts.ex
 #, elixir-autogen, elixir-format
 msgid "verification emails"
 msgstr ""
@@ -378,11 +378,6 @@ msgstr ""
 msgid "group bookings cannot require approval"
 msgstr ""
 
-#: lib/tymeslot/meeting_types/group_validation.ex
-#, elixir-autogen, elixir-format
-msgid "group bookings cannot require payment"
-msgstr ""
-
 #: lib/tymeslot/meeting_types/meeting_type_schema.ex
 #, elixir-autogen, elixir-format
 msgid "You already have a meeting type with this name"
@@ -451,11 +446,6 @@ msgstr ""
 #: lib/tymeslot/availability/breaks.ex
 #, elixir-autogen, elixir-format
 msgid "Work hours not found"
-msgstr ""
-
-#: lib/tymeslot/meetings/unique_slot.ex
-#, elixir-autogen, elixir-format
-msgid "You already have a confirmed meeting at this time."
 msgstr ""
 
 #: lib/tymeslot/meetings/participant_schema.ex
@@ -527,9 +517,9 @@ msgid "is not a supported language"
 msgstr ""
 
 #: lib/tymeslot/auth/user_schema.ex
+#: lib/tymeslot/meetings/booker_contact.ex
 #: lib/tymeslot/meetings/guest_schema.ex
-#: lib/tymeslot/meetings/meeting_schema.ex
-#: lib/tymeslot/meetings/participant_schema.ex
+#: lib/tymeslot/meetings/meeting_rules.ex
 #, elixir-autogen, elixir-format
 msgid "is not a supported locale"
 msgstr ""
@@ -823,7 +813,7 @@ msgstr ""
 msgid "must not repeat a duration"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/dashboard.ex
 #, elixir-autogen, elixir-format
 msgid "meeting moves"
 msgstr ""
@@ -853,22 +843,22 @@ msgstr ""
 msgid "is already the address of one of your meeting types"
 msgstr ""
 
-#: lib/tymeslot/email_sending/user_smtp_settings_schema.ex
+#: lib/tymeslot/email_sending/sending_identity_schema.ex
 #, elixir-autogen, elixir-format
 msgid "must be a public SMTP hostname"
 msgstr ""
 
-#: lib/tymeslot/email_sending/user_smtp_settings_schema.ex
+#: lib/tymeslot/email_sending/sending_identity_schema.ex
 #, elixir-autogen, elixir-format
 msgid "must be valid UTF-8"
 msgstr ""
 
-#: lib/tymeslot/email_sending/user_smtp_settings_schema.ex
+#: lib/tymeslot/email_sending/sending_identity_schema.ex
 #, elixir-autogen, elixir-format
 msgid "must match the selected SMTP port"
 msgstr ""
 
-#: lib/tymeslot/email_sending/user_smtp_settings_schema.ex
+#: lib/tymeslot/email_sending/sending_identity_schema.ex
 #, elixir-autogen, elixir-format
 msgid "must not contain control characters"
 msgstr ""
@@ -883,9 +873,39 @@ msgstr ""
 msgid "must be in the future"
 msgstr ""
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/limits/booking.ex
 #, elixir-autogen, elixir-format
 msgid "invitation links"
+msgstr ""
+
+#: lib/tymeslot/email_sending/sending_identity_schema.ex
+#, elixir-autogen, elixir-format
+msgid "must be entered again for the new server"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation-only meeting types cannot be booked as a series."
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types with fixed dates can offer a series only as sessions the booker picks."
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "One-off meeting types cannot be booked as a series."
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be between %{min} and %{max}"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must not be less than the minimum"
 msgstr ""
 
 #: lib/tymeslot/profiles/profile_schema.ex
@@ -896,4 +916,149 @@ msgstr ""
 #: lib/tymeslot/content_translations/catalogue.ex
 #, elixir-autogen, elixir-format
 msgid "is not a translation language"
+msgstr ""
+
+#: lib/tymeslot/meetings/unique_slot.ex
+#, elixir-autogen, elixir-format
+msgid "This time is no longer available. Please choose another time."
+msgstr ""
+
+#: lib/tymeslot/meeting_types/email_verification_rule.ex
+#, elixir-autogen, elixir-format
+msgid "email confirmation cannot be combined with payment"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#, elixir-autogen, elixir-format
+msgid "would give a reserved booking link; choose another name or set a custom link"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be at most %{max} at this rhythm, so that every session falls within a year"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that ask invitees to confirm their email cannot be booked as a series."
+msgstr ""
+
+#: lib/tymeslot/security/rate_limiter/limits/dashboard.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe account checks"
+msgstr ""
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Paid group meeting types cannot be booked as a series."
+msgstr ""
+
+#: lib/tymeslot/security/submit_timing.ex
+#, elixir-autogen, elixir-format
+msgid "The form was sent a moment too soon after it opened. Please check your details and send it again."
+msgstr ""
+
+#: lib/tymeslot/integrations/calendar/calendar_integration_schema.ex
+#, elixir-autogen, elixir-format
+msgid "%{address} is not a valid mailbox address"
+msgstr ""
+
+#: lib/tymeslot_web/gettext/ecto_error_msgids.ex
+#, elixir-autogen, elixir-format
+msgid "can list at most %{count} mailboxes"
+msgid_plural "can list at most %{count} mailboxes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/integrations/calendar/calendar_integration_schema.ex
+#, elixir-autogen, elixir-format
+msgid "can only be set on an Exchange integration"
+msgstr ""
+
+#: lib/tymeslot/integrations/calendar/calendar_integration_schema.ex
+#, elixir-autogen, elixir-format
+msgid "is your own mailbox"
+msgstr ""
+
+#: lib/tymeslot/account_limits/sending_budget.ex
+#, elixir-autogen, elixir-format
+msgid "%{emails} has been sent too many invitations recently. Please try again later."
+msgid_plural "%{emails} have been sent too many invitations recently. Please try again later."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/sending_budget.ex
+#, elixir-autogen, elixir-format
+msgid "That would pass your sending limit for invitations: you can invite %{count} more person for now."
+msgid_plural "That would pass your sending limit for invitations: you can invite %{count} more people for now."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/sending_budget.ex
+#, elixir-autogen, elixir-format
+msgid "You have reached your sending limit for invitations. Please try again later."
+msgstr ""
+
+#: lib/tymeslot/security/rate_limiter/limits/dashboard.ex
+#, elixir-autogen, elixir-format
+msgid "new polls"
+msgstr ""
+
+#: lib/tymeslot/security/rate_limiter/limits/accounts.ex
+#, elixir-autogen, elixir-format
+msgid "password confirmations"
+msgstr ""
+
+#: lib/tymeslot/account_limits/account_totals.ex
+#, elixir-autogen, elixir-format
+msgid "An account can have at most %{count} calendar integration, and you have reached that. Remove some to connect another."
+msgid_plural "An account can have at most %{count} calendar integrations, and you have reached that. Remove some to connect another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/account_totals.ex
+#, elixir-autogen, elixir-format
+msgid "An account can have at most %{count} meeting type, and you have reached that. Delete some to create another."
+msgid_plural "An account can have at most %{count} meeting types, and you have reached that. Delete some to create another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/account_totals.ex
+#, elixir-autogen, elixir-format
+msgid "An account can have at most %{count} poll open or in draft, and you have reached that. Cancel or delete some to start another."
+msgid_plural "An account can have at most %{count} polls open or in draft, and you have reached that. Cancel or delete some to start another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/account_totals.ex
+#, elixir-autogen, elixir-format
+msgid "An account can have at most %{count} unused invitation link, and you have reached that. Revoke some to create another."
+msgid_plural "An account can have at most %{count} unused invitation links, and you have reached that. Revoke some to create another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/account_totals.ex
+#, elixir-autogen, elixir-format
+msgid "An account can have at most %{count} video integration, and you have reached that. Remove some to connect another."
+msgid_plural "An account can have at most %{count} video integrations, and you have reached that. Remove some to connect another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/sending_budget.ex
+#, elixir-autogen, elixir-format
+msgid "That is more people than a new account can invite at once: up to %{count} person. Invite fewer people, or try again once your account is older."
+msgid_plural "That is more people than a new account can invite at once: up to %{count} people. Invite fewer people, or try again once your account is older."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/account_limits/sending_budget.ex
+#, elixir-autogen, elixir-format
+msgid "That is more people than your account can invite at once: up to %{count} person. Invite fewer people."
+msgid_plural "That is more people than your account can invite at once: up to %{count} people. Invite fewer people."
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/tymeslot/security/rate_limiter/limits/booking.ex
+#, elixir-autogen, elixir-format
+msgid "abuse reports"
 msgstr ""

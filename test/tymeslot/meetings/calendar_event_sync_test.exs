@@ -1,5 +1,6 @@
 defmodule Tymeslot.Meetings.CalendarEventSyncTest do
   use Tymeslot.DataCase, async: true
+  use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :meetings
   @moduletag :integration
@@ -85,9 +86,9 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
         {:error, "Fatal server error"}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn _meeting, _reason -> :ok end)
-
       assert {:error, "Fatal server error"} = CalendarEventSync.create(meeting.id, 5)
+
+      assert_sync_error_enqueued(meeting.id, "Fatal server error")
     end
 
     test "updates from a fresh read when the event already exists at the meeting's UID" do
@@ -149,16 +150,17 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
     end
 
     test "recreates the event when the provider reports it as not found (404 recovery)" do
-      %{user: user, integration: integration, meeting: meeting} = setup_calendar_scenario()
+      %{integration: integration, meeting: meeting} = setup_calendar_scenario()
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :update_event, fn ^uid, _data, _ctx ->
         {:error, :not_found}
       end)
 
-      # Recovery path creates against the organizer's user id.
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, id ->
-        assert id == user.id
+      # Recovery creates in the booking's own calendar, as a first create does.
+      meeting_id = meeting.id
+
+      expect(Tymeslot.CalendarMock, :create_event, fn _data, %MeetingSchema{id: ^meeting_id} ->
         {:ok, CreatedEvent.from_provider_event(%{"uid" => "new-google-event-id"})}
       end)
 
@@ -206,12 +208,9 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
         {:error, :precondition_failed}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn meeting, reason ->
-        assert {meeting.id, reason} == {meeting_id, :calendar_event_not_updatable}
-        :ok
-      end)
-
       assert {:error, :calendar_event_not_updatable} = CalendarEventSync.update(meeting_id, 5)
+
+      assert_sync_error_enqueued(meeting_id, "calendar_event_not_updatable")
     end
 
     test "returns {:error, :meeting_not_found} for a non-existent meeting" do
@@ -222,151 +221,6 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
   # The journey through a reschedule and the real Outlook client is in
   # `Tymeslot.Bookings.RescheduleTeamsCalendarEventTest`; these pin the
   # branches it does not reach.
-  describe "replace/3" do
-    setup do
-      %{integration: integration, meeting: meeting} = setup_calendar_scenario()
-
-      {:ok, meeting} =
-        MeetingQueries.update_meeting(meeting, %{provider_event_id: "teams-event"})
-
-      %{integration: integration, meeting: meeting}
-    end
-
-    test "on a retry after the new event was recorded, only deletes the old one", %{
-      meeting: meeting
-    } do
-      {:ok, meeting} =
-        MeetingQueries.update_meeting(meeting, %{provider_event_id: "replacement-event"})
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "teams-event", _ctx, _opts -> :ok end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 2)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "replacement-event"
-    end
-
-    test "keeps the new event recorded when deleting the old one fails, for the retry", %{
-      integration: integration,
-      meeting: meeting
-    } do
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, CreatedEvent.provider_minted("replacement-event")}
-      end)
-
-      expect(Tymeslot.CalendarMock, :get_booking_integration_info, fn _ctx ->
-        {:ok, %{integration_id: integration.id, calendar_path: "primary"}}
-      end)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "teams-event", _ctx, _opts ->
-        {:error, :connection_failed}
-      end)
-
-      assert {:error, :connection_failed} =
-               CalendarEventSync.replace(meeting.id, "teams-event", 1)
-
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "replacement-event"
-    end
-
-    test "records the new event even with no booking integration to name", %{meeting: meeting} do
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, CreatedEvent.provider_minted("replacement-event")}
-      end)
-
-      expect(Tymeslot.CalendarMock, :get_booking_integration_info, fn _ctx ->
-        {:error, :no_integration}
-      end)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "teams-event", _ctx, _opts -> :ok end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "replacement-event"
-    end
-
-    test "updates rather than replaces an event that holds a room again", %{meeting: meeting} do
-      {:ok, meeting} =
-        MeetingQueries.update_meeting(meeting, %{video_room_id: "teams-event"})
-
-      expect(Tymeslot.CalendarMock, :update_event, fn "teams-event", _data, _ctx -> :ok end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "teams-event"
-    end
-
-    # The video queue does not wait for the calendar queue: a room job can
-    # switch Teams on for the old event again, and record it, while the new
-    # event is being written. The meeting is then re-read under its lock.
-    test "deletes the new event and updates the old one when a room is attached to it meanwhile",
-         %{meeting: meeting} do
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{video_room_id: "teams-event"})
-        {:ok, CreatedEvent.provider_minted("replacement-event")}
-      end)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "replacement-event", _ctx, _opts -> :ok end)
-      expect(Tymeslot.CalendarMock, :update_event, fn "teams-event", _data, _ctx -> :ok end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-
-      assert %{provider_event_id: "teams-event", video_room_id: "teams-event"} =
-               Repo.get!(MeetingSchema, meeting.id)
-    end
-
-    test "deletes the new event when the meeting is cancelled while it is written", %{
-      meeting: meeting
-    } do
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
-        {:ok, CreatedEvent.provider_minted("replacement-event")}
-      end)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "replacement-event", _ctx, _opts -> :ok end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "teams-event"
-    end
-
-    # Two replacements of one event, the second queued behind the first: the
-    # second finds the meeting on the first's new event and has nothing left
-    # to write, and the old event it deletes is already gone.
-    test "a second replacement of the same event creates nothing", %{
-      integration: integration,
-      meeting: meeting
-    } do
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, CreatedEvent.provider_minted("replacement-event")}
-      end)
-
-      expect(Tymeslot.CalendarMock, :get_booking_integration_info, fn _ctx ->
-        {:ok, %{integration_id: integration.id, calendar_path: "primary"}}
-      end)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "teams-event", _ctx, _opts -> :ok end)
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-
-      expect(Tymeslot.CalendarMock, :delete_event, fn "teams-event", _ctx, _opts ->
-        {:error, :not_found}
-      end)
-
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "replacement-event"
-    end
-
-    test "returns {:error, :meeting_not_found} for a meeting deleted in the meantime" do
-      # Any calendar call would fail the test: none is expected.
-      assert {:error, :meeting_not_found} =
-               CalendarEventSync.replace(UUID.generate(), "teams-event", 1)
-    end
-
-    test "leaves the event of a meeting cancelled in the meantime to its delete job", %{
-      meeting: meeting
-    } do
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
-
-      # Any calendar call would fail the test: none is expected.
-      assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
-      assert Repo.get!(MeetingSchema, meeting.id).provider_event_id == "teams-event"
-    end
-  end
-
   describe "delete/2" do
     # Deletion is only ever scheduled once the meeting's slot has already
     # been voided (cancellation, or a pending reschedule request) — mirror
@@ -640,5 +494,11 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
       assert {:error, :calendar_mapping_persistence_failed} =
                CalendarEventSync.create(meeting.id, 1)
     end
+  end
+
+  defp assert_sync_error_enqueued(meeting_id, reason) do
+    action = "send_calendar_sync_error"
+    args = %{"action" => action, "meeting_id" => meeting_id, "error_reason" => reason}
+    assert_enqueued(worker: Tymeslot.Workers.EmailWorker, args: args)
   end
 end

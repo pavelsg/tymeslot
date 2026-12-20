@@ -12,7 +12,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
   itself, and nothing that has released its slot blocks at all.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :availability
   @moduletag :bookings
@@ -20,10 +20,10 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
   import Mox
   import Tymeslot.AvailabilityTestHelpers
 
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Bookings.Create
   alias Tymeslot.CalendarMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.TestMocks
 
   setup :verify_on_exit!
@@ -33,7 +33,6 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
   setup do
     TestMocks.setup_all_mocks()
     TestMocks.stub_no_calendar_events()
-    AvailabilityCache.clear_all()
 
     %{user: user, profile: profile} = create_bookable_profile(timezone: @timezone)
 
@@ -221,10 +220,11 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
       # last date or it offers a slot the submit, which reads the slot's own
       # range, then refuses.
       host = around_the_clock_host()
+      meeting_type = insert(:meeting_type, user: host.user, duration_minutes: 1440)
       last_date = Date.add(Date.utc_today(), host.schedule.advance_booking_days)
       event_start = DateTime.new!(Date.add(last_date, 1), ~T[00:05:00], "Etc/UTC")
 
-      AvailabilityCache.clear_all()
+      Cache.invalidate_for_user(host.user.id)
 
       assert "12:00 AM" in offered(host.profile, last_date, 1440),
              "without the event the slot is on offer, or the refutation below proves nothing"
@@ -240,7 +240,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
         }
       ])
 
-      AvailabilityCache.clear_all()
+      Cache.invalidate_for_user(host.user.id)
       refute "12:00 AM" in offered(host.profile, last_date, 1440)
 
       assert {:error, :slot_taken} =
@@ -251,7 +251,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
                    duration: "1440min",
                    user_timezone: "Etc/UTC",
                    organizer_user_id: host.user.id,
-                   meeting_type_id: nil
+                   meeting_type_id: meeting_type.id
                  },
                  %{"name" => "Late", "email" => "late@example.com", "message" => ""}
                )
@@ -293,7 +293,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
   end
 
   defp slots(context, reschedule_uid \\ nil) do
-    AvailabilityCache.clear_all()
+    Cache.invalidate_for_user(context.profile.user_id)
 
     {:ok, slots} =
       context
@@ -304,7 +304,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
   end
 
   defp days(context, start_date, end_date) do
-    AvailabilityCache.clear_all()
+    Cache.invalidate_for_user(context.profile.user_id)
 
     {:ok, days} =
       context

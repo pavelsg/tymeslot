@@ -6,7 +6,7 @@ defmodule TymeslotWeb.Live.Themes.IgnoredStepEventTest do
   means a template sends a name nothing knows.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :bookings
   @moduletag :themes
@@ -35,7 +35,7 @@ defmodule TymeslotWeb.Live.Themes.IgnoredStepEventTest do
     |> stub(:get_events_for_range_fresh, fn _user_id, _start_date, _end_date -> {:ok, []} end)
     |> stub(:get_booking_integration_info, fn _user_id -> {:error, :no_integration} end)
 
-    LogCapture.attach()
+    LogCapture.attach(scope: :test)
     :ok
   end
 

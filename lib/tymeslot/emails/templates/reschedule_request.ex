@@ -4,9 +4,9 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
   """
 
   import Swoosh.Email
-  alias Tymeslot.Bookings.MeetingLinks
-  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias Tymeslot.Emails.RecipientLocale
+  alias Tymeslot.Meetings.AttendeeView
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
 
   alias Tymeslot.Emails.Shared.{
@@ -15,6 +15,7 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
     Formatting,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     Styles,
     TemplateHelper,
     Text,
@@ -23,6 +24,7 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
   }
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   @intent :cancelled
 
@@ -35,14 +37,14 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
   end
 
   defp render_current(%Meeting{reschedule_url: url} = meeting) when is_binary(url) do
+    report_url = ReportLine.for_host(meeting.organizer_user_id, meeting: meeting.uid)
     locale = RecipientLocale.attendee_locale(meeting)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
       # The stored title and texts are in the organiser's language; the booker
       # reads them in theirs.
-      meeting = AttendeeTexts.attendee_view(meeting, locale)
+      meeting = AttendeeView.build(meeting, locale)
 
-      # Convert time to attendee's timezone if available
       attendee_time = TimezoneHelper.convert_to_attendee_timezone(meeting)
 
       # The appointment is cancelled, so there is no address left to arrange.
@@ -83,6 +85,7 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
             "Hi %{name}, I need to reschedule our upcoming meeting. Could you please select a new time that works for you?",
             name: meeting.attendee_name
           ),
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking_requests", "Reschedule"),
           stage_title: dgettext("emails_booking_requests", "Let's find a new time"),
@@ -106,6 +109,7 @@ defmodule Tymeslot.Emails.Templates.RescheduleRequest do
       )
       |> html_body(html_body)
       |> text_body(build_text_body(meeting, meeting_details, locale))
+      |> ReportLine.put_text(report_url)
     end)
   end
 

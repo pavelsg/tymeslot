@@ -14,6 +14,7 @@ defmodule Tymeslot.FeaturesTest do
 
   use Tymeslot.DataCase, async: false
   @moduletag :infrastructure
+  @moduletag sync: :app_env
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
@@ -72,15 +73,6 @@ defmodule Tymeslot.FeaturesTest do
     @impl Tymeslot.Features.CheckerBehaviour
     @spec check_access(integer(), atom()) :: {:error, :feature_disabled}
     def check_access(_user_id, _feature), do: {:error, :feature_disabled}
-  end
-
-  defmodule ProRequiredChecker do
-    @moduledoc false
-    @behaviour Tymeslot.Features.CheckerBehaviour
-
-    @impl Tymeslot.Features.CheckerBehaviour
-    @spec check_access(integer(), atom()) :: {:error, :pro_required}
-    def check_access(_user_id, _feature), do: {:error, :pro_required}
   end
 
   defmodule BogusReturnChecker do
@@ -223,12 +215,6 @@ defmodule Tymeslot.FeaturesTest do
       refute Features.meeting_payments_allowed?(42)
     end
 
-    test "denies when the checker returns {:error, :pro_required}" do
-      with_config(:tymeslot, :feature_access_checker, ProRequiredChecker)
-
-      refute Features.meeting_payments_allowed?(42)
-    end
-
     test "denies when the checker fails (generic error collapsed to :feature_access_checker_failed)" do
       with_config(:tymeslot, :feature_access_checker, GenericErrorChecker)
 
@@ -242,6 +228,20 @@ defmodule Tymeslot.FeaturesTest do
     end
   end
 
+  describe "meeting_payments_access/1" do
+    test "is :ok when the checker only asks for a Stripe account" do
+      with_config(:tymeslot, :feature_access_checker, StripeRequiredChecker)
+
+      assert Features.meeting_payments_access(42) == :ok
+    end
+
+    test "passes the refusal's reason on" do
+      with_config(:tymeslot, :feature_access_checker, InsufficientPlanChecker)
+
+      assert Features.meeting_payments_access(42) == {:error, :insufficient_plan}
+    end
+  end
+
   describe "is_access_error/1" do
     test "matches the refusals check_access/2 returns and no other error" do
       returned =
@@ -252,7 +252,7 @@ defmodule Tymeslot.FeaturesTest do
         end
 
       refusals =
-        returned ++ [:insufficient_plan, :feature_disabled, :pro_required, :stripe_required]
+        returned ++ [:insufficient_plan, :feature_disabled, :stripe_required]
 
       assert Enum.reject(refusals, &access_error?/1) == []
       refute Enum.any?([:not_found, :rate_limited, "insufficient_plan", nil], &access_error?/1)

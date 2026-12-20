@@ -46,10 +46,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries do
   @doc """
   Finds an integration by its Microsoft Graph subscription ID.
 
-  Intentionally matches inactive integrations to handle in-flight notifications gracefully.
-  Returns `{:ok, integration}` if found, `{:error, :not_found}` otherwise, with
-  the OAuth tokens left encrypted for the reason given on
-  `get_by_google_channel_id/1`.
+  Like `get_by_google_channel_id/1`, matches inactive integrations and leaves
+  the OAuth tokens encrypted. Returns `{:ok, integration}` if found,
+  `{:error, :not_found}` otherwise.
   """
   @spec get_by_graph_subscription_id(String.t()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
@@ -263,6 +262,123 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries do
     |> Repo.update()
   end
 
+  @doc """
+  Merges `fields` into the stored feed of the Outlook calendar `calendar_id`
+  (`graph_calendar_feeds`), creating it when there is none, unless
+  `existing_only: true` is given.
+
+  One atomic jsonb edit rather than a changeset over the whole map: a sync
+  writes each calendar's feed from the integration it loaded at the start,
+  so replacing the map would drop what it wrote for another calendar
+  earlier in the same run.
+  """
+  @spec put_calendar_feed(CalendarIntegrationSchema.t(), String.t(), map(), keyword()) :: :ok
+  def put_calendar_feed(%CalendarIntegrationSchema{id: id}, calendar_id, fields, opts \\ [])
+      when is_binary(calendar_id) and is_map(fields) do
+    integration = from(ci in CalendarIntegrationSchema, where: ci.id == ^id)
+
+    integration =
+      if Keyword.get(opts, :existing_only, false),
+        do:
+          where(
+            integration,
+            [ci],
+            fragment("? \\? ?::text", ci.graph_calendar_feeds, ^calendar_id)
+          ),
+        else: integration
+
+    query =
+      from(ci in integration,
+        update: [
+          set: [
+            graph_calendar_feeds:
+              fragment(
+                "COALESCE(?, '{}'::jsonb) || jsonb_build_object(?::text, COALESCE(? -> ?::text, '{}'::jsonb) || ?::jsonb)",
+                ci.graph_calendar_feeds,
+                ^calendar_id,
+                ci.graph_calendar_feeds,
+                ^calendar_id,
+                type(^fields, :map)
+              )
+          ]
+        ]
+      )
+
+    Repo.update_all(query, [])
+    :ok
+  end
+
+  @doc """
+  Updates what the feed of the Outlook calendar `calendar_id` yielded
+  (`Outlook.FeedHoldings`): adds `added`, its event ids by uid, and forgets
+  `forgotten`, by uid. With `replace: true` the feed's yielded copies
+  become `added` alone. Atomic, as `put_calendar_feed/3` is, and for the
+  same reason.
+  """
+  @spec update_yielded(CalendarIntegrationSchema.t(), String.t(), map(), [String.t()], keyword()) ::
+          :ok
+  def update_yielded(
+        %CalendarIntegrationSchema{id: id},
+        calendar_id,
+        added,
+        forgotten,
+        opts \\ []
+      )
+      when is_binary(calendar_id) and is_map(added) and is_list(forgotten) do
+    # A null list of forgotten uids starts from no copies at all.
+    forgotten = if Keyword.get(opts, :replace, false), do: nil, else: forgotten
+
+    query =
+      from(ci in CalendarIntegrationSchema,
+        where: ci.id == ^id,
+        update: [
+          set: [
+            graph_calendar_feeds:
+              fragment(
+                """
+                COALESCE(?, '{}'::jsonb) || jsonb_build_object(?::text,
+                  COALESCE(? -> ?::text, '{}'::jsonb) || jsonb_build_object('yielded',
+                    CASE WHEN ?::text[] IS NULL THEN '{}'::jsonb
+                    ELSE COALESCE(? -> ?::text -> 'yielded', '{}'::jsonb) - ?::text[] END
+                    || ?::jsonb))
+                """,
+                ci.graph_calendar_feeds,
+                ^calendar_id,
+                ci.graph_calendar_feeds,
+                ^calendar_id,
+                ^forgotten,
+                ci.graph_calendar_feeds,
+                ^calendar_id,
+                ^forgotten,
+                type(^added, :map)
+              )
+          ]
+        ]
+      )
+
+    Repo.update_all(query, [])
+    :ok
+  end
+
+  @doc "Forgets the stored feeds of the Outlook calendars `calendar_ids`."
+  @spec drop_calendar_feeds(CalendarIntegrationSchema.t(), [String.t()]) :: :ok
+  def drop_calendar_feeds(%CalendarIntegrationSchema{id: id}, calendar_ids)
+      when is_list(calendar_ids) do
+    query =
+      from(ci in CalendarIntegrationSchema,
+        where: ci.id == ^id,
+        update: [
+          set: [
+            graph_calendar_feeds:
+              fragment("? - ?::text[]", ci.graph_calendar_feeds, ^calendar_ids)
+          ]
+        ]
+      )
+
+    Repo.update_all(query, [])
+    :ok
+  end
+
   @doc "Touches the notification timestamp for the given integration and field."
   @spec touch_notification_at(CalendarIntegrationSchema.t(), atom()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, Ecto.Changeset.t()}
@@ -280,9 +396,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries do
   # `needs_reauth` is excluded for the same reason as in
   # `list_unregistered_webhook_integrations/2`: renewing a channel for an
   # integration awaiting reconnection re-runs a registration that cannot
-  # succeed until its owner acts. Without this filter a flagged integration
-  # stayed eligible here, so the daily run kept renewing channels against a
-  # calendar that no longer existed.
+  # succeed until its owner acts.
   defp list_expiring_webhook_integrations(provider, id_field, expires_at_field, hours_ahead) do
     threshold = DateTime.add(DateTime.utc_now(), hours_ahead, :hour)
 

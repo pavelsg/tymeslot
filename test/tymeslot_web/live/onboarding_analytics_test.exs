@@ -9,7 +9,7 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
   for the first person they send their link to.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   @moduletag :onboarding
 
   import Ecto.Query
@@ -23,6 +23,8 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Onboarding
   alias Tymeslot.Repo
+  alias Tymeslot.Test.TelemetryCapture
+  alias TymeslotWeb.OnboardingLive
 
   setup :verify_on_exit!
 
@@ -122,6 +124,73 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
     end
   end
 
+  describe "step telemetry" do
+    @step [:tymeslot, :onboarding, :step]
+
+    test "every step of the walk is counted as viewed, and each left forward as completed", %{
+      conn: conn
+    } do
+      ref = TelemetryCapture.attach([@step])
+      {:ok, view, _html, _user} = setup_onboarding_with_calendar(conn)
+
+      navigate_to_ready_step(view)
+
+      for step <- ~w(profile connect_calendar meeting choose_theme ready)a do
+        assert_received {@step, ^ref, %{count: 1}, %{step: ^step, action: :viewed}}
+      end
+
+      for step <- ~w(profile connect_calendar meeting choose_theme)a do
+        assert_received {@step, ^ref, %{count: 1}, %{step: ^step, action: :completed}}
+      end
+
+      # The live step is finished by keeping the link, which has its own events.
+      refute_received {@step, ^ref, _measurements, %{step: :ready, action: :completed}}
+    end
+
+    test "a step reached by Continue is one view, not one per address change", %{conn: conn} do
+      ref = TelemetryCapture.attach([@step])
+      {:ok, view, _html, _user} = setup_onboarding(conn)
+      navigate_to_calendar_step(view)
+      assert_patch(view, ~p"/onboarding/connect_calendar")
+
+      assert_received {@step, ^ref, %{count: 1}, %{step: :connect_calendar, action: :viewed}}
+      refute_received {@step, ^ref, _measurements, %{step: :connect_calendar, action: :viewed}}
+    end
+
+    # The debug routes are mounted only under `:dev_routes`, which the test
+    # environment leaves off, so the landing is driven through the view's own
+    # `handle_params/3`, as `OnboardingDebugFixturesTest` does.
+    test "a debug route replays the wizard without counting it" do
+      ref = TelemetryCapture.attach([@step])
+      user = insert(:user, onboarding_completed_at: nil)
+      profile = insert(:profile, user: user, username: "debugwalk")
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_user: user,
+          connected_calendars: [],
+          booking_page_live: false,
+          profile: profile,
+          reveal_key: 0,
+          patched_step: nil,
+          live_action: :debug_step
+        }
+      }
+
+      assert {:noreply, landed} =
+               OnboardingLive.handle_params(
+                 %{"step" => "profile"},
+                 "http://localhost:4000/dev/onboarding/profile",
+                 socket
+               )
+
+      assert landed.assigns.current_step == :profile
+      refute_received {@step, ^ref, _measurements, _metadata}
+    end
+  end
+
   describe "calendar reveal" do
     test "a read that answers pushes calendar_reveal_loaded ok", %{conn: conn} do
       stub_free_calendar()
@@ -149,7 +218,7 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
     end
 
     test "a read outlasting the timer reports slow, and nothing when it lands", %{conn: conn} do
-      ConfigTestHelpers.setup_config(:tymeslot, :onboarding_week_slow_after_ms, 0)
+      ConfigTestHelpers.with_scoped_config(:tymeslot, :onboarding_week_slow_after_ms, 0)
 
       test_pid = self()
 
@@ -235,12 +304,14 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
           {"#onboarding-copy-message", "first_person"}
         ] do
       test "a keep by #{method} emits link_kept telemetry and no client push", %{view: view} do
-        :telemetry_test.attach_event_handlers(self(), [[:tymeslot, :onboarding, :link_kept]])
+        ref = TelemetryCapture.attach([[:tymeslot, :onboarding, :link_kept]])
 
         view |> element(unquote(selector)) |> render_click()
 
-        assert_received {[:tymeslot, :onboarding, :link_kept], _ref, %{},
-                         %{method: unquote(method)}}
+        assert_received {[:tymeslot, :onboarding, :link_kept], ^ref, %{count: 1},
+                         %{method: unquote(method)} = meta}
+
+        assert map_size(meta) == 1
 
         refute Enum.any?(
                  analytics_pushed(view),
@@ -250,17 +321,19 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
     end
 
     test "a keep by the phone handoff emits link_kept telemetry phone", %{view: view} do
-      :telemetry_test.attach_event_handlers(self(), [[:tymeslot, :onboarding, :link_kept]])
+      ref = TelemetryCapture.attach([[:tymeslot, :onboarding, :link_kept]])
 
       send(view.pid, {:onboarding, :preview_opened})
       render(view)
 
-      assert_received {[:tymeslot, :onboarding, :link_kept], _ref, %{}, %{method: "phone"}}
+      assert_received {[:tymeslot, :onboarding, :link_kept], ^ref, %{count: 1},
+                       %{method: "phone"}}
+
       refute Enum.any?(analytics_pushed(view), &(&1.name == "booking_link_kept"))
     end
 
     test "a method the step does not offer emits no telemetry", %{view: view} do
-      :telemetry_test.attach_event_handlers(self(), [[:tymeslot, :onboarding, :link_kept]])
+      TelemetryCapture.attach([[:tymeslot, :onboarding, :link_kept]])
 
       render_hook(view, "keep_link", %{"method" => "user@example.com"})
 
@@ -285,16 +358,16 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
     end
 
     test "props and link_kept metadata carry no PII", %{view: view, user: user} do
-      :telemetry_test.attach_event_handlers(self(), [[:tymeslot, :onboarding, :link_kept]])
+      ref = TelemetryCapture.attach([[:tymeslot, :onboarding, :link_kept]])
 
       name = "Ada Lovelace"
       render_hook(view, "first_person_change", %{"name" => name, "email" => "ada@example.com"})
       view |> element("#onboarding-copy-message") |> render_click()
       view |> element("#onboarding-try-booking") |> render_click()
 
-      assert_received {[:tymeslot, :onboarding, :link_kept], _ref, %{}, meta}
-      # The SaaS forward whitelists `method`; nothing else of this reaches analytics.
-      assert meta == %{user_id: user.id, method: "first_person"}
+      assert_received {[:tymeslot, :onboarding, :link_kept], ^ref, %{count: 1}, meta}
+      # Only the method travels: no handler of this event is given an identity.
+      assert meta == %{method: "first_person"}
 
       pushed = analytics_pushed(view)
       refute Enum.any?(pushed, &(&1.name == "booking_link_kept"))
@@ -311,7 +384,7 @@ defmodule TymeslotWeb.OnboardingAnalyticsTest do
             do: {event, key}
 
       meta_leaks =
-        for {key, value} <- Map.delete(meta, :user_id),
+        for {key, value} <- meta,
             text = to_string(value),
             Enum.any?(identifying, &String.contains?(text, &1)),
             do: key

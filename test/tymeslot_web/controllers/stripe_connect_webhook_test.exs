@@ -1,26 +1,25 @@
 defmodule TymeslotWeb.StripeConnectWebhookTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :payments
   @moduletag :controllers
 
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Payments.Webhooks.IdempotencyCache
   alias Tymeslot.Payments.Webhooks.StripeEventQueries
   alias Tymeslot.PaymentTestHelpers
+  alias Tymeslot.Repo
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeWebhookFixtures
 
   @secret "whsec_test_connect"
 
   setup do
-    Application.put_env(:tymeslot, :stripe_connect_webhook_secret, @secret)
-
-    on_exit(fn ->
-      Application.delete_env(:tymeslot, :stripe_connect_webhook_secret)
-    end)
-
-    :ok
+    with_scoped_config(:tymeslot, :stripe_connect_webhook_secret, @secret)
   end
 
   defp post_connect(conn, payload, signature \\ nil) do
@@ -149,7 +148,7 @@ defmodule TymeslotWeb.StripeConnectWebhookTest do
     test "returns an empty 503 when the webhook secret is not configured (so Stripe retries)", %{
       conn: conn
     } do
-      Application.delete_env(:tymeslot, :stripe_connect_webhook_secret)
+      without_scoped_config(:tymeslot, :stripe_connect_webhook_secret)
 
       payload = ~s({"id":"evt_X","type":"account.updated"})
 
@@ -157,25 +156,61 @@ defmodule TymeslotWeb.StripeConnectWebhookTest do
     end
   end
 
-  describe "account.application.deauthorized" do
-    setup do
-      previous_checker = Application.get_env(:tymeslot, :feature_access_checker)
-      previous_payments = Application.get_env(:tymeslot, :meeting_payments_enabled)
+  describe "charge.refunded found only through Stripe" do
+    test "a Stripe blip answers 503, and the redelivery records the refund" do
+      meeting = insert(:meeting)
 
-      Application.put_env(
-        :tymeslot,
-        :feature_access_checker,
-        Tymeslot.Features.DefaultAccessChecker
+      bp =
+        insert(:booking_payment,
+          meeting: meeting,
+          stripe_account_id: "acct_BLIP_HOST",
+          status: :paid,
+          amount_cents: 5000,
+          refunded_amount_cents: 0,
+          stripe_charge_id: nil,
+          stripe_payment_intent_id: nil
+        )
+
+      payload =
+        StripeWebhookFixtures.connect_event(
+          "charge.refunded",
+          %{
+            "id" => "ch_BLIP",
+            "object" => "charge",
+            "payment_intent" => "pi_BLIP",
+            "amount_refunded" => 5000
+          },
+          "acct_BLIP_HOST"
+        )
+
+      StripeStub.stub(:retrieve_payment_intent, {:transport_error, :timeout})
+      StripeStub.stub(:list_refunds, StripeFixtures.list([]))
+
+      assert build_conn() |> post_connect(payload) |> response(503) == ""
+      assert Repo.reload!(bp).refunded_amount_cents == 0
+
+      StripeStub.stub(
+        :retrieve_payment_intent,
+        StripeFixtures.object("payment_intent_with_latest_charge", %{
+          "id" => "pi_BLIP",
+          "metadata" => %{"meeting_id" => meeting.id}
+        })
       )
 
-      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+      assert build_conn() |> post_connect(payload) |> response(200) == ""
 
-      on_exit(fn ->
-        Application.put_env(:tymeslot, :meeting_payments_enabled, previous_payments)
-        Application.put_env(:tymeslot, :feature_access_checker, previous_checker)
-      end)
+      reloaded = Repo.reload!(bp)
+      assert reloaded.refunded_amount_cents == 5000
+      assert reloaded.status == :refunded
+    end
+  end
 
-      :ok
+  describe "account.application.deauthorized" do
+    setup do
+      with_scoped_config(:tymeslot,
+        feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
+        meeting_payments_enabled: true
+      )
     end
 
     test "a host removing Tymeslot at Stripe stops being offered paid types", %{conn: conn} do

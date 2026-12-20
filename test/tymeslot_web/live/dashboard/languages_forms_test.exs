@@ -14,7 +14,7 @@ defmodule TymeslotWeb.Dashboard.LanguagesFormsTest do
   original changed in the editor shows as outdated, the link leads to the
   review page, and the chip is gone once the translation is updated.
   """
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :i18n
   @moduletag :live
@@ -28,14 +28,11 @@ defmodule TymeslotWeb.Dashboard.LanguagesFormsTest do
   alias Tymeslot.CustomFields.FieldDefinition
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Venues.VenueSchema
 
   setup :setup_dashboard_user
 
   setup %{profile: profile} do
-    RateLimiter.clear_all()
-
     profile =
       profile
       |> Changeset.change(
@@ -95,14 +92,14 @@ defmodule TymeslotWeb.Dashboard.LanguagesFormsTest do
       %{meeting_type: meeting_type}
     end
 
-    test "names every language when the booking page offers them all", %{
+    test "names every interface language when the booking page offers them all", %{
       conn: conn,
       meeting_type: meeting_type
     } do
       view = open_meeting_type(conn, meeting_type)
 
       assert text(view, "[data-testid='translation-strip-languages']") ==
-               "Booking page in every language; your texts are translated into Deutsch, Français."
+               "Booking page in every interface language; your texts are translated into Deutsch, Français."
     end
 
     test "names the original and the translation languages when only those are offered", %{

@@ -1,5 +1,5 @@
 defmodule Tymeslot.TelegramTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :telegram
   @moduletag :integration
@@ -15,7 +15,7 @@ defmodule Tymeslot.TelegramTest do
   setup :verify_on_exit!
 
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       telegram_notifications_allowed: true,
       telegram_shared_bot: false,
@@ -26,16 +26,17 @@ defmodule Tymeslot.TelegramTest do
   end
 
   describe "CRUD" do
-    test "create_integration/2 creates an integration" do
+    test "create_integration/3 creates an integration" do
       user = insert(:user)
 
-      assert {:ok, integration} =
-               Telegram.create_integration(user.id, %{
-                 name: "Test Bot",
-                 bot_token: "1234567890:ABCdefGHIjklMNOpqrSTUvwxyz123456789",
-                 chat_id: "123456789",
-                 events: ["meeting.created"]
-               })
+      attrs = %{
+        name: "Test Bot",
+        bot_token: "1234567890:ABCdefGHIjklMNOpqrSTUvwxyz123456789",
+        chat_id: "123456789",
+        events: ["meeting.created"]
+      }
+
+      assert {:ok, integration} = Telegram.create_integration(user.id, attrs, recent_auth(user))
 
       assert integration.name == "Test Bot"
       assert integration.chat_id == "123456789"
@@ -78,22 +79,22 @@ defmodule Tymeslot.TelegramTest do
 
   describe "form_bot_mode/2" do
     test "an edit follows the integration's own mode, whatever the installation's" do
-      setup_config(:tymeslot, telegram_shared_bot: true)
+      with_scoped_config(:tymeslot, telegram_shared_bot: true)
       assert Telegram.form_bot_mode(:edit, %TelegramIntegrationSchema{bot_mode: :own}) == :own
 
-      setup_config(:tymeslot, telegram_shared_bot: false)
+      with_scoped_config(:tymeslot, telegram_shared_bot: false)
 
       assert Telegram.form_bot_mode(:edit, %TelegramIntegrationSchema{bot_mode: :shared}) ==
                :shared
     end
 
     test "creating follows the installation's mode" do
-      setup_config(:tymeslot, telegram_shared_bot: true)
+      with_scoped_config(:tymeslot, telegram_shared_bot: true)
 
       assert Telegram.form_bot_mode(:create, %TelegramIntegrationSchema{bot_mode: :own}) ==
                :shared
 
-      setup_config(:tymeslot, telegram_shared_bot: false)
+      with_scoped_config(:tymeslot, telegram_shared_bot: false)
       assert Telegram.form_bot_mode(:create, nil) == :own
     end
   end
@@ -176,14 +177,14 @@ defmodule Tymeslot.TelegramTest do
     end
 
     test "resolves token for shared-bot mode from app config" do
-      setup_config(:tymeslot, telegram_bot_token: "shared_token_123")
+      with_scoped_config(:tymeslot, telegram_bot_token: "shared_token_123")
 
       integration = %TelegramIntegrationSchema{bot_mode: :shared}
       assert {:ok, "shared_token_123"} = Telegram.resolve_bot_token(integration)
     end
 
     test "returns error when shared token not configured" do
-      setup_config(:tymeslot, telegram_bot_token: nil)
+      with_scoped_config(:tymeslot, telegram_bot_token: nil)
 
       integration = %TelegramIntegrationSchema{bot_mode: :shared}
       assert {:error, :no_shared_token} = Telegram.resolve_bot_token(integration)
@@ -290,7 +291,7 @@ defmodule Tymeslot.TelegramTest do
     end
   end
 
-  describe "disconnect_integration/1 and reconnect_integration/1" do
+  describe "disconnect_integration/1 and reconnect_integration/2" do
     test "disconnect_integration/1 clears chat_id on shared-bot integrations" do
       integration = insert(:telegram_integration, bot_mode: :shared, chat_id: "123456")
 
@@ -320,61 +321,69 @@ defmodule Tymeslot.TelegramTest do
       assert {:error, :not_found} = Telegram.disconnect_integration(integration)
     end
 
-    test "reconnect_integration/1 clears chat_id and returns deep link for shared-bot" do
-      setup_config(:tymeslot,
+    test "reconnect_integration/2 clears chat_id and returns deep link for shared-bot" do
+      with_scoped_config(:tymeslot,
         telegram_bot_token: "shared_token",
         telegram_bot_username: "TestBot"
       )
 
       integration = insert(:telegram_integration, bot_mode: :shared, chat_id: "123456")
+      auth = recent_auth(integration.user_id)
 
-      assert {:ok, updated, deep_link} = Telegram.reconnect_integration(integration)
+      assert {:ok, updated, deep_link} = Telegram.reconnect_integration(integration, auth)
+
       assert is_nil(updated.chat_id)
       assert deep_link =~ "https://t.me/TestBot"
     end
 
-    test "reconnect_integration/1 issues a token the bot accepts" do
+    test "reconnect_integration/2 issues a token the bot accepts" do
       integration = insert(:telegram_integration, bot_mode: :shared, chat_id: "123456")
+      auth = recent_auth(integration.user_id)
 
-      assert {:ok, updated, _deep_link} = Telegram.reconnect_integration(integration)
+      assert {:ok, updated, _deep_link} = Telegram.reconnect_integration(integration, auth)
+
       assert {:ok, linked} = Telegram.handle_start_payload(updated.link_token, "654321")
       assert linked.id == integration.id
     end
 
-    test "reconnect_integration/1 returns not_found when the integration is gone" do
+    test "reconnect_integration/2 returns not_found when the integration is gone" do
       integration = insert(:telegram_integration, bot_mode: :shared, chat_id: "123456")
+      auth = recent_auth(integration.user_id)
       Repo.delete!(integration)
 
-      assert {:error, :not_found} = Telegram.reconnect_integration(integration)
+      assert {:error, :not_found} = Telegram.reconnect_integration(integration, auth)
     end
 
-    test "reconnect_integration/1 returns error for own-bot integrations" do
+    test "reconnect_integration/2 returns error for own-bot integrations" do
       integration = insert(:telegram_integration, bot_mode: :own)
       assert {:error, :own_bot_mode} = Telegram.reconnect_integration(integration)
     end
   end
 
-  describe "start_link_flow/1" do
+  describe "start_link_flow/2" do
     setup do
-      setup_config(:tymeslot, telegram_shared_bot: true, telegram_bot_username: "TestBot")
+      with_scoped_config(:tymeslot, telegram_shared_bot: true, telegram_bot_username: "TestBot")
       {:ok, user: insert(:user)}
     end
 
     test "creates one unlinked stub and a deep link carrying its token", %{user: user} do
-      assert {:ok, stub, deep_link} = Telegram.start_link_flow(user.id)
+      assert {:ok, stub, deep_link} = Telegram.start_link_flow(user.id, recent_auth(user.id))
 
       assert deep_link == "https://t.me/TestBot?start=#{stub.link_token}"
       assert stub.link_token =~ ~r/\A[A-Za-z0-9_-]{32}\z/
       assert %DateTime{} = stub.link_token_issued_at
       assert %{bot_mode: :shared, chat_id: nil, linked_at: nil} = stub
-      assert stub.events == ["meeting.created"]
+      # New bookings, single and series alike: a series sends its own event.
+      assert stub.events == ["meeting.created", "meeting.series_created"]
       assert [%{id: id}] = Telegram.list_integrations(user.id)
       assert id == stub.id
     end
 
     test "names the stub in the caller's locale", %{user: user} do
       {:ok, stub, _deep_link} =
-        Gettext.with_locale(TymeslotWeb.Gettext, "de", fn -> Telegram.start_link_flow(user.id) end)
+        Gettext.with_locale(TymeslotWeb.Gettext, "de", fn ->
+          Telegram.start_link_flow(user.id, recent_auth(user.id))
+        end)
 
       assert stub.name == "Mein Telegram"
     end
@@ -382,7 +391,7 @@ defmodule Tymeslot.TelegramTest do
     test "replaces an older never-linked stub", %{user: user} do
       old_stub = pending_stub(user)
 
-      assert {:ok, stub, _deep_link} = Telegram.start_link_flow(user.id)
+      assert {:ok, stub, _deep_link} = Telegram.start_link_flow(user.id, recent_auth(user.id))
 
       refute Repo.get(TelegramIntegrationSchema, old_stub.id)
       assert [%{id: id}] = Telegram.list_integrations(user.id)
@@ -392,22 +401,23 @@ defmodule Tymeslot.TelegramTest do
     test "keeps an integration that was linked and then disconnected", %{user: user} do
       disconnected = disconnected_integration(user)
 
-      assert {:ok, _stub, _deep_link} = Telegram.start_link_flow(user.id)
+      assert {:ok, _stub, _deep_link} = Telegram.start_link_flow(user.id, recent_auth(user.id))
 
       assert Repo.get(TelegramIntegrationSchema, disconnected.id)
     end
 
     test "deletes nothing when the plan does not allow automations", %{user: user} do
-      setup_config(:tymeslot, feature_access_checker: __MODULE__.InsufficientPlanChecker)
+      with_scoped_config(:tymeslot, feature_access_checker: __MODULE__.InsufficientPlanChecker)
       stub = pending_stub(user)
 
       assert {:error, :insufficient_plan} = Telegram.start_link_flow(user.id)
+
       assert [%{id: id}] = Repo.all(TelegramIntegrationSchema)
       assert id == stub.id
     end
 
     test "deletes nothing when Telegram is disabled", %{user: user} do
-      setup_config(:tymeslot, telegram_notifications_allowed: false)
+      with_scoped_config(:tymeslot, telegram_notifications_allowed: false)
       stub = pending_stub(user)
 
       assert {:error, :feature_disabled} = Telegram.start_link_flow(user.id)
@@ -416,7 +426,7 @@ defmodule Tymeslot.TelegramTest do
     end
 
     test "refuses to start in own-bot mode and deletes nothing", %{user: user} do
-      setup_config(:tymeslot, telegram_shared_bot: false)
+      with_scoped_config(:tymeslot, telegram_shared_bot: false)
       stub = pending_stub(user)
 
       assert {:error, :own_bot_mode} = Telegram.start_link_flow(user.id)
@@ -449,12 +459,12 @@ defmodule Tymeslot.TelegramTest do
     end
   end
 
-  describe "refresh_link_token/1" do
+  describe "refresh_link_token/2" do
     test "returns not_found when the stub was deleted elsewhere" do
       stub = pending_stub(insert(:user))
       Repo.delete!(stub)
 
-      assert {:error, :not_found} = Telegram.refresh_link_token(stub)
+      assert {:error, :not_found} = Telegram.refresh_link_token(stub, recent_auth(stub.user_id))
     end
   end
 
@@ -497,9 +507,9 @@ defmodule Tymeslot.TelegramTest do
     end
   end
 
-  describe "create_integration/2 - feature flag enforcement" do
+  describe "create_integration/3 - feature flag enforcement" do
     test "returns error when telegram feature is disabled" do
-      setup_config(:tymeslot, telegram_notifications_allowed: false)
+      with_scoped_config(:tymeslot, telegram_notifications_allowed: false)
       user = insert(:user)
 
       assert {:error, :feature_disabled} =

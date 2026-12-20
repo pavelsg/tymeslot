@@ -17,8 +17,8 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
   handler reads it from the participant when it sends.
   """
 
+  alias Tymeslot.Emails.EmailScheduler.EmailJobQueries
   alias Tymeslot.Emails.EmailScheduler.Helpers
-  alias Tymeslot.Jobs
   alias Tymeslot.MeetingTypes.Reminders
   alias Tymeslot.Polls.PollSchema
   alias Tymeslot.Workers.EmailWorker
@@ -46,7 +46,7 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
   def schedule_reminders(%{deadline_at: nil}), do: :ok
 
   def schedule_reminders(poll) do
-    {_deleted, _rows} = Jobs.delete_legacy_poll_reminders(poll.id, EmailWorker)
+    {_deleted, _rows} = EmailJobQueries.delete_legacy_poll_reminders(poll.id)
     poll |> PollSchema.reminders() |> Enum.each(&maybe_schedule_reminder(poll, &1))
   end
 
@@ -80,7 +80,7 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
   def reschedule_deadline_jobs(poll, invited?) do
     :ok = cancel_reminders(poll.id)
 
-    Jobs.delete_poll_jobs_matching(poll.id, EmailWorker, %{
+    EmailJobQueries.delete_poll_jobs(poll.id, %{
       "action" => "send_poll_host_nudge",
       "variant" => "deadline_passed"
     })
@@ -92,7 +92,7 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
   @doc "Deletes a poll's pending reminders, once it has no invitees left to remind."
   @spec cancel_reminders(Ecto.UUID.t()) :: :ok
   def cancel_reminders(poll_id) do
-    Jobs.delete_poll_jobs_matching(poll_id, EmailWorker, %{
+    EmailJobQueries.delete_poll_jobs(poll_id, %{
       "action" => "send_poll_deadline_reminders"
     })
 
@@ -241,7 +241,7 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
   @doc "Deletes any pending deadline reminder / host nudge jobs for a poll."
   @spec cancel_deadline_jobs(Ecto.UUID.t()) :: :ok
   def cancel_deadline_jobs(poll_id) do
-    {deleted, _result} = Jobs.delete_poll_jobs(poll_id, EmailWorker)
+    {deleted, _result} = EmailJobQueries.delete_poll_jobs(poll_id)
 
     Logger.info("Cancelled pending poll email jobs",
       poll_id: poll_id,
@@ -274,7 +274,8 @@ defmodule Tymeslot.Emails.EmailScheduler.PollScheduler do
           "poll_id" => poll.id,
           "deadline_at" => deadline_arg(poll.deadline_at),
           "reminder_value" => value,
-          "reminder_unit" => unit
+          "reminder_unit" => unit,
+          "relevant_until" => Helpers.relevant_until(poll.deadline_at)
         },
         scheduled_at: reminder_at,
         unique: unique_opts([:action, :poll_id, :deadline_at, :reminder_value, :reminder_unit])

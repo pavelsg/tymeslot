@@ -3,12 +3,13 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.DeltaSyncTest do
 
   @moduletag :calendar
   @moduletag :integrations
+  @moduletag sync: :mox_global
 
   import ExUnit.CaptureLog
   import Mox
   import Tymeslot.Factory
 
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.Outlook.DeltaSync
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
@@ -194,7 +195,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.DeltaSyncTest do
       assert {:error, :not_found} =
                ProviderCalendarEventQueries.get_by_uid(integration.id, "uid-gone")
 
-      assert_receive {:calendar_events_updated, ^user_id, ["graph-id-gone"]}
+      assert_receive {:calendar_events_updated, ^user_id, ["uid-gone"]}
     end
 
     # A removal-only sweep upserts nothing, so the availability invalidation
@@ -208,7 +209,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.DeltaSyncTest do
         )
 
       key =
-        AvailabilityCache.availability_range_key(
+        Cache.availability_range_key(
           integration.user_id,
           ~D[2030-09-01],
           ~D[2030-09-07],
@@ -218,7 +219,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.DeltaSyncTest do
           nil
         )
 
-      AvailabilityCache.put(key, {:stale, :before_removal})
+      Cache.put(key, {:stale, :before_removal})
 
       expect(Tymeslot.HTTPClientMock, :request, fn :get, _url, _body, _headers, _opts ->
         {:ok,
@@ -236,7 +237,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.DeltaSyncTest do
 
       assert :ok = DeltaSync.fetch_and_apply(integration)
 
-      assert AvailabilityCache.get_or_compute(key, fn -> :recomputed end) == :recomputed
+      assert Cache.get_or_compute(key, fn -> :recomputed end) == :recomputed
     end
   end
 

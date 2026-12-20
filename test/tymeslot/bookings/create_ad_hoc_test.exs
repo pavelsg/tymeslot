@@ -1,16 +1,16 @@
 defmodule Tymeslot.Bookings.CreateAdHocTest do
-  # async: false — one test patches Oban.insert/1 with :meck to simulate a
-  # failed enqueue, and :meck replaces the module globally for every process.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   import Tymeslot.Factory
 
-  alias Ecto.Changeset
   alias Ecto.UUID
   alias Tymeslot.Bookings.CreateAdHoc
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.Test.JobRefusal
+  alias Tymeslot.Test.TelemetryCapture
+  alias Tymeslot.Workers.VideoRoomWorker
   alias TymeslotWeb.Endpoint
 
   @moduletag :bookings
@@ -48,6 +48,27 @@ defmodule Tymeslot.Bookings.CreateAdHocTest do
       assert meeting.attendee_name == "Jane Doe"
       assert meeting.attendee_email == "jane@example.com"
       assert meeting.status == :confirmed
+    end
+
+    test "a meeting the host adds is counted once, ad hoc", %{base_params: params} do
+      ref = TelemetryCapture.attach([[:tymeslot, :meeting, :created_by_host]])
+
+      assert {:ok, _meeting} = CreateAdHoc.execute(params)
+
+      assert_received {[:tymeslot, :meeting, :created_by_host], ^ref, %{count: 1}, metadata}
+      assert metadata == %{via: :ad_hoc}
+      refute_received {[:tymeslot, :meeting, :created_by_host], ^ref, _measurements, _metadata}
+    end
+
+    test "a meeting refused is not counted", %{base_params: params} do
+      ref = TelemetryCapture.attach([[:tymeslot, :meeting, :created_by_host]])
+
+      assert {:error, _reason} =
+               params
+               |> Map.put(:organizer_note, String.duplicate("x", 20_000))
+               |> CreateAdHoc.execute()
+
+      refute_received {[:tymeslot, :meeting, :created_by_host], ^ref, _measurements, _metadata}
     end
 
     test "stores the organiser's note trimmed, never as the attendee's message", %{
@@ -265,23 +286,9 @@ defmodule Tymeslot.Bookings.CreateAdHocTest do
 
       # Only the video room insert fails; every other enqueue on this path (the
       # invitation and the confirmation emails) must still reach the queue.
-      :meck.new(Oban, [:passthrough])
+      JobRefusal.refuse_inserts(JobRefusal.worker(VideoRoomWorker), :queue_unavailable)
 
-      :meck.expect(Oban, :insert, fn changeset ->
-        if Changeset.get_field(changeset, :worker) == "Tymeslot.Workers.VideoRoomWorker" do
-          {:error, :queue_unavailable}
-        else
-          :meck.passthrough([changeset])
-        end
-      end)
-
-      meeting =
-        try do
-          assert {:ok, meeting} = CreateAdHoc.execute(params)
-          meeting
-        after
-          :meck.unload(Oban)
-        end
+      assert {:ok, meeting} = CreateAdHoc.execute(params)
 
       refute_enqueued(worker: Tymeslot.Workers.VideoRoomWorker)
 

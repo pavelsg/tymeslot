@@ -9,7 +9,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
   import Tymeslot.WorkerTestHelpers
 
   alias Ecto.UUID
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Integrations.Calendar.CalendarEventScheduler
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CreatedEvent
@@ -46,7 +46,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
       expect_calendar_create_success(integration.id)
 
       cache_key =
-        AvailabilityCache.availability_range_key(
+        Cache.availability_range_key(
           meeting.organizer_user_id,
           ~D[2026-06-01],
           ~D[2026-06-30],
@@ -59,7 +59,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
       # Seed the cache the way a booking-page render would, so we can prove
       # the worker's post-create write clears it rather than leaving the
       # busy block computed before the event existed.
-      assert "stale" == AvailabilityCache.get_or_compute(cache_key, fn -> "stale" end)
+      assert "stale" == Cache.get_or_compute(cache_key, fn -> "stale" end)
 
       assert :ok =
                perform_job(CalendarEventWorker, %{
@@ -67,7 +67,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
                  "meeting_id" => meeting.id
                })
 
-      assert "fresh" == AvailabilityCache.get_or_compute(cache_key, fn -> "fresh" end)
+      assert "fresh" == Cache.get_or_compute(cache_key, fn -> "fresh" end)
     end
 
     test "handles rate limiting by snoozing with exponential backoff" do
@@ -144,15 +144,16 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
         {:error, :refused}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn _meeting, :refused ->
-        :ok
-      end)
-
       assert {:discard, "Calendar refused the request"} =
                perform_job(CalendarEventWorker, %{
                  "action" => "create",
                  "meeting_id" => meeting.id
                })
+
+      assert_enqueued(
+        worker: Tymeslot.Workers.EmailWorker,
+        args: %{"action" => "send_calendar_sync_error", "error_reason" => "refused"}
+      )
     end
 
     # A read-only grant (Google's "insufficient authentication scopes") can
@@ -202,10 +203,6 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
         {:error, "Fatal server error"}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn _meeting, _reason ->
-        :ok
-      end)
-
       # Final attempt is 5
       assert {:error, "Fatal server error"} =
                perform_job(
@@ -216,6 +213,11 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
                  },
                  attempt: 5
                )
+
+      assert_enqueued(
+        worker: Tymeslot.Workers.EmailWorker,
+        args: %{"action" => "send_calendar_sync_error", "meeting_id" => meeting.id}
+      )
     end
   end
 
@@ -325,7 +327,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
     end
 
     test "creates new event if not found during update" do
-      %{user: user, integration: integration, meeting: meeting} = setup_calendar_scenario()
+      %{integration: integration, meeting: meeting} = setup_calendar_scenario()
       uid = meeting.calendar_uid
 
       # Update fails with not_found
@@ -334,9 +336,10 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
         {:error, :not_found}
       end)
 
-      # Falls back to creating new event
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, id ->
-        assert id == user.id
+      # Falls back to creating the event in the booking's own calendar
+      meeting_id = meeting.id
+
+      expect(Tymeslot.CalendarMock, :create_event, fn _data, %{id: ^meeting_id} ->
         {:ok, CreatedEvent.new("new-uid")}
       end)
 

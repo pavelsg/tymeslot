@@ -2,11 +2,10 @@ defmodule TymeslotWeb.Dashboard.VideoSettings.ComponentView do
   @moduledoc """
   Markup for the video integrations settings component.
 
-  Extracted from `VideoSettingsComponent` so that module stays focused on lifecycle
-  and event routing, matching how `CalendarSettings.ComponentView` sits behind
-  `CalendarSettingsComponent`. `settings/1` receives the component's assigns
-  unchanged (its `render/1` delegates straight to it), so LiveView change
-  tracking is preserved.
+  Keeps `VideoSettingsComponent` focused on lifecycle and event routing, as
+  `CalendarSettings.ComponentView` does for `CalendarSettingsComponent`.
+  `settings/1` receives the component's assigns unchanged (its `render/1`
+  delegates straight to it), so LiveView change tracking is preserved.
   """
   use TymeslotWeb, :html
   use Gettext, backend: TymeslotWeb.Gettext
@@ -19,6 +18,7 @@ defmodule TymeslotWeb.Dashboard.VideoSettings.ComponentView do
   alias TymeslotWeb.Components.Dashboard.Integrations.Video.KmeetConfig
   alias TymeslotWeb.Components.Dashboard.Integrations.Video.MirotalkConfig
   alias TymeslotWeb.Components.Dashboard.Integrations.Video.NextcloudTalkConfig
+  alias TymeslotWeb.Components.Dashboard.Integrations.Video.WherebyConfig
   alias TymeslotWeb.Dashboard.VideoSettings.Components
   alias TymeslotWeb.Live.Dashboard.VideoSettings.ProviderPicker
 
@@ -101,7 +101,7 @@ defmodule TymeslotWeb.Dashboard.VideoSettings.ComponentView do
 
         <ProviderPickerModal.provider_picker_modal
           id="video-provider-picker"
-          show={@show_picker}
+          show={@show_picker and is_nil(@awaiting_identity)}
           title={dgettext("dashboard_video", "Connect a video provider")}
           subtitle={
             dgettext(
@@ -163,6 +163,15 @@ defmodule TymeslotWeb.Dashboard.VideoSettings.ComponentView do
               nextcloud_calendars={@nextcloud_calendars}
               copied_login={@copied_nextcloud_login}
             />
+            <.live_component
+              :if={@config_provider == "whereby"}
+              module={WherebyConfig}
+              id="whereby-config"
+              target={@myself}
+              form_errors={@form_errors}
+              form_values={@form_values}
+              saving={@saving}
+            />
           </:config>
         </ProviderPickerModal.provider_picker_modal>
       </div>
@@ -173,6 +182,7 @@ defmodule TymeslotWeb.Dashboard.VideoSettings.ComponentView do
         id="edit-video-modal"
         integrations={@integrations}
         current_user={@current_user}
+        session_token={@session_token}
       />
 
       <%!-- Delete Confirmation Modal --%>

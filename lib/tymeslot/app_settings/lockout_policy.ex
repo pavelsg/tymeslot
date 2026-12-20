@@ -5,7 +5,7 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
 
   Lives apart from `Tymeslot.AppSettings`, which owns reading, writing and
   projecting settings: this is an authentication policy that happens to be
-  enforced on a settings write, and it was roughly two fifths of that module.
+  enforced on a settings write.
 
   Two evaluation points, deliberately different:
 
@@ -27,7 +27,8 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
   """
 
   alias Tymeslot.AppSettings.Env
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AdminRoles
+  alias Tymeslot.Auth.OAuth.Providers
   alias Tymeslot.MeetingPayments
 
   @doc """
@@ -46,7 +47,7 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
   # be locked out — which is also the only way a fresh install can disable
   # everything before its first admin signs in.
   def would_cause_lockout?(merged_row, attrs) do
-    (Auth.any_admin?() and
+    (AdminRoles.any_admin?() and
        currently_has_usable_path?() and
        not password_usable_after?(merged_row, attrs) and
        not sso_usable_after?(merged_row, attrs)) or
@@ -59,6 +60,12 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
     :github_auth_enabled,
     :oauth_auth_enabled
   ]
+
+  @sso_providers %{
+    google: :google_auth_enabled,
+    github: :github_auth_enabled,
+    oauth: :oauth_auth_enabled
+  }
 
   @doc """
   The authentication settings an environment variable fixes, as `{key, var}`
@@ -79,7 +86,7 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
   def pins_blocking_sign_in do
     pins = for key <- @auth_keys, var = Env.pinned_var(key), do: {key, var}
 
-    if pins != [] and Auth.any_admin?() and not currently_has_usable_path?(),
+    if pins != [] and AdminRoles.any_admin?() and not currently_has_usable_path?(),
       do: pins,
       else: []
   end
@@ -103,56 +110,41 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
   end
 
   defp password_currently_usable? do
-    Env.read(:password_auth_enabled) == true and Auth.any_admin_uses_password_auth?()
+    Env.read(:password_auth_enabled) == true and AdminRoles.any_admin_uses_password_auth?()
   end
 
   defp sso_currently_usable? do
-    sso_path_usable?(:google_auth_enabled, Env.read(:google_auth_enabled)) or
-      sso_path_usable?(:github_auth_enabled, Env.read(:github_auth_enabled)) or
-      sso_path_usable?(:oauth_auth_enabled, Env.read(:oauth_auth_enabled))
+    Enum.any?(@sso_providers, fn {provider, key} ->
+      sso_path_usable?(provider, Env.read(key))
+    end)
   end
 
   defp password_usable_after?(merged_row, attrs) do
     next_effective_value(:password_auth_enabled, merged_row, attrs) == true and
-      Auth.any_admin_uses_password_auth?()
+      AdminRoles.any_admin_uses_password_auth?()
   end
 
   defp sso_usable_after?(merged_row, attrs) do
-    sso_path_usable?(
-      :google_auth_enabled,
-      next_effective_value(:google_auth_enabled, merged_row, attrs)
-    ) or
-      sso_path_usable?(
-        :github_auth_enabled,
-        next_effective_value(:github_auth_enabled, merged_row, attrs)
-      ) or
-      sso_path_usable?(
-        :oauth_auth_enabled,
-        next_effective_value(:oauth_auth_enabled, merged_row, attrs)
-      )
+    Enum.any?(@sso_providers, fn {provider, key} ->
+      sso_path_usable?(provider, next_effective_value(key, merged_row, attrs))
+    end)
   end
 
   # An SSO provider only counts as a usable auth path when it is BOTH enabled
-  # AND has its client credentials configured. Enabling e.g. generic OIDC with
-  # no OAUTH_CLIENT_ID/OAUTH_CLIENT_SECRET set produces a login button that
-  # cannot complete a sign-in, so it must not satisfy the lockout guard — an
-  # admin could otherwise enable a credential-less provider, disable password
-  # auth, and brick the install. Mirrors the `MeetingPayments.platform_configured?()`
-  # pattern used for the meeting-payments lock.
-  defp sso_path_usable?(_key, enabled?) when enabled? != true, do: false
-  defp sso_path_usable?(key, _enabled?), do: sso_credentials_present?(key)
-
-  @sso_providers %{
-    google: :google_auth_enabled,
-    github: :github_auth_enabled,
-    oauth: :oauth_auth_enabled
-  }
+  # AND fully configured. Enabling e.g. generic OIDC without its credentials or
+  # endpoints produces a login button that cannot complete a sign-in, so it
+  # must not satisfy the lockout guard: an admin could otherwise enable such a
+  # provider, disable password auth, and brick the install. Mirrors the
+  # `MeetingPayments.platform_configured?()` pattern used for the
+  # meeting-payments lock.
+  defp sso_path_usable?(provider, enabled?),
+    do: enabled? == true and Providers.configured?(provider)
 
   @doc """
   The sign-in paths that are live right now: `:password` when password
   sign-in is switched on, plus each SSO provider (`:google`, `:github`,
-  `:oauth`) that is enabled system-wide and has client credentials
-  configured.
+  `:oauth`) that is enabled system-wide and fully configured
+  (`Tymeslot.Auth.OAuth.Providers.configured?/1`).
 
   Used by the last-admin guard, which passes the result as data to
   `Tymeslot.Auth.AdminUserQueries.count_signin_capable_admins_excluding/3` so
@@ -164,37 +156,10 @@ defmodule Tymeslot.AppSettings.LockoutPolicy do
     password = if Env.read(:password_auth_enabled) == true, do: [:password], else: []
 
     password ++
-      for {provider, key} <- @sso_providers, sso_path_usable?(key, Env.read(key)), do: provider
+      for {provider, key} <- @sso_providers,
+          sso_path_usable?(provider, Env.read(key)),
+          do: provider
   end
-
-  @doc """
-  Returns `true` when the OAuth provider behind `key` has both a client id and
-  client secret configured. Used by the lockout guard so a credential-less
-  SSO toggle is not mistaken for a working sign-in path.
-  """
-  @spec sso_credentials_present?(atom()) :: boolean()
-  def sso_credentials_present?(:google_auth_enabled) do
-    env_present?("GOOGLE_CLIENT_ID") and env_present?("GOOGLE_CLIENT_SECRET")
-  end
-
-  def sso_credentials_present?(:github_auth_enabled) do
-    env_present?("GITHUB_CLIENT_ID") and env_present?("GITHUB_CLIENT_SECRET")
-  end
-
-  def sso_credentials_present?(:oauth_auth_enabled) do
-    config = Application.get_env(:tymeslot, :oauth_provider, [])
-
-    value_present?(Keyword.get(config, :client_id)) and
-      value_present?(Keyword.get(config, :client_secret))
-  end
-
-  def sso_credentials_present?(_key), do: false
-
-  defp env_present?(var), do: value_present?(System.get_env(var))
-
-  defp value_present?(nil), do: false
-  defp value_present?(value) when is_binary(value), do: String.trim(value) != ""
-  defp value_present?(_value), do: false
 
   @doc """
   The state values `update/1` would currently reject for `key`, so the admin UI

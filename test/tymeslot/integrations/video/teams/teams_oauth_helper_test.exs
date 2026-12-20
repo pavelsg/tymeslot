@@ -1,23 +1,22 @@
 defmodule Tymeslot.Integrations.Video.Teams.TeamsOAuthHelperTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :integrations
 
   alias ExUnit.CaptureLog
   alias Tymeslot.Integrations.Shared.OAuth.State
   alias Tymeslot.Integrations.Video.Teams.TeamsOAuthHelper
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   setup :verify_on_exit!
 
   setup do
     # Teams helper reuses Outlook config in the code
-    Application.put_env(:tymeslot, :outlook_oauth,
+    with_scoped_config(:tymeslot, :outlook_oauth,
       client_id: "teams-id",
       client_secret: "teams-secret",
       state_secret: "teams-state"
     )
-
-    :ok
   end
 
   describe "authorization_url/2" do
@@ -26,6 +25,18 @@ defmodule Tymeslot.Integrations.Video.Teams.TeamsOAuthHelperTest do
       assert url =~ "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
       assert url =~ "client_id=teams-id"
       assert url =~ "scope=https%3A%2F%2Fgraph.microsoft.com%2FCalendars.ReadWrite"
+    end
+
+    # Teams writes meetings into the account's own calendar; only the Outlook
+    # calendar integration asks for the calendars others share.
+    test "Teams still asks for its own scope only" do
+      url = TeamsOAuthHelper.authorization_url(1, "http://uri")
+
+      scope =
+        url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("scope")
+
+      assert "https://graph.microsoft.com/Calendars.ReadWrite" in String.split(scope)
+      refute scope =~ ".Shared"
     end
   end
 

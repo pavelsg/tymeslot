@@ -47,8 +47,11 @@ defmodule Tymeslot.Auth.UserSchema do
           dashboard_tour_seen_at: DateTime.t() | nil,
           dashboard_setup_done_items: [String.t()],
           dashboard_setup_dismissed_at: DateTime.t() | nil,
+          custom_sender_acknowledged_at: DateTime.t() | nil,
           last_active_at: DateTime.t() | nil,
           is_admin: boolean(),
+          locale: String.t() | nil,
+          detected_locale: String.t() | nil,
           deletion_requested_at: DateTime.t() | nil,
           deletion_scheduled_at: DateTime.t() | nil,
           profile: ProfileSchema.t() | Ecto.Association.NotLoaded.t() | nil,
@@ -90,9 +93,15 @@ defmodule Tymeslot.Auth.UserSchema do
     field(:dashboard_tour_seen_at, :utc_datetime)
     field(:dashboard_setup_done_items, {:array, :string}, default: [])
     field(:dashboard_setup_dismissed_at, :utc_datetime)
+    # Set once the organiser accepts how custom sending works; see Tymeslot.EmailSending.
+    field(:custom_sender_acknowledged_at, :utc_datetime)
     field(:last_active_at, :utc_datetime)
     field(:is_admin, :boolean, default: false)
+    # The interface language the user chose; nil follows the browser.
     field(:locale, :string)
+    # The language their browser or session last asked for, for mail to a user
+    # who chose none; see Tymeslot.Auth.UserQueries.record_detected_locale/2.
+    field(:detected_locale, :string)
     # Set while the account waits to be deleted; see Tymeslot.Auth.AccountDeletion.
     field(:deletion_requested_at, :utc_datetime)
     field(:deletion_scheduled_at, :utc_datetime)
@@ -115,14 +124,15 @@ defmodule Tymeslot.Auth.UserSchema do
   @doc """
   Changeset for the user's interface language preference. An empty string or
   `nil` clears the preference (fall back to browser/session detection); any
-  other value must be a supported locale code.
+  other value must be an admin locale code: a booking-only locale is never an
+  interface language.
   """
   @spec locale_changeset(t(), map()) :: Ecto.Changeset.t()
   def locale_changeset(user, attrs) do
     user
     |> cast(attrs, [:locale])
     |> update_change(:locale, fn locale -> if locale in ["", nil], do: nil, else: locale end)
-    |> validate_inclusion(:locale, Locales.supported_codes(),
+    |> validate_inclusion(:locale, Locales.supported_codes(:admin),
       message: dgettext_noop("errors", "is not a supported locale")
     )
   end

@@ -36,7 +36,7 @@ msgstr "Se produjo un error"
 msgid "Booking Destination"
 msgstr "Destino de las reservas"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Brief description of this meeting type"
 msgstr "Breve descripción de este tipo de reunión"
@@ -54,7 +54,7 @@ msgstr "Cancelar"
 #: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
 #, elixir-autogen, elixir-format
 msgid "Choose an icon to represent this meeting type, or select \"No Icon\" for no visual indicator."
-msgstr "Elige un icono para este tipo de reunión, o selecciona la cruz si no quieres ninguno."
+msgstr "Elige un icono para este tipo de reunión, o selecciona «Sin icono» si no quieres ninguno."
 
 #: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
 #, elixir-autogen, elixir-format
@@ -76,12 +76,7 @@ msgstr "Conectar un calendario"
 msgid "Couldn't save changes"
 msgstr "No se pudieron guardar los cambios"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/creation.ex
-#, elixir-autogen, elixir-format
-msgid "Custom booking questions are available on Pro plans."
-msgstr "Las preguntas de reserva personalizadas están disponibles en los planes Pro."
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Description (optional)"
 msgstr "Descripción (opcional)"
@@ -147,7 +142,7 @@ msgstr "Tipo de reunión creado"
 msgid "Minimum %{amount}."
 msgstr "Mínimo %{amount}."
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Name"
 msgstr "Nombre"
@@ -188,7 +183,7 @@ msgstr "Volver a conectar"
 msgid "Refreshing calendars..."
 msgstr "Actualizando los calendarios…"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Reminders"
 msgstr "Recordatorios"
@@ -218,7 +213,7 @@ msgstr "No se pudo comprobar el estado de la suscripción. Inténtalo de nuevo."
 msgid "Unsaved changes"
 msgstr "Cambios sin guardar"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "e.g., Quick Chat"
 msgstr "p. ej., Llamada breve"
@@ -313,22 +308,22 @@ msgstr "Al mes"
 msgid "Per week"
 msgstr "A la semana"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Booking Rules"
 msgstr "Reglas de reserva"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Details"
 msgstr "Detalles"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Location & Calendar"
 msgstr "Lugar y calendario"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Questions"
 msgstr "Preguntas"
@@ -411,7 +406,7 @@ msgstr[1] "horas"
 msgid "%{minutes} min"
 msgstr "%{minutes} min"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Booking slot interval"
 msgstr "Intervalo entre franjas horarias"
@@ -426,7 +421,7 @@ msgstr "Separación entre las horas de inicio que se ofrecen. Si dejas el valor 
 msgid "Same as meeting length"
 msgstr "Igual que la duración de la reunión"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Custom interval (minutes)"
 msgstr "Intervalo personalizado (minutos)"
@@ -527,16 +522,6 @@ msgstr "El límite de participantes debe ser un número válido"
 #, elixir-autogen, elixir-format
 msgid "Participant limit must be at least %{min}"
 msgstr "El límite de participantes debe ser de al menos %{min}"
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
-#, elixir-autogen, elixir-format
-msgid "Turn off group bookings to require payment."
-msgstr "Desactiva las reservas de grupo para exigir un pago."
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
-#, elixir-autogen, elixir-format
-msgid "Turn off payments to enable group bookings."
-msgstr "Desactiva los pagos para activar las reservas de grupo."
 
 #: lib/tymeslot_web/helpers/context_errors.ex
 #, elixir-autogen, elixir-format
@@ -898,3 +883,135 @@ msgstr "Los enlaces de invitación solo funcionan con tipos de reunión individu
 #, elixir-autogen, elixir-format
 msgid "Only people with an invitation link can book"
 msgstr "Solo pueden reservar las personas con un enlace de invitación"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Ask invitees to confirm their email"
+msgstr "Pedir a quien reserve que confirme su correo"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Email confirmation"
+msgstr "Confirmación del correo"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Turn off payments to ask invitees to confirm their email. Paying already confirms who they are."
+msgstr "Desactiva los pagos para pedir a quien reserve que confirme su correo. Al pagar, ya confirma quién es."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Bookings count only once the invitee clicks the link we email them. Until then the time is held for up to %{count} minute, and you are not notified."
+msgid_plural "Bookings count only once the invitee clicks the link we email them. Until then the time is held for up to %{count} minutes, and you are not notified."
+msgstr[0] "Una reserva solo cuenta cuando quien reserva hace clic en el enlace que le enviamos por correo. Hasta entonces, el horario queda reservado durante un máximo de %{count} minuto y no te avisamos."
+msgstr[1] "Una reserva solo cuenta cuando quien reserva hace clic en el enlace que le enviamos por correo. Hasta entonces, el horario queda reservado durante un máximo de %{count} minutos y no te avisamos."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Turn off email confirmation to require payment."
+msgstr "Desactiva la confirmación del correo para exigir un pago."
+
+#: lib/tymeslot_web/helpers/context_errors.ex
+#, elixir-autogen, elixir-format
+msgid "Recurring bookings are not included in your current plan."
+msgstr "Las reservas recurrentes no están incluidas en tu plan actual."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Each booker pays this for every seat they take, guests included."
+msgstr "Cada persona que reserva paga esta cantidad por cada lugar que ocupa, incluidos sus invitados."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Price per seat (%{currency})"
+msgstr "Precio por lugar (%{currency})"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Beaker - Casual meetings"
+msgstr "Matraz: reuniones informales"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Book - Learning meetings"
+msgstr "Libro: reuniones de aprendizaje"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Building - In-person meetings"
+msgstr "Edificio: reuniones presenciales"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Chart - Analysis meetings"
+msgstr "Gráfico: reuniones de análisis"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Chat - Discussion meetings"
+msgstr "Chat: reuniones para conversar"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Clock - Scheduled meetings"
+msgstr "Reloj: reuniones programadas"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Flag - Strategic meetings"
+msgstr "Bandera: reuniones estratégicas"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Globe - Remote meetings"
+msgstr "Globo terráqueo: reuniones a distancia"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Hand - Business meetings"
+msgstr "Mano: reuniones de negocios"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Light Bulb - Brainstorming"
+msgstr "Bombilla: lluvia de ideas"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Lightning - Quick meetings"
+msgstr "Rayo: reuniones rápidas"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Map pin - On-location meetings"
+msgstr "Marcador de mapa: reuniones en un lugar específico"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "No Icon"
+msgstr "Sin icono"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Phone - Call meetings"
+msgstr "Teléfono: llamadas"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Rocket - Project meetings"
+msgstr "Cohete: reuniones de proyecto"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Video camera - Online meetings"
+msgstr "Cámara de video: reuniones en línea"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_components.ex
+#, elixir-autogen, elixir-format
+msgid "Wrench - Technical meetings"
+msgstr "Llave de tuercas: reuniones técnicas"
+
+#: lib/tymeslot_web/helpers/context_errors.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting payments are not included in your current plan."
+msgstr "Los pagos de reuniones no están incluidos en tu plan actual."

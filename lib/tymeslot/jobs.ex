@@ -5,9 +5,9 @@ defmodule Tymeslot.Jobs do
 
   Workers schedule their own jobs through `Oban` directly; what this context
   covers is the other direction, reading and repairing the queue. Maintenance
-  workers ask it whether a run of their own is already pending, the reminder
-  pipeline asks it to retire jobs whose meeting moved, and the queue monitor
-  asks it what has accumulated or got stuck.
+  workers ask it whether a run of their own is already pending, a domain asks
+  it to retire the jobs a meeting, seat or user no longer needs, and the queue
+  monitor asks it what has accumulated or got stuck.
 
   Callers outside `Tymeslot.Jobs` use this module rather than
   `Tymeslot.Jobs.ObanJobQueries`, which is the data-access layer behind it.
@@ -17,11 +17,8 @@ defmodule Tymeslot.Jobs do
 
   @doc """
   Returns the args currently stored on a job's row, or `nil` when no row exists.
-
-  A worker whose uniqueness covers `:executing` with `replace: [:args]` can have
-  its row's args rewritten by a conflicting insert while it runs; the running
-  process only ever sees the args it started with. Rereading the row is how such
-  a worker notices the replacement before it finishes.
+  See `Tymeslot.Jobs.ObanJobQueries.get_current_args/1` for why a running worker
+  rereads them.
   """
   defdelegate get_current_args(job), to: ObanJobQueries
 
@@ -46,19 +43,6 @@ defmodule Tymeslot.Jobs do
   defdelegate earlier_job_executing?(worker, meeting_id, job), to: ObanJobQueries
 
   @doc """
-  The reminder jobs still to run for each of `meeting_ids`.
-  """
-  defdelegate pending_reminder_jobs(worker_module, meeting_ids), to: ObanJobQueries
-
-  @doc """
-  Counts maintenance worker jobs in active states.
-
-  A worker calls this with its own module before enqueuing, so a scheduled run
-  cannot pile up behind one that has not finished.
-  """
-  defdelegate count_active_maintenance_jobs(worker_module), to: ObanJobQueries
-
-  @doc """
   User ids that already have a pending job for any of `actions` on `worker_module`.
   """
   defdelegate user_ids_with_pending_jobs_for_actions(worker_module, actions), to: ObanJobQueries
@@ -81,37 +65,15 @@ defmodule Tymeslot.Jobs do
   defdelegate update_job_to_discarded(job, error_info), to: ObanJobQueries
 
   @doc """
-  Deletes the reminder jobs a meeting no longer needs.
-  """
-  defdelegate delete_reminder_jobs_for_meeting(meeting_id, worker_module, reminder_params),
-    to: ObanJobQueries
-
-  @doc """
-  Deletes pending poll email jobs (deadline reminders and host nudges) for a poll.
-  """
-  defdelegate delete_poll_jobs(poll_id, worker_module), to: ObanJobQueries
-
-  @doc """
-  Deletes the pending jobs a worker holds for one poll whose args also contain
-  `args_match`, such as one action's jobs, on the emails queue.
-  """
-  defdelegate delete_poll_jobs_matching(poll_id, worker_module, args_match), to: ObanJobQueries
-
-  @doc """
-  Deletes a poll's still-scheduled deadline reminders from before reminders
-  carried their deadline, so the ones scheduled now replace them.
-  """
-  defdelegate delete_legacy_poll_reminders(poll_id, worker_module), to: ObanJobQueries
-
-  @doc """
-  Deletes the pending job a meeting holds for one action, on the emails queue.
-  """
-  defdelegate delete_jobs_by_action(worker_module, action, meeting_id), to: ObanJobQueries
-
-  @doc """
   Deletes every pending job a worker holds for one meeting, on any queue.
   """
   defdelegate delete_meeting_jobs(worker_module, meeting_id), to: ObanJobQueries
+
+  @doc """
+  Deletes every pending job a worker holds for one group-meeting seat, on any
+  queue.
+  """
+  defdelegate delete_participant_jobs(worker_module, participant_id), to: ObanJobQueries
 
   @doc """
   Whether a job of `worker` for one meeting has not finished yet: it is queued,

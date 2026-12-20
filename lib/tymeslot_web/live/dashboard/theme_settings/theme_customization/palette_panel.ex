@@ -51,7 +51,7 @@ defmodule TymeslotWeb.Dashboard.ThemeSettings.ThemeCustomization.PalettePanel do
           aria-expanded={to_string(@palette_picker_open)}
           aria-controls="custom-palette-picker"
           class={[
-            "flex items-center gap-2 px-3.5 py-2 rounded-token-xl border-2 text-token-2xs font-black uppercase tracking-widest transition-all duration-300",
+            "flex items-center gap-2 px-3.5 py-2 pointer-coarse:min-h-11 rounded-token-xl border-2 text-token-2xs font-black uppercase tracking-widest transition-all duration-300",
             if(@palette_picker_open,
               do:
                 "bg-turquoise-50 border-turquoise-300 text-turquoise-700 shadow-sm shadow-turquoise-500/10",
@@ -216,13 +216,14 @@ defmodule TymeslotWeb.Dashboard.ThemeSettings.ThemeCustomization.PalettePanel do
 
   def handle_ui(_event, _params, _group, _ui, _customization), do: :ignore
 
-  # Event names and rate-limit labels as they were before the single event.
+  # The seed and the scheme each report their own event name rather than the
+  # generic `:option_changed`, although both fields are written through
+  # `theme:set_option`, so telemetry consumers can tell a seed apart from a
+  # scheme.
   @impl Panel
-  def telemetry(_group, "seed", value),
-    do: {:palette_seed_changed, "palette_seed", %{seed: value}}
+  def telemetry(_group, "seed", _value), do: :palette_seed_changed
 
-  def telemetry(_group, _field, value),
-    do: {:color_scheme_changed, "color_scheme", %{scheme_id: value}}
+  def telemetry(_group, _field, _value), do: :color_scheme_changed
 
   # The ground a scheme card's dots sit on: the scheme's own background, so a
   # dark scheme reads dark.

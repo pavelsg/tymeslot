@@ -6,16 +6,17 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
   @moduletag :emails
   @moduletag :live
   @moduletag :security
+  @moduletag sync: :app_env
 
   import Tymeslot.ConfigTestHelpers
-  import Tymeslot.DashboardTestHelpers
   import Tymeslot.EmailSendingTestHelpers
 
   alias Ecto.Changeset
   alias Tymeslot.EmailSending
+  alias Tymeslot.EmailSending.SendingIdentitySchema
   alias Tymeslot.EmailSending.Settings
-  alias Tymeslot.EmailSending.UserSmtpSettingsSchema
   alias Tymeslot.Repo
+  alias TymeslotWeb.Dashboard.ProfileSettings.EmailSending.ErrorMessages
 
   @attrs %{
     "host" => "smtp.example.com",
@@ -26,10 +27,10 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
     "from_name" => "Appointments"
   }
 
-  setup :setup_dashboard_user
+  setup :setup_custom_sender_dashboard_user
 
   setup do
-    with_config(:tymeslot, user_smtp_enabled: true)
+    with_config(:tymeslot, custom_sender_enabled: true)
     :ok
   end
 
@@ -39,7 +40,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
   end
 
   test "hides the section when deployment has not enabled the feature", %{conn: conn} do
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
     {:ok, view, html} = live(conn, ~p"/dashboard/settings")
     refute html =~ "user-smtp-form"
     refute has_element?(view, "#email-sending-settings")
@@ -84,7 +85,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
     assert {:error, :not_found} = EmailSending.get_settings(context.user)
   end
 
-  test "closed setup rejects form submissions and picker events", context do
+  test "closed setup rejects form submissions and changes", context do
     {:ok, view, _html} = live(context.conn, ~p"/dashboard/settings")
 
     view
@@ -96,10 +97,6 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
     view
     |> with_target("#email-sending-settings")
     |> render_change("validate_smtp", %{"smtp" => @attrs})
-
-    view
-    |> with_target("#email-sending-settings")
-    |> render_click("toggle_smtp_security_dropdown")
 
     refute has_element?(view, "#user-smtp-form")
     refute has_element?(view, "#smtp-error")
@@ -147,7 +144,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
 
     view |> element("#use-custom-smtp") |> render_click()
     refute has_element?(view, "#user-smtp-form")
-    row = Repo.get!(UserSmtpSettingsSchema, original.id)
+    row = Repo.get!(SendingIdentitySchema, original.id)
     assert row.revision == original.revision + 1
     assert row.tested_revision == row.revision
     assert row.username_encrypted == original.username_encrypted
@@ -169,7 +166,15 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
     view |> element("#use-custom-smtp") |> render_click()
     assert has_element?(view, "#use-custom-smtp[aria-checked='false']")
     refute has_element?(view, "#user-smtp-form")
-    row = Repo.get!(UserSmtpSettingsSchema, original.id)
+
+    assert has_element?(
+             view,
+             "#app-flash-group-info",
+             "Scheduling emails now use the platform sender."
+           )
+
+    refute has_element?(view, "#smtp-notice")
+    row = Repo.get!(SendingIdentitySchema, original.id)
     refute row.enabled
     assert row.revision == original.revision + 1
     assert row.username_encrypted == original.username_encrypted
@@ -183,12 +188,20 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
     {:ok, disabled} =
       EmailSending.disable_settings(context.user, {original.id, original.revision})
 
-    {:ok, current} = EmailSending.enable_settings(context.user, Settings.version(disabled))
+    {:ok, current} =
+      EmailSending.enable_settings(
+        context.user,
+        Settings.version(disabled),
+        recent_auth(context.user)
+      )
 
     view |> element("#use-custom-smtp") |> render_click()
     assert has_element?(view, "#use-custom-smtp[aria-checked='true']")
     assert has_element?(view, "#user-smtp-form")
-    assert has_element?(view, "#smtp-error[role='alert']")
+    # The toast announces the failure; the inline copy is not a second live region.
+    assert has_element?(view, "#app-flash-group-error", ErrorMessages.message(:stale))
+    assert has_element?(view, "#smtp-error", ErrorMessages.message(:stale))
+    refute has_element?(view, "#smtp-error[role]")
     {:ok, after_attempt} = EmailSending.get_settings(context.user)
     assert after_attempt.enabled
     assert Settings.version(after_attempt) == Settings.version(current)
@@ -197,13 +210,19 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
   test "a disabled snapshot cannot hide an identity another tab has enabled", context do
     original = saved_smtp_settings(context.user, @attrs)
     {:ok, view, _html} = open_smtp_settings(context.conn)
-    {:ok, current} = EmailSending.enable_settings(context.user, {original.id, original.revision})
+
+    {:ok, current} =
+      EmailSending.enable_settings(
+        context.user,
+        {original.id, original.revision},
+        recent_auth(context.user)
+      )
 
     view |> element("#use-custom-smtp") |> render_click()
 
     assert has_element?(view, "#use-custom-smtp[aria-checked='true']")
     assert has_element?(view, "#user-smtp-form")
-    assert has_element?(view, "#smtp-error[role='alert']")
+    assert has_element?(view, "#smtp-error")
     {:ok, after_attempt} = EmailSending.get_settings(context.user)
     assert after_attempt.enabled
     assert Settings.version(after_attempt) == Settings.version(current)
@@ -217,7 +236,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSendingToggleTest do
 
     assert has_element?(view, "#use-custom-smtp[aria-checked='true']")
     assert has_element?(view, "#user-smtp-form")
-    assert has_element?(view, "#smtp-error[role='alert']")
+    assert has_element?(view, "#smtp-error")
     {:ok, after_attempt} = EmailSending.get_settings(context.user)
     assert after_attempt.enabled
     assert Settings.version(after_attempt) == {current.id, current.revision}

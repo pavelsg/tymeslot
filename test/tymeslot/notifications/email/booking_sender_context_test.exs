@@ -5,6 +5,7 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
 
   @moduletag :emails
   @moduletag :workers
+  @moduletag sync: :app_env
 
   import Mox
   import Tymeslot.ConfigTestHelpers
@@ -12,7 +13,8 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
   alias Ecto.Changeset
   alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.EmailSending.Sender
-  alias Tymeslot.EmailSending.UserSmtpSettingsSchema
+  alias Tymeslot.EmailSending.SendingIdentitySchema
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.EmailServiceMock
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
@@ -20,13 +22,12 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
   alias Tymeslot.Notifications.Email.MeetingEmails
   alias Tymeslot.Notifications.Email.SeatEmails
   alias Tymeslot.Notifications.GuestNotifications
-  alias Tymeslot.Security.Encryption
 
   setup :verify_on_exit!
 
   setup do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
+      custom_sender_enabled: true,
       email_service_module: EmailServiceMock
     )
 
@@ -34,7 +35,7 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
   end
 
   test "the disabled feature leaves legacy ownerless payloads untouched" do
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
     meeting = insert(:meeting)
 
     assert {:ok, loaded} =
@@ -44,15 +45,14 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
     assert loaded.organizer_user_id == nil
   end
 
-  test "a missing owner discards before any recipient callback" do
+  test "an ownerless booking carries the platform sender to its recipient callback" do
     meeting = insert(:meeting)
 
-    assert {:discard, reason} =
-             MeetingEmails.with_meeting(meeting.id, "sender test", fn _meeting ->
-               flunk("an ownerless booking cannot use a previous SMTP identity")
-             end)
+    assert {:ok, loaded} =
+             MeetingEmails.with_meeting(meeting.id, "sender test", &{:ok, &1})
 
-    assert MeetingEmails.expected_discard?(reason)
+    assert loaded.organizer_user_id == nil
+    assert loaded.email_sender == Sender.platform(nil)
   end
 
   test "a deleted owner's booking discards before any recipient callback" do
@@ -148,7 +148,7 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
 
     assert :ok = MeetingEmails.handle_confirmation_emails(%{"meeting_id" => meeting.id})
 
-    assert {:ok, %Sender{kind: :user_smtp}} =
+    assert {:ok, %Sender{kind: :custom_sender}} =
              MeetingEmails.with_meeting(meeting.id, "sender retry", &{:ok, &1.email_sender})
   end
 
@@ -235,20 +235,22 @@ defmodule Tymeslot.Notifications.Email.BookingSenderContextTest do
   # propagation. The transport's TLS/authentication lifecycle is covered in
   # EmailSendingTest; an enabled row still satisfies its database invariants.
   defp settings(owner, attrs \\ %{}) do
-    %UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.customer.example",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("booking-user"),
-      password_encrypted: Encryption.encrypt("booking-password"),
-      from_address: "bookings@customer.example",
-      from_name: "Customer bookings",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: DateTime.utc_now()
-    }
+    EmailSendingTestHelpers.put_credentials(
+      %SendingIdentitySchema{
+        user_id: owner.id,
+        host: "smtp.customer.example",
+        port: 587,
+        security: :starttls,
+        from_address: "bookings@customer.example",
+        from_name: "Customer bookings",
+        enabled: true,
+        revision: 1,
+        tested_revision: 1,
+        tested_at: DateTime.utc_now()
+      },
+      "booking-user",
+      "booking-password"
+    )
     |> struct!(attrs)
     |> Repo.insert!()
   end

@@ -6,7 +6,7 @@ defmodule Tymeslot.Analytics.Contract do
   guard that fails the registry test if someone tries to *declare* a bad key.
 
   Core declares its client-side (push) events here; SaaS declares its own
-  server-side events and calls `validate_with!/3` with the shared validator.
+  server-side events and calls `validate_with!/4` with the shared validator.
 
   A prop whose values form a closed set also declares that set
   (`allowed_values/2`), and a value outside it is a violation like an
@@ -18,6 +18,8 @@ defmodule Tymeslot.Analytics.Contract do
   `{:error, reason}` on a violation, log a warning, and drop the event rather
   than crashing a live user flow.
   """
+
+  alias Tymeslot.AppEnv
 
   require Logger
 
@@ -44,7 +46,7 @@ defmodule Tymeslot.Analytics.Contract do
   @spec registry() :: %{optional(String.t()) => [atom()]}
   def registry, do: @registry
 
-  @doc "The dashboard places a host copies their booking link from (`booking_link_shared`)."
+  @doc "The dashboard places a host can copy their booking link from (`booking_link_shared`)."
   @spec share_channels() :: [String.t()]
   def share_channels, do: @share_channels
 
@@ -156,5 +158,5 @@ defmodule Tymeslot.Analytics.Contract do
   # `config :tymeslot, :analytics_strict, false` in prod so a contract bug logs
   # and drops rather than crashing a live user flow.
   @spec strict?() :: boolean()
-  defp strict?, do: Application.get_env(:tymeslot, :analytics_strict, true)
+  defp strict?, do: AppEnv.get_env(:tymeslot, :analytics_strict, true)
 end

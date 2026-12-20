@@ -10,6 +10,8 @@ defmodule Tymeslot.Integrations.Calendar.DisplayHelpers do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Integrations.Calendar.CalendarEntry
+  alias Tymeslot.Integrations.Calendar.ProviderConfig
+  alias Tymeslot.Integrations.Calendar.Shared.ErrorMessages
   alias Tymeslot.Integrations.Shared.Providers.Directory
 
   @doc """
@@ -59,6 +61,26 @@ defmodule Tymeslot.Integrations.Calendar.DisplayHelpers do
       )
 
   @doc """
+  `connection_error_message/1` for a failure on `provider`'s connection,
+  except where `ErrorMessages.specific_message/2` has advice for that
+  provider (a timeout from a server its owner runs, say). Takes the provider
+  as an atom or as the string an integration row stores.
+  """
+  @spec connection_error_message(term(), atom() | String.t()) :: String.t()
+  def connection_error_message(reason, provider) do
+    specific =
+      case ProviderConfig.parse_known(provider) do
+        {:ok, provider_atom} -> ErrorMessages.specific_message(reason, provider_atom)
+        {:error, :unknown} -> nil
+      end
+
+    case specific do
+      message when is_binary(message) -> message
+      nil -> connection_error_message(reason)
+    end
+  end
+
+  @doc """
   Format provider display name for UI consumption.
   """
   @spec format_provider_display_name(String.t()) :: String.t()
@@ -68,24 +90,35 @@ defmodule Tymeslot.Integrations.Calendar.DisplayHelpers do
 
   @doc """
   Helper to extract a friendly display name from a calendar.
-  Handles the case where Radicale calendars may have UUIDs as names.
+  Handles the case where Radicale calendars may have UUIDs as names. A
+  calendar that belongs to someone else carries its owner, since shared
+  calendars are often all named "Calendar".
   """
   @spec extract_calendar_display_name(CalendarEntry.t() | map()) :: String.t()
   def extract_calendar_display_name(calendar) do
-    %CalendarEntry{name: raw_name, path: path, id: id} = CalendarEntry.normalize(calendar)
+    entry = CalendarEntry.normalize(calendar)
+    %CalendarEntry{name: raw_name, path: path, id: id} = entry
 
     # In order of preference: a name that doesn't look like a UUID, a friendly
     # name derived from the path, an id that doesn't look like a UUID, and as a
     # last resort the raw name even if it is a UUID.
-    with :error <- readable(raw_name),
-         :error <- name_from_path(path),
-         :error <- readable(id),
-         :error <- present(raw_name) do
-      dgettext("dashboard_common", "Calendar")
-    else
-      {:ok, name} -> name
-    end
+    name =
+      with :error <- readable(raw_name),
+           :error <- name_from_path(path),
+           :error <- readable(id),
+           :error <- present(raw_name) do
+        dgettext("dashboard_common", "Calendar")
+      else
+        {:ok, name} -> name
+      end
+
+    with_owner(name, CalendarEntry.owner_label(entry))
   end
+
+  defp with_owner(name, nil), do: name
+
+  defp with_owner(name, owner),
+    do: dgettext("dashboard_common", "%{calendar} (%{owner})", calendar: name, owner: owner)
 
   @doc """
   Normalizes discovery errors into user-friendly strings.
@@ -127,7 +160,6 @@ defmodule Tymeslot.Integrations.Calendar.DisplayHelpers do
   defp present(value) when is_binary(value), do: {:ok, value}
   defp present(_value), do: :error
 
-  # Check if a string looks like a UUID
   defp uuid_like?(str) when is_binary(str) do
     String.match?(str, ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
   end

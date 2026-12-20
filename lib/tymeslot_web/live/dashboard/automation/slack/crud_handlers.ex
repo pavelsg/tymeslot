@@ -2,15 +2,23 @@ defmodule TymeslotWeb.Dashboard.Automation.Slack.CrudHandlers do
   @moduledoc """
   Handles create, update, show-edit-form, and show-channel-picker events for
   Slack integrations.
+
+  Saving a new webhook-URL integration, a new URL for one, or a different
+  channel for an installed one needs a recent sign-in
+  (`Tymeslot.Auth.RecentAuth`); a save refused for want of one hands over to
+  `ConfirmIdentityComponent.request/2`, which keeps what was chosen and saves
+  it once the user has confirmed.
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
 
   import Phoenix.Component, only: [assign: 3]
+  import Tymeslot.Features.AccessErrors, only: [is_access_error: 1]
 
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Slack
   alias Tymeslot.Slack.InputValidation, as: SlackInputValidation
+  alias TymeslotWeb.Components.Dashboard.ConfirmIdentityComponent
   alias TymeslotWeb.Dashboard.Automation.Helpers, as: AutomationHelpers
   alias TymeslotWeb.Dashboard.Automation.Slack.FormHandlers
   alias TymeslotWeb.Helpers.FormErrors
@@ -20,95 +28,64 @@ defmodule TymeslotWeb.Dashboard.Automation.Slack.CrudHandlers do
   @spec handle_save_webhook(map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_save_webhook(%{"slack" => params}, socket) do
-    user_id = socket.assigns.current_user.id
-
-    RateLimit.with_rate_limit(
-      RateLimiter.check(:webhook_write, user_id),
-      socket,
-      fn ->
-        case SlackInputValidation.validate_form(params, mode: :webhook_url) do
-          {:ok, sanitized} ->
-            persist_create(user_id, sanitized, socket)
-
-          {:error, errors} ->
-            {:noreply, assign(socket, :slack_form_errors, errors)}
-        end
-      end
-    )
+    with_slack_write(params, :webhook_url, socket, fn sanitized ->
+      persist_create(socket.assigns.current_user.id, sanitized, socket, params)
+    end)
   end
 
   @spec handle_save_channel(map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_save_channel(%{"slack" => params}, socket) do
-    case socket.assigns.slack_form_data do
-      nil ->
-        Flash.error(dgettext("dashboard_automation_chat", "Slack integration not found"))
-        {:noreply, socket}
+    with_integration(socket, fn integration ->
+      with_slack_write(params, :oauth_pending, socket, fn sanitized ->
+        case Slack.set_channel(integration, sanitized, session_opts(socket)) do
+          {:ok, _updated} ->
+            Flash.info(dgettext("dashboard_automation_chat", "Slack channel saved"))
+            {:noreply, socket |> close_form() |> AutomationHelpers.maybe_load_slack()}
 
-      integration ->
-        case SlackInputValidation.validate_form(params, mode: :oauth_pending) do
-          {:ok, sanitized} ->
-            case Slack.set_channel(integration, sanitized) do
-              {:ok, _updated} ->
-                Flash.info(dgettext("dashboard_automation_chat", "Slack channel saved"))
+          {:error, :reauthentication_required} ->
+            {:noreply,
+             ConfirmIdentityComponent.request(
+               socket,
+               {"slack_save_channel", %{"slack" => params}}
+             )}
 
-                {:noreply,
-                 socket
-                 |> close_form()
-                 |> AutomationHelpers.maybe_load_slack()}
-
-              {:error, %Ecto.Changeset{} = changeset} ->
-                errors = FormErrors.first_per_field(changeset)
-                Flash.error(dgettext("dashboard_automation_chat", "Failed to save channel"))
-                {:noreply, assign(socket, :slack_form_errors, errors)}
-
-              {:error, reason}
-              when reason in [:insufficient_plan, :feature_access_checker_failed] ->
-                {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
-            end
-
-          {:error, errors} ->
+          {:error, %Ecto.Changeset{} = changeset} ->
+            errors = FormErrors.first_per_field(changeset)
+            Flash.error(dgettext("dashboard_automation_chat", "Failed to save channel"))
             {:noreply, assign(socket, :slack_form_errors, errors)}
+
+          {:error, reason} when is_access_error(reason) ->
+            {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
         end
-    end
+      end)
+    end)
   end
 
   @spec handle_update(map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_update(%{"slack" => params}, socket) do
-    case socket.assigns.slack_form_data do
-      nil ->
-        Flash.error(dgettext("dashboard_automation_chat", "Slack integration not found"))
-        {:noreply, socket}
+    with_integration(socket, fn integration ->
+      with_slack_write(params, socket.assigns.slack_form_mode, socket, fn sanitized ->
+        case Slack.update_integration(integration, sanitized, session_opts(socket)) do
+          {:ok, _updated} ->
+            Flash.info(dgettext("dashboard_automation_chat", "Slack integration updated"))
+            {:noreply, socket |> close_form() |> AutomationHelpers.maybe_load_slack()}
 
-      integration ->
-        mode = socket.assigns.slack_form_mode
+          {:error, :reauthentication_required} ->
+            {:noreply,
+             ConfirmIdentityComponent.request(socket, {"slack_update", %{"slack" => params}})}
 
-        case SlackInputValidation.validate_form(params, mode: mode, stored_name: integration.name) do
-          {:ok, sanitized} ->
-            case Slack.update_integration(integration, sanitized) do
-              {:ok, _updated} ->
-                Flash.info(dgettext("dashboard_automation_chat", "Slack integration updated"))
-
-                {:noreply,
-                 socket
-                 |> close_form()
-                 |> AutomationHelpers.maybe_load_slack()}
-
-              {:error, %Ecto.Changeset{} = changeset} ->
-                errors = FormErrors.first_per_field(changeset)
-                Flash.error(dgettext("dashboard_automation_chat", "Failed to update integration"))
-                {:noreply, assign(socket, :slack_form_errors, errors)}
-
-              {:error, reason}
-              when reason in [:insufficient_plan, :feature_access_checker_failed] ->
-                {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
-            end
-
-          {:error, errors} ->
+          {:error, %Ecto.Changeset{} = changeset} ->
+            errors = FormErrors.first_per_field(changeset)
+            Flash.error(dgettext("dashboard_automation_chat", "Failed to update integration"))
             {:noreply, assign(socket, :slack_form_errors, errors)}
+
+          {:error, reason} when is_access_error(reason) ->
+            {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
         end
-    end
+      end)
+    end)
   end
 
   @spec handle_show_edit_form(map(), Phoenix.LiveView.Socket.t()) ::
@@ -150,8 +127,37 @@ defmodule TymeslotWeb.Dashboard.Automation.Slack.CrudHandlers do
   # Private helpers
   # ============================================================================
 
-  defp persist_create(user_id, attrs, socket) do
-    case Slack.create_webhook_integration(user_id, attrs) do
+  # Every Slack save (create, edit, channel pick) goes through here, so the
+  # write limit and validation cannot be skipped by a new save path.
+  defp with_slack_write(params, mode, socket, action) do
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:webhook_write, socket.assigns.current_user.id),
+      socket,
+      fn ->
+        case SlackInputValidation.validate_form(params,
+               mode: mode,
+               stored_name: AutomationHelpers.stored_name(socket.assigns.slack_form_data)
+             ) do
+          {:ok, sanitized} -> action.(sanitized)
+          {:error, errors} -> {:noreply, assign(socket, :slack_form_errors, errors)}
+        end
+      end
+    )
+  end
+
+  defp with_integration(socket, action) do
+    case socket.assigns.slack_form_data do
+      nil ->
+        Flash.error(dgettext("dashboard_automation_chat", "Slack integration not found"))
+        {:noreply, socket}
+
+      integration ->
+        action.(integration)
+    end
+  end
+
+  defp persist_create(user_id, attrs, socket, params) do
+    case Slack.create_webhook_integration(user_id, attrs, session_opts(socket)) do
       {:ok, _integration} ->
         Flash.info(dgettext("dashboard_automation_chat", "Slack integration created"))
 
@@ -165,8 +171,9 @@ defmodule TymeslotWeb.Dashboard.Automation.Slack.CrudHandlers do
         Flash.error(dgettext("dashboard_automation_chat", "Failed to create integration"))
         {:noreply, assign(socket, :slack_form_errors, errors)}
 
-      {:error, reason} when reason in [:insufficient_plan, :feature_access_checker_failed] ->
-        {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
+      {:error, :reauthentication_required} ->
+        {:noreply,
+         ConfirmIdentityComponent.request(socket, {"slack_save_webhook", %{"slack" => params}})}
 
       {:error, :feature_disabled} ->
         Flash.error(
@@ -177,8 +184,13 @@ defmodule TymeslotWeb.Dashboard.Automation.Slack.CrudHandlers do
         )
 
         {:noreply, socket}
+
+      {:error, reason} when is_access_error(reason) ->
+        {:noreply, AutomationHelpers.handle_feature_access_error(socket, reason)}
     end
   end
+
+  defp session_opts(socket), do: [session_token: socket.assigns[:session_token]]
 
   defp close_form(socket) do
     socket

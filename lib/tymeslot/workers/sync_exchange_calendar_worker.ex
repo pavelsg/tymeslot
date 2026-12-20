@@ -21,6 +21,16 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
   show its owner; the job snoozes past the breaker's recovery window instead,
   as the Google and Outlook sync workers do.
 
+  A delegated mailbox (another person's the login lists) that could not be
+  read ends a cycle that has otherwise completed (`SyncCycle`), so it is
+  recorded as a completed cycle with a notice for the owner
+  (`{:completed, notice}`, `Tymeslot.Workers.SyncHealth`): to have it shared
+  or remove it when it refused the login or does not exist, and that its last
+  busy times are kept when anything else went wrong. Nothing for an operator
+  and no reason to call the connection failing. Nor is it retried: a retry
+  would read the login's own mailbox again, and the next cycle reads this one
+  again anyway.
+
   The empty-response guard mirrors `SyncIcsCalendarWorker`'s and is applied
   per role. A successful call that returns nothing is far more likely a bad
   read than a genuinely emptied mailbox once the cache already holds rows, and
@@ -50,18 +60,17 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalDAV.Errors, as: CalDAVErrors
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
-  alias Tymeslot.Integrations.Calendar.EventRole
   alias Tymeslot.Integrations.Calendar.Exchange.SyncCycle
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.Exchange.SyncErrors
   alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Workers.CalendarSyncJob
+  alias Tymeslot.Workers.ReauthOutcome
   alias Tymeslot.Workers.SyncRequest
 
-  @busy_only EventRole.busy_only()
-
   # Long enough to clear the Exchange breaker's `recovery_timeout` (two
-  # minutes, see `CalendarCircuitBreaker`), so the snoozed job wakes to a
-  # breaker that will at least let it probe rather than to a second refusal.
+  # minutes, see `Tymeslot.Integrations.Calendar.CircuitBreaker`), so the snoozed
+  # job wakes to a breaker that will at least let it probe rather than to a
+  # second refusal.
   @circuit_open_snooze_seconds 130
 
   @behaviour ExpectedJobOutcome
@@ -78,7 +87,13 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason) when is_binary(reason) do
-    reason in [@integration_gone, @credentials_rejected, @no_mailbox, @server_error, @too_large] or
+    reason in [
+      @integration_gone,
+      @credentials_rejected,
+      @no_mailbox,
+      @server_error,
+      @too_large
+    ] or
       reason == ReauthHandling.discard_reason() or
       String.starts_with?(reason, @server_refused <> ": ")
   end
@@ -114,13 +129,14 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
       calendar_integration_id: integration.id
     )
 
-    Management.flag_for_reconnection(
+    ReauthOutcome.flag_for_reconnection(
       integration,
       dgettext_noop(
         "integrations_calendar",
         "The Exchange server rejected the stored credentials. Please reconnect the integration."
       ),
-      @credentials_rejected
+      @credentials_rejected,
+      :rejected_credentials
     )
   end
 
@@ -128,13 +144,14 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
   # that can be addressed. No retry can invent one; the owner has to supply an
   # address, so the dashboard is told and the job discarded.
   defp handle_result({:error, :no_mailbox_address}, integration) do
-    Management.flag_for_reconnection(
+    ReauthOutcome.flag_for_reconnection(
       integration,
       dgettext_noop(
         "integrations_calendar",
         "Tymeslot needs the mailbox's email address to read its free/busy time. Please reconnect the integration and provide it."
       ),
-      @no_mailbox
+      @no_mailbox,
+      :no_mailbox
     )
   end
 
@@ -172,6 +189,24 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
     {:discard, @too_large}
   end
 
+  # Another person's mailbox the login lists could not be read: it refused
+  # the login, the server has no such mailbox, or it failed in any other way
+  # (`DelegatedMailboxes.read_failure/2`). The rest of the cycle has completed
+  # (`SyncCycle`) and the mailbox's last busy times and items stay cached. A
+  # retry would read the login's own mailbox again for nothing: a refusal
+  # only the owner can settle, and the next cycle reads the mailbox again.
+  defp handle_result(
+         {:error, {:delegated_mailbox_unreachable, _address, why} = reason},
+         integration
+       ) do
+    Logger.warning("Exchange delegated mailbox could not be read",
+      calendar_integration_id: integration.id,
+      error: LogFormat.reason(why)
+    )
+
+    {:completed, SyncErrors.message(reason)}
+  end
+
   defp handle_result({:error, reason} = result, integration) do
     record_failure(integration, reason)
 
@@ -192,55 +227,10 @@ defmodule Tymeslot.Workers.SyncExchangeCalendarWorker do
       error: LogFormat.reason(reason)
     )
 
-    CalendarIntegrationQueries.mark_sync_error(integration, sync_error_message(reason))
+    CalendarIntegrationQueries.mark_sync_error(integration, SyncErrors.message(reason))
 
     :ok
   end
-
-  # The msgid stored as the integration's `sync_error`, untranslated: the
-  # integration card translates it in the owner's locale. Public for the test
-  # that pins every writer to a known msgid.
-  #
-  # The guarded refusal gets its own sentence per half, because the two say
-  # very different things to the owner: one means the diary would have been
-  # emptied, the other that the grid would have gone blank.
-  @doc false
-  @spec sync_error_message(term()) :: String.t()
-  def sync_error_message({:empty_feed_with_populated_cache, @busy_only}) do
-    dgettext_noop(
-      "integrations_calendar",
-      "Exchange reported no busy time at all, but the cache still holds some. Keeping it in place and retrying rather than treating your diary as free."
-    )
-  end
-
-  def sync_error_message({:empty_feed_with_populated_cache, _role}) do
-    dgettext_noop(
-      "integrations_calendar",
-      "Exchange returned no calendar events, but the cache still holds some. Keeping them in place and retrying rather than emptying your calendar view."
-    )
-  end
-
-  def sync_error_message({:soap_fault, _message}) do
-    dgettext_noop(
-      "integrations_calendar",
-      "The Exchange server rejected the request."
-    )
-  end
-
-  def sync_error_message(:no_response_code) do
-    dgettext_noop(
-      "integrations_calendar",
-      "The Exchange server answered the free/busy request with nothing Tymeslot could read. Retrying rather than treating your diary as free."
-    )
-  end
-
-  def sync_error_message({:response_code, _code}), do: sync_error_message(:no_response_code)
-  def sync_error_message({:free_busy_view_type, _view}), do: sync_error_message(:no_response_code)
-
-  # Everything else is a transport failure `Exchange.Client` named in CalDAV's
-  # own vocabulary, so it is worded by the module that owns that vocabulary
-  # rather than given a second Exchange-flavoured sentence here.
-  def sync_error_message(reason), do: CalDAVErrors.describe_error(reason)
 
   # The discard reason is what an operator reads on the job record, so it keeps
   # the status the owner-facing sentence in `sync_error` leaves out.

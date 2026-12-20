@@ -1,5 +1,5 @@
 defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :workers
@@ -12,9 +12,11 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
 
   alias Ecto.Changeset
   alias Oban.Job
-  alias Tymeslot.Auth
+  alias Tymeslot.AppEnv
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Auth.AccountDeletion.Runner
   alias Tymeslot.Auth.UserSchema
+  alias Tymeslot.Integrations.Stripe.Error, as: StripeError
   alias Tymeslot.Repo
   alias Tymeslot.Workers.{AccountDeletionSweepWorker, AccountDeletionWorker}
 
@@ -31,9 +33,23 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
     def on_account_deletion(_user_id), do: {:error, :billing_unreachable}
   end
 
+  defmodule StripeRefusingHook do
+    @behaviour Tymeslot.Auth.Behaviours.AccountDeletionHook
+
+    @impl Tymeslot.Auth.Behaviours.AccountDeletionHook
+    def on_deletion_requested(_user_id, _feedback), do: :ok
+
+    @impl Tymeslot.Auth.Behaviours.AccountDeletionHook
+    def on_deletion_restored(_user_id), do: :ok
+
+    @impl Tymeslot.Auth.Behaviours.AccountDeletionHook
+    def on_account_deletion(_user_id) do
+      {:error, AppEnv.fetch_env!(:tymeslot, :test_stripe_refusal)}
+    end
+  end
+
   setup do
-    with_config(:tymeslot, :account_deletion_hook, nil)
-    :ok
+    with_scoped_config(:tymeslot, :account_deletion_hook, nil)
   end
 
   test "deletes a due account" do
@@ -67,10 +83,10 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
   end
 
   describe "a deletion the hook keeps refusing" do
-    setup :capture_admin_alerts
+    setup :capture_scoped_admin_alerts
 
     setup do
-      with_config(:tymeslot, :account_deletion_hook, RefusingHook)
+      with_scoped_config(:tymeslot, :account_deletion_hook, RefusingHook)
       at = DateTime.add(DateTime.utc_now(:second), -1, :second)
       %{user: insert(:user, deletion_requested_at: at, deletion_scheduled_at: at)}
     end
@@ -98,6 +114,52 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
     end
   end
 
+  describe "a deletion the hook refuses with a Stripe error" do
+    setup :capture_scoped_admin_alerts
+
+    setup do
+      with_scoped_config(:tymeslot, :account_deletion_hook, StripeRefusingHook)
+      at = DateTime.add(DateTime.utc_now(:second), -1, :second)
+      %{user: insert(:user, deletion_requested_at: at, deletion_scheduled_at: at)}
+    end
+
+    test "a permanent error alerts on the first attempt and still retries", %{user: user} do
+      error = %StripeError{type: "invalid_request_error", status: 400, request_id: "req_perm"}
+      with_scoped_config(:tymeslot, :test_stripe_refusal, error)
+
+      assert perform_job(AccountDeletionWorker, %{"user_id" => user.id}, attempt: 1) ==
+               {:error, error}
+
+      assert_received {:send_alert, :account_deletion_stalled, payload}
+      assert payload.user_id == user.id
+      assert payload.stripe_request_id == "req_perm"
+      assert payload.summary =~ "refused by Stripe"
+      assert Repo.get(UserSchema, user.id)
+    end
+
+    test "a transient error alerts only on the last attempt", %{user: user} do
+      error = %StripeError{type: "api_connection_error", reason: :timeout}
+      with_scoped_config(:tymeslot, :test_stripe_refusal, error)
+
+      assert {:error, ^error} =
+               perform_job(AccountDeletionWorker, %{"user_id" => user.id},
+                 attempt: 1,
+                 max_attempts: 5
+               )
+
+      refute_received {:send_alert, _type, _payload}
+
+      assert {:error, ^error} =
+               perform_job(AccountDeletionWorker, %{"user_id" => user.id},
+                 attempt: 5,
+                 max_attempts: 5
+               )
+
+      assert_received {:send_alert, :account_deletion_stalled, payload}
+      assert payload.summary == "Account deletion failed after every retry"
+    end
+  end
+
   describe "the sweep and existing jobs" do
     defp overdue_user do
       at = DateTime.add(DateTime.utc_now(:second), -1, :day)
@@ -109,7 +171,7 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
       {:ok, job} = AccountDeletionWorker.schedule(user.id, DateTime.utc_now())
       job |> Changeset.change(state: "discarded") |> Repo.update!()
 
-      assert Auth.enqueue_overdue_account_deletions() == 1
+      assert AccountDeletion.enqueue_overdue_account_deletions() == 1
       assert [_discarded, _new] = all_jobs(user.id)
     end
 
@@ -117,7 +179,7 @@ defmodule Tymeslot.Workers.AccountDeletionWorkerTest do
       user = overdue_user()
       {:ok, _job} = AccountDeletionWorker.schedule(user.id, DateTime.utc_now())
 
-      assert Auth.enqueue_overdue_account_deletions() == 0
+      assert AccountDeletion.enqueue_overdue_account_deletions() == 0
       assert [_only] = all_jobs(user.id)
     end
 

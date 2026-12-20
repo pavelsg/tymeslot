@@ -6,6 +6,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
 
   @moduletag :infrastructure
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Tymeslot.AdminAlertsCaptureHelpers
   import Tymeslot.ConfigTestHelpers
@@ -33,6 +34,10 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
     @impl ExpectedJobOutcome
     def expected_outcome?("Mailbox gone"), do: true
     def expected_outcome?(_reason), do: false
+
+    @impl ExpectedJobOutcome
+    def expected_retry?("Provider busy"), do: true
+    def expected_retry?(_reason), do: false
   end
 
   setup do
@@ -100,7 +105,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
 
     test "enqueues no alert email when it was delivering an admin alert" do
       setup_config(:tymeslot,
-        admin_alerts_impl: Tymeslot.Infrastructure.AdminAlerts.EmailNotifier,
+        admin_alerts_impl: Tymeslot.AdminAlertDelivery.EmailNotifier,
         admin_alerts_enabled: true,
         admin_alert_email: "ops@example.com"
       )
@@ -140,6 +145,18 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
 
       assert [%Error{kind: "Elixir.Oban.PerformError"}] = errors()
       refute_receive {:send_alert, _type, _payload}
+    end
+
+    test "is not recorded when the worker declares the reason an expected wait" do
+      attempt(%{"reason" => "Provider busy"}, 1)
+
+      assert errors() == []
+    end
+
+    test "a raise is recorded whatever the worker expects" do
+      attempt(%{"raise" => "Provider busy"}, 1)
+
+      assert [%Error{}] = errors()
     end
   end
 
@@ -192,6 +209,14 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
       assert first.error_id != second.error_id
     end
 
+    # An expected wait is judged by `expected_outcome?/1` once the job gives up.
+    test "is recorded when its expected wait is not an expected outcome" do
+      attempt(%{"reason" => "Provider busy"}, 3)
+
+      assert [%Error{}] = errors()
+      assert_receive {:send_alert, :new_error, _payload}
+    end
+
     test "is not recorded when the worker declares the reason expected" do
       attempt(%{"reason" => "Mailbox gone"}, 3)
 
@@ -203,7 +228,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.JobFailureTest do
   describe "an admin alert email job that fails on its last attempt" do
     setup do
       setup_config(:tymeslot,
-        admin_alerts_impl: Tymeslot.Infrastructure.AdminAlerts.EmailNotifier,
+        admin_alerts_impl: Tymeslot.AdminAlertDelivery.EmailNotifier,
         admin_alerts_enabled: true,
         admin_alert_email: "ops@example.com"
       )

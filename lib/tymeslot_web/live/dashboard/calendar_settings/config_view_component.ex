@@ -11,6 +11,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.Integrations.Calendar
@@ -19,6 +20,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
   alias Tymeslot.Integrations.Calendar.InputValidation, as: CalendarInputValidation
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Utils.SanitizeMerge
+  alias TymeslotWeb.Components.Dashboard.ConfirmIdentityComponent
   alias TymeslotWeb.Dashboard.CalendarSettings.Components
   alias TymeslotWeb.Dashboard.CalendarSettingsComponent
   alias TymeslotWeb.Helpers.FormErrors
@@ -54,6 +56,11 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
     {:ok, socket}
   end
 
+  def update(%{identity_confirmed: confirmed?}, socket) do
+    hide_picker(false)
+    ConfirmIdentityComponent.resume(socket, confirmed?, &handle_event/3)
+  end
+
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
   @impl Phoenix.LiveComponent
@@ -74,6 +81,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
         "username" -> :username
         "password" -> :password
         "mailbox" -> :mailbox
+        "delegated_mailboxes" -> :delegated_mailboxes
         _other -> nil
       end
 
@@ -145,17 +153,21 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
   # (`Calendar.Creation.check_write_budget/1`). Charging here charged it before
   # validation, so every mistyped field cost a token for a submission that was
   # refused in-process and wrote nothing.
-  def handle_event("add_subscription", %{"integration" => params}, socket) do
+  def handle_event("add_subscription", %{"integration" => params} = event_params, socket) do
     user_id = socket.assigns.current_user.id
-    metadata = socket.assigns.security_metadata
+    opts = [metadata: socket.assigns.security_metadata, session_token: session_token(socket)]
 
     socket =
       socket
-      |> assign(is_saving: true, form_values: params)
+      |> assign(
+        is_saving: true,
+        form_values: params,
+        submitted: {"add_subscription", event_params}
+      )
       |> start_async(
         :create_subscription,
         Tasks.with_context(fn ->
-          Calendar.create_subscription_with_validation(user_id, params, metadata: metadata)
+          Calendar.create_subscription_with_validation(user_id, params, opts)
         end)
       )
 
@@ -164,7 +176,13 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
 
   def handle_event("add_integration", %{"integration" => params} = full_params, socket) do
     user_id = socket.assigns.current_user.id
-    socket = assign(socket, is_saving: true, form_values: params)
+
+    socket =
+      assign(socket,
+        is_saving: true,
+        form_values: params,
+        submitted: {"add_integration", full_params}
+      )
 
     result =
       create_integration(
@@ -196,7 +214,8 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
     Calendar.create_exchange_with_validation(
       user_id,
       Map.put(params, "calendar_list", calendar_list),
-      metadata: socket.assigns.security_metadata
+      metadata: socket.assigns.security_metadata,
+      session_token: session_token(socket)
     )
   end
 
@@ -220,7 +239,8 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
     Calendar.create_integration_with_validation(
       user_id,
       processed_params,
-      metadata: socket.assigns.security_metadata
+      metadata: socket.assigns.security_metadata,
+      session_token: session_token(socket)
     )
   end
 
@@ -242,6 +262,23 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
          generic: [
            dgettext("dashboard_calendar_settings", "Something went wrong. Please try again.")
          ]
+       },
+       is_saving: false
+     )}
+  end
+
+  def handle_async(:discover_calendars, {:ok, result}, socket) do
+    apply_discovery_result(result, socket)
+  end
+
+  def handle_async(:discover_calendars, {:exit, reason}, socket) do
+    Logger.error("Calendar discovery task crashed", reason: LogFormat.reason(reason))
+
+    {:noreply,
+     assign(socket,
+       form_errors: %{
+         discovery:
+           dgettext("dashboard_calendar_settings", "Something went wrong. Please try again.")
        },
        is_saving: false
      )}
@@ -274,6 +311,11 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
      )}
   end
 
+  defp handle_create_integration_result({:error, {:total_reached, _kind} = refusal}, socket) do
+    {:noreply,
+     assign(socket, form_errors: %{generic: [AccountTotals.message(refusal)]}, is_saving: false)}
+  end
+
   defp handle_create_integration_result({:error, {:form_errors, errors}}, socket) do
     {:noreply, assign(socket, form_errors: errors, is_saving: false)}
   end
@@ -295,6 +337,18 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
 
   defp handle_create_integration_result({:error, :unattributable}, socket),
     do: refusal_result(:unattributable, socket)
+
+  # The form keeps what was entered, and is submitted again once confirmed.
+  defp handle_create_integration_result({:error, :reauthentication_required}, socket) do
+    hide_picker(true)
+
+    {:noreply,
+     socket
+     |> assign(is_saving: false)
+     |> ConfirmIdentityComponent.request(socket.assigns.submitted)}
+  end
+
+  defp session_token(socket), do: socket.assigns[:session_token]
 
   defp refusal_result(refusal, socket) do
     {:noreply,
@@ -322,25 +376,26 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
     """
   end
 
-  # Exchange collects a mailbox address the CalDAV discovery validator knows
-  # nothing about. It is checked here rather than at creation so a mistyped
-  # address is reported on the form the user is looking at, not after they have
-  # already chosen calendars on the next step.
+  # Exchange collects a mailbox address, and the other people's mailboxes the
+  # login can open, that the CalDAV discovery validator knows nothing about.
+  # They are checked here rather than at creation so a mistyped address is
+  # reported on the form the user is looking at, not after they have already
+  # chosen calendars on the next step.
   defp do_discover_calendars(:exchange, sanitized_params, socket) do
-    mailbox = socket.assigns.form_values["mailbox"]
+    form_values = socket.assigns.form_values
 
-    case CalendarInputValidation.validate_single_field(:mailbox, mailbox,
-           metadata: socket.assigns.security_metadata
-         ) do
-      {:ok, _sanitized} ->
-        discover(:exchange, sanitized_params, socket,
-          verify_ssl: ExchangeCreation.verify_ssl?(socket.assigns.form_values)
-        )
-
-      {:error, error} ->
+    with {:ok, _mailbox} <- exchange_field(socket, :mailbox, form_values["mailbox"]),
+         {:ok, delegated} <-
+           exchange_field(socket, :delegated_mailboxes, form_values["delegated_mailboxes"]) do
+      discover(:exchange, sanitized_params, socket,
+        verify_ssl: ExchangeCreation.verify_ssl?(form_values),
+        delegated_mailboxes: delegated
+      )
+    else
+      {:error, field, error} ->
         {:noreply,
          socket
-         |> assign(:form_errors, Map.put(socket.assigns.form_errors, :mailbox, error))
+         |> assign(:form_errors, Map.put(socket.assigns.form_errors, field, error))
          |> assign(:is_saving, false)}
     end
   end
@@ -349,28 +404,61 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
     discover(provider, sanitized_params, socket, [])
   end
 
+  # Discovery makes several PROPFIND or EWS round trips, each allowed up to
+  # its own timeout, so it runs off the socket's process: the form keeps
+  # answering events and shows `is_saving` while it waits. A discovery still
+  # running is cancelled first, so a second submission's result is the one
+  # applied and the first stops talking to the server. Leaving the form
+  # removes this component, and LiveView cancels a removed component's tasks.
   defp discover(provider, sanitized_params, socket, opts) do
-    case Calendar.discover_and_filter_calendars(
-           provider,
-           sanitized_params["url"],
-           sanitized_params["username"],
-           sanitized_params["password"],
-           socket.assigns.current_user.id,
-           opts
-         ) do
-      {:ok, %{calendars: calendars, discovery_credentials: credentials}} ->
-        {:noreply,
-         socket
-         |> assign(:discovered_calendars, calendars)
-         |> assign(:discovery_credentials, credentials)
-         |> assign(:show_calendar_selection, true)
-         |> assign(:is_saving, false)}
+    user_id = socket.assigns.current_user.id
+    url = sanitized_params["url"]
+    username = sanitized_params["username"]
+    password = sanitized_params["password"]
 
-      {:error, reason} ->
-        {:noreply,
+    {:noreply,
+     socket
+     |> cancel_async(:discover_calendars)
+     |> start_async(
+       :discover_calendars,
+       Tasks.with_context(fn ->
+         Calendar.discover_and_filter_calendars(provider, url, username, password, user_id, opts)
+       end)
+     )}
+  end
+
+  defp apply_discovery_result(
+         {:ok, %{calendars: calendars, discovery_credentials: credentials}},
          socket
-         |> assign(:form_errors, %{discovery: DisplayHelpers.normalize_discovery_error(reason)})
-         |> assign(:is_saving, false)}
+       ) do
+    {:noreply,
+     assign(socket,
+       discovered_calendars: calendars,
+       discovery_credentials: credentials,
+       show_calendar_selection: true,
+       is_saving: false
+     )}
+  end
+
+  # Names the mailbox it could not open, so it is shown on that list.
+  defp apply_discovery_result({:error, {:delegated_mailbox, message}}, socket) do
+    {:noreply, assign(socket, form_errors: %{delegated_mailboxes: message}, is_saving: false)}
+  end
+
+  defp apply_discovery_result({:error, reason}, socket) do
+    {:noreply,
+     assign(socket,
+       form_errors: %{discovery: DisplayHelpers.normalize_discovery_error(reason)},
+       is_saving: false
+     )}
+  end
+
+  defp exchange_field(socket, field, value) do
+    case CalendarInputValidation.validate_single_field(field, value,
+           metadata: socket.assigns.security_metadata
+         ) do
+      {:ok, sanitized} -> {:ok, sanitized}
+      {:error, error} -> {:error, field, error}
     end
   end
 
@@ -378,6 +466,10 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
   defp back_to_grid do
     send_update(CalendarSettingsComponent, id: @parent_component_id, selected_provider: nil)
   end
+
+  # The picker this form sits in steps aside while the confirmation is open.
+  defp hide_picker(hidden?),
+    do: send_update(CalendarSettingsComponent, id: @parent_component_id, picker_hidden: hidden?)
 
   # Success: close the whole picker modal.
   defp close_modal do
@@ -395,7 +487,9 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
       discovered_calendars: [],
       show_calendar_selection: false,
       discovery_credentials: %{},
-      is_saving: false
+      is_saving: false,
+      submitted: nil,
+      awaiting_identity: nil
     )
   end
 
@@ -416,7 +510,8 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConfigViewComponent do
       name: dgettext("dashboard_calendar_providers", "Name"),
       base_url: dgettext("dashboard_calendar_providers", "Server URL"),
       username: dgettext("dashboard_calendar_providers", "Username"),
-      password: dgettext("dashboard_calendar_providers", "Password")
+      password: dgettext("dashboard_calendar_providers", "Password"),
+      delegated_mailboxes: dgettext("dashboard_calendar_providers", "Other people's mailboxes")
     }
   end
 end

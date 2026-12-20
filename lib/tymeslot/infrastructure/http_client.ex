@@ -1,25 +1,3 @@
-defmodule Tymeslot.Infrastructure.ResponseTooLargeError do
-  @moduledoc """
-  Returned by `Tymeslot.Infrastructure.HTTPClient` when a response body exceeds
-  the request's byte budget. The transfer is aborted at the chunk that crosses
-  the budget, so the oversized body is never fully held in memory.
-  """
-
-  alias Tymeslot.Infrastructure.HTTPClient
-
-  # `message/1` reduces the URL to an origin, but a caller logging this struct
-  # with `inspect/1` bypasses `message/1` entirely and would print the whole
-  # URL, secrets in the path included.
-  @derive {Inspect, except: [:url]}
-  defexception [:url, :max_bytes]
-
-  @impl Exception
-  def message(%__MODULE__{url: url, max_bytes: max_bytes}) do
-    origin = HTTPClient.log_safe_origin(url)
-    "response from #{origin} exceeded the #{max_bytes} byte limit"
-  end
-end
-
 defmodule Tymeslot.Infrastructure.HTTPClient do
   @moduledoc """
   Standardized HTTP client for the application.
@@ -36,10 +14,12 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
 
   require Logger
   alias Req.{Request, Response}
+  alias Tymeslot.AppEnv
 
   alias Tymeslot.Infrastructure.Logging.LogFormat
 
   alias Tymeslot.Infrastructure.{
+    AddressFamilyFallback,
     CorrelationId,
     FinchPool,
     Metrics,
@@ -80,10 +60,19 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
   # pools do not change it.
   @default_pool_timeout_ms 5_000
 
+  # How many times a request may wait to connect: once per address family, each
+  # checking out of a pool of its own. `send_by_hostname/4` does it for a
+  # hostname and `ConnectionPinning.request/4` for a pinned address.
+  @connect_attempts 2
+
+  # Mint's options for a hostname's IPv6 addresses and no others.
+  @ipv6_only [inet6: true, inet4: false]
+
   @doc """
   How long a single request sent with `method` and `options` may wait on its
   pool and the network, in milliseconds: checking a connection out of the pool,
-  connecting, and waiting for the response, as `request/5` applies them.
+  connecting, and waiting for the response, as `request/5` applies them. The
+  first two count twice, since a server may be tried over IPv4 and IPv6 in turn.
 
   The connect timeout is the request's `connect_options: [timeout: ms]`, or the
   one the shared pool connects with (`Tymeslot.Infrastructure.FinchPool`).
@@ -102,8 +91,10 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
   """
   @spec request_budget_ms(atom(), keyword()) :: pos_integer()
   def request_budget_ms(method, options \\ []) when is_atom(method) do
-    finite_ms(Keyword.get(options, :pool_timeout, @default_pool_timeout_ms)) +
-      finite_ms(connect_timeout_ms(options)) + finite_ms(response_timeout_ms(method, options))
+    pool_timeout_ms = Keyword.get(options, :pool_timeout, @default_pool_timeout_ms)
+
+    @connect_attempts * (finite_ms(pool_timeout_ms) + finite_ms(connect_timeout_ms(options))) +
+      finite_ms(response_timeout_ms(method, options))
   end
 
   # Only finite timeouts add up to a budget; an `:infinity` has none to give.
@@ -249,9 +240,12 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
     {req_options, connect_options} = build_req_options(method, url, body, headers, options)
 
     result =
-      with_connect_options(req_options, url, connect_options, fn req_options ->
-        track_request(method, url, fn -> Req.request(req_options) end)
-      end)
+      if connects_by_hostname?(url, req_options, connect_options) do
+        send_by_hostname(method, url, req_options, connect_options)
+      else
+        {result, _redirected?} = send_request(method, url, req_options, connect_options)
+        result
+      end
 
     # Metrics are recorded first so an oversized response still reports the
     # status and duration the server actually produced.
@@ -260,6 +254,43 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
     else
       finish_capped_body(result, url, max_response_bytes(options))
     end
+  end
+
+  # IPv4 first, then IPv6 when no connection could be opened
+  # (`AddressFamilyFallback`). A request that followed a redirect is not sent
+  # again: the server that redirected it has received it.
+  defp send_by_hostname(method, url, req_options, connect_options) do
+    {first, redirected?} = send_request(method, url, req_options, connect_options)
+
+    if AddressFamilyFallback.never_connected?(first) and not redirected? do
+      {second, _redirected?} =
+        send_request(method, url, req_options, over_ipv6(connect_options))
+
+      AddressFamilyFallback.reported(first, second)
+    else
+      first
+    end
+  end
+
+  # Whether the socket opens to an address looked up from the URL's own host:
+  # not to a pinned address, an IP literal or a proxy, nor to a test plug.
+  defp connects_by_hostname?(url, req_options, connect_options) do
+    Keyword.has_key?(req_options, :finch) and
+      not Keyword.has_key?(connect_options, :hostname) and
+      not Keyword.has_key?(connect_options, :proxy) and
+      not ConnectionPinning.ip_literal?(URI.parse(url).host || "")
+  end
+
+  defp over_ipv6(connect_options) do
+    Keyword.update(connect_options, :transport_opts, @ipv6_only, &Keyword.merge(&1, @ipv6_only))
+  end
+
+  # The result, and whether a redirect was followed on the way to it.
+  defp send_request(method, url, req_options, connect_options) do
+    with_connect_options(req_options, url, connect_options, fn req_options ->
+      {request, result} = track_request(method, url, fn -> Req.run(req_options) end)
+      {tagged(result), Request.get_private(request, :req_redirect_count, 0) > 0}
+    end)
   end
 
   @spec max_response_bytes(keyword()) :: pos_integer()
@@ -337,10 +368,15 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
           |> Keyword.drop([:ssrf_protect, :ssrf_allow_private])
           |> Keyword.put(:redirect, false)
 
-        {pinned_url, pinned_options} =
-          ConnectionPinning.pin_request(url, addresses, safe_options)
+        ConnectionPinning.request(url, addresses, safe_options, fn pinned_url, pinned_options ->
+          do_request(method, pinned_url, body, headers, pinned_options)
+        end)
 
-        do_request(method, pinned_url, body, headers, pinned_options)
+      # The host resolved to nothing, so there was no address to judge and
+      # nothing was sent. That is the transport error the connect would have
+      # returned, and callers retry and trip their breakers on it as one.
+      {:error, {:unresolved, reason}} ->
+        {:error, %Req.TransportError{reason: reason}}
 
       {:error, reason} ->
         Logger.warning("Blocked outbound request by SSRF protection",
@@ -370,7 +406,7 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
     base_options = [
       method: req_method,
       url: url,
-      headers: put_request_id(headers),
+      headers: headers |> put_request_id() |> put_pinned_host(url, user_options),
       receive_timeout: timeout,
       # Disable Req's default retry: :safe_transient which silently retries
       # GET/HEAD/OPTIONS on 5xx and transient errors. Retries are handled
@@ -405,8 +441,8 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
       end
 
     # Merge with user options (user options take precedence)
-    # Strip HTTPoison-style timeout keys that were handled by get_timeout/2,
-    # and :max_response_bytes, which Req does not recognise
+    # Drop :timeout and :recv_timeout (applied separately via get_timeout/2),
+    # :max_response_bytes and :bypass_proxy, which Req does not recognise
     user_opts_clean =
       Keyword.drop(user_options, [:timeout, :recv_timeout, :max_response_bytes, :bypass_proxy])
 
@@ -430,28 +466,48 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
   defp put_request_id(headers) do
     correlation_id = Logger.metadata()[:correlation_id]
 
-    if CorrelationId.valid?(correlation_id) and not has_request_id?(headers),
+    if CorrelationId.valid?(correlation_id) and not has_header?(headers, "x-request-id"),
       do: Enum.to_list(headers) ++ [{"x-request-id", correlation_id}],
       else: headers
   end
 
-  defp has_request_id?(headers) do
-    Enum.any?(headers, fn {name, _value} ->
-      String.downcase(to_string(name)) == "x-request-id"
-    end)
+  # A pinned request names an IP literal in its URL and travels with the real
+  # hostname in `connect_options[:hostname]` (`ConnectionPinning`). Mint puts
+  # that hostname in the `Host` header only when the request has none, and for
+  # an IPv6 literal Req's Finch adapter adds one first, naming the bracketed
+  # address. A virtual-hosted server then answers for the wrong site: Nextcloud
+  # refuses it as an untrusted domain. So the hostname is sent explicitly, with
+  # the port when it is not the scheme's default, as Mint would write it. A
+  # `Host` the caller set is left as it is.
+  defp put_pinned_host(headers, url, options) do
+    with hostname when is_binary(hostname) <-
+           options |> Keyword.get(:connect_options, []) |> Keyword.get(:hostname),
+         false <- has_header?(headers, "host") do
+      Enum.to_list(headers) ++ [{"host", host_header(hostname, URI.parse(url))}]
+    else
+      _no_pin_or_caller_host -> headers
+    end
+  end
+
+  defp host_header(hostname, %URI{scheme: "http", port: 80}), do: hostname
+  defp host_header(hostname, %URI{scheme: "https", port: 443}), do: hostname
+  defp host_header(hostname, %URI{port: port}), do: "#{hostname}:#{port}"
+
+  defp has_header?(headers, name) do
+    Enum.any?(headers, fn {header, _value} -> String.downcase(to_string(header)) == name end)
   end
 
   # Req refuses `:finch` and `:connect_options` on the same request: hand it
   # connection options and it serves them from a Finch instance it starts and
   # names itself, one per distinct set of options, kept forever. Connection
   # pinning passes the target's hostname that way on every SSRF-guarded
-  # request, so that used to mean a permanent extra instance per destination.
+  # request, which would mean a permanent extra instance per destination.
   # `FinchPool` says the same thing as a tagged pool on `Tymeslot.Finch`, and
   # the request then carries `:finch` alone.
   #
-  # The fallback is the behaviour that preceded it, and runs whenever the
-  # request is not going through Finch at all — the suite routes Req through a
-  # test plug, which opens no socket and has no pool to register.
+  # When the request is not going through Finch at all (the suite routes Req
+  # through a test plug, which opens no socket and has no pool to register),
+  # the connection options are passed to Req unchanged.
   defp with_connect_options(options, _url, [], fun), do: fun.(options)
 
   defp with_connect_options(options, url, connect_options, fun) do
@@ -485,7 +541,7 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
   # Req 0.7 moved the Finch adapter's settings under a keyword list; the bare
   # `finch: name` form still works but is deprecated and goes away in 0.8.
   defp req_transport_option do
-    case Application.get_env(:tymeslot, :req_test_plug) do
+    case AppEnv.get_env(:tymeslot, :req_test_plug) do
       nil -> {:finch, [name: Tymeslot.Finch]}
       plug -> {:plug, plug}
     end
@@ -562,19 +618,19 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
     end
   end
 
-  @spec track_request(atom(), String.t(), (-> {:ok, Response.t()} | {:error, Exception.t()})) ::
-          {:ok, Response.t()} | {:error, Exception.t()}
+  @spec track_request(atom(), String.t(), (-> {Request.t(), Response.t() | Exception.t()})) ::
+          {Request.t(), Response.t() | Exception.t()}
   defp track_request(method, url, request_fn) when is_atom(method) do
     start_time = System.monotonic_time()
 
-    result = request_fn.()
+    {_request, outcome} = result = request_fn.()
 
     duration = System.monotonic_time() - start_time
     duration_ms = System.convert_time_unit(duration, :native, :millisecond)
 
     status_code =
-      case result do
-        {:ok, %{status: code}} -> code
+      case outcome do
+        %Response{status: code} -> code
         _error -> 0
       end
 
@@ -582,4 +638,7 @@ defmodule Tymeslot.Infrastructure.HTTPClient do
 
     result
   end
+
+  defp tagged(%Response{} = response), do: {:ok, response}
+  defp tagged(exception), do: {:error, exception}
 end

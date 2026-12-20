@@ -45,21 +45,22 @@ defmodule Tymeslot.Workers.RenewWebhookChannelsWorker do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries
-  alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Workers.ReauthOutcome
 
   # How far ahead an expiring channel or subscription is renewed.
   @renewal_window_hours 48
 
   # The two providers differ only in which API call registers the subscription
-  # and what it is called in the logs. Every decision about the outcome is
-  # identical, so it is made once in `handle_renewal/3`.
+  # and what it is called in the logs. The outcome is decided once for both in
+  # `handle_renewal/3`, apart from what an `:unauthorized` means.
   @renewal_labels %{
     "google" => "Google Calendar push channel",
     "outlook" => "Outlook Graph subscription"
@@ -72,10 +73,13 @@ defmodule Tymeslot.Workers.RenewWebhookChannelsWorker do
   # The integration is gone, or only its owner can fix it by reconnecting.
   @integration_gone "Integration not found"
   @calendar_gone "Booking calendar not found — user action required"
+  @credentials_rejected "Microsoft Graph rejected credentials — reauthentication required"
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason),
-    do: reason in [@integration_gone, @calendar_gone] or reason == ReauthHandling.discard_reason()
+    do:
+      reason in [@integration_gone, @calendar_gone, @credentials_rejected] or
+        reason == ReauthHandling.discard_reason()
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) when not is_map_key(args, "calendar_integration_id") do
@@ -108,7 +112,7 @@ defmodule Tymeslot.Workers.RenewWebhookChannelsWorker do
         {:discard, @integration_gone}
 
       {:error, :requires_reencryption, integration} ->
-        Management.handle_reauth_required(integration)
+        ReauthOutcome.handle_reauth_required(integration)
     end
   end
 
@@ -147,7 +151,7 @@ defmodule Tymeslot.Workers.RenewWebhookChannelsWorker do
   end
 
   defp push_enabled? do
-    case Application.get_env(:tymeslot, :webhook_base_url) do
+    case AppEnv.get_env(:tymeslot, :webhook_base_url) do
       url when is_binary(url) -> String.trim(url) != ""
       _other -> false
     end
@@ -248,10 +252,31 @@ defmodule Tymeslot.Workers.RenewWebhookChannelsWorker do
       provider: provider
     )
 
-    Management.flag_for_reconnection(
+    ReauthOutcome.flag_for_reconnection(
       integration,
       booking_calendar_missing_message(provider),
-      @calendar_gone
+      @calendar_gone,
+      :calendar_gone
+    )
+  end
+
+  # Retrying a refused credential cannot help; only the owner reconnecting can.
+  # Outlook only: Google also answers 401 when the webhook domain is not
+  # verified, which is the operator's to fix and has to keep alerting.
+  defp handle_renewal({:error, :unauthorized, _reason}, integration, "outlook" = provider) do
+    Logger.warning("Webhook renewal unauthorised; flagging integration for reconnection",
+      calendar_integration_id: integration.id,
+      provider: provider
+    )
+
+    ReauthOutcome.flag_for_reconnection(
+      integration,
+      dgettext_noop(
+        "integrations_calendar",
+        "Microsoft rejected the stored credentials. Please reconnect the integration."
+      ),
+      @credentials_rejected,
+      :rejected_credentials
     )
   end
 

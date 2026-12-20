@@ -10,6 +10,7 @@ defmodule Tymeslot.AppSettingsLockoutTest do
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :infrastructure
+  @moduletag sync: :app_env
 
   import ExUnit.CaptureLog
   import Tymeslot.Factory
@@ -174,19 +175,25 @@ defmodule Tymeslot.AppSettingsLockoutTest do
       assert values[:oauth_auth_enabled].locked_states == []
     end
 
-    test "google_auth credentials presence is read from GOOGLE_CLIENT_ID/SECRET env" do
-      System.put_env("GOOGLE_CLIENT_ID", "g-id")
-      System.put_env("GOOGLE_CLIENT_SECRET", "g-secret")
-      on_exit(fn -> System.delete_env("GOOGLE_CLIENT_ID") end)
-      on_exit(fn -> System.delete_env("GOOGLE_CLIENT_SECRET") end)
+    test "refuses to switch to an OIDC provider that has credentials but no endpoints" do
+      enable_credentialed_oauth()
+      config = Application.get_env(:tymeslot, :oauth_provider)
+      Application.put_env(:tymeslot, :oauth_provider, Keyword.put(config, :token_url, " "))
+      Application.put_env(:tymeslot, :password_auth_enabled, true)
+      insert(:user, is_admin: true)
 
-      assert LockoutPolicy.sso_credentials_present?(:google_auth_enabled)
+      assert {:error, :would_lock_out} =
+               AppSettings.update(%{
+                 password_auth_enabled: false,
+                 google_auth_enabled: false,
+                 github_auth_enabled: false,
+                 oauth_auth_enabled: true
+               })
 
-      System.delete_env("GOOGLE_CLIENT_SECRET")
-      refute LockoutPolicy.sso_credentials_present?(:google_auth_enabled)
+      assert LockoutPolicy.usable_signin_paths() == [:password]
     end
 
-    test "usable_signin_paths lists only SSO providers that are enabled and credentialed" do
+    test "usable_signin_paths lists only SSO providers that are enabled and configured" do
       Application.put_env(:tymeslot, :password_auth_enabled, false)
 
       enable_credentialless_oauth()
@@ -290,7 +297,7 @@ defmodule Tymeslot.AppSettingsLockoutTest do
   # to complete Stripe Connect onboarding.
   describe "lockout protection — meeting payments write-path guard" do
     test "refuses to enable meeting_payments_enabled with no Stripe platform key configured" do
-      Application.put_env(:stripity_stripe, :api_key, "sk_test_fake")
+      Application.put_env(:tymeslot, :stripe_secret_key, "sk_test_fake")
 
       assert {:error, :would_lock_out} =
                AppSettings.update(%{meeting_payments_enabled: true})
@@ -299,10 +306,10 @@ defmodule Tymeslot.AppSettingsLockoutTest do
     end
 
     test "allows enabling meeting_payments_enabled once a Stripe platform key is configured" do
-      Application.put_env(:stripity_stripe, :api_key, "sk_test_51Hxxxxxxxxxxxxxxxxxxxxxx")
+      Application.put_env(:tymeslot, :stripe_secret_key, "sk_test_51Hxxxxxxxxxxxxxxxxxxxxxx")
 
       on_exit(fn ->
-        Application.put_env(:stripity_stripe, :api_key, "sk_test_fake")
+        Application.put_env(:tymeslot, :stripe_secret_key, "sk_test_fake")
       end)
 
       assert {:ok, _settings} = AppSettings.update(%{meeting_payments_enabled: true})
@@ -315,14 +322,14 @@ defmodule Tymeslot.AppSettingsLockoutTest do
       # the guard must only refuse a write that itself turns payments on, not
       # every subsequent update to unrelated settings.
       Application.put_env(:tymeslot, :meeting_payments_enabled, true)
-      Application.put_env(:stripity_stripe, :api_key, "sk_test_fake")
+      Application.put_env(:tymeslot, :stripe_secret_key, "sk_test_fake")
 
       assert {:ok, _settings} = AppSettings.update(%{email_brand_name: "X"})
     end
 
     test "locked_states for password_auth_enabled is unaffected by an unconfigured payments toggle" do
       Application.put_env(:tymeslot, :meeting_payments_enabled, true)
-      Application.put_env(:stripity_stripe, :api_key, "sk_test_fake")
+      Application.put_env(:tymeslot, :stripe_secret_key, "sk_test_fake")
       insert(:user, is_admin: true, password_hash: nil, google_user_id: "google-789")
 
       values = AppSettings.effective_values()

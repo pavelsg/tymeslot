@@ -9,15 +9,16 @@ defmodule Tymeslot.Integrations.Video.Connection do
   """
 
   alias Tymeslot.Integrations.Shared.ConnectionProbe
-  alias Tymeslot.Integrations.Video
+  alias Tymeslot.Integrations.Video.IntegrationLookup
   alias Tymeslot.Integrations.Video.ProviderConfig
   alias Tymeslot.Integrations.Video.Providers.ProviderAdapter
+  alias Tymeslot.Integrations.Video.Providers.ProviderRegistry
   alias Tymeslot.Integrations.Video.RoomCreationError
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
 
   @spec test_connection(pos_integer(), pos_integer()) :: {:ok, String.t()} | {:error, any()}
   def test_connection(user_id, id) when is_integer(user_id) and is_integer(id) do
-    case Video.fetch_live_integration_for_user(id, user_id) do
+    case IntegrationLookup.fetch_live_integration_for_user(id, user_id) do
       {:ok, integration} ->
         run_connection_test(integration)
 
@@ -29,7 +30,7 @@ defmodule Tymeslot.Integrations.Video.Connection do
   @doc """
   Runs a connection test against an already-loaded integration struct.
 
-  Resolves the provider module from the single source of truth (`ProviderConfig`),
+  Resolves the provider module from the single source of truth (`ProviderRegistry`),
   builds the provider config via its `build_config/3` callback, and delegates to
   the provider's connection test. This is the one canonical connection-test path:
   the user-facing `test_connection/2` wraps it with loading and telemetry, and the
@@ -53,7 +54,7 @@ defmodule Tymeslot.Integrations.Video.Connection do
     scope = Keyword.get(opts, :scope, :interactive)
 
     with {:ok, provider_atom} <- ProviderConfig.parse_known(integration.provider),
-         {:ok, provider_module} <- ProviderConfig.get_provider(provider_atom) do
+         {:ok, provider_module} <- ProviderRegistry.get_provider(provider_atom) do
       decrypted = VideoIntegrationSchema.decrypt_credentials(integration)
 
       # The scope travels in the config too, so a provider can keep a check
@@ -101,7 +102,7 @@ defmodule Tymeslot.Integrations.Video.Connection do
   """
   @spec probe(atom(), map(), ConnectionProbe.actor()) :: {:ok, String.t()} | {:error, term()}
   def probe(provider_atom, config, actor) do
-    case ProviderConfig.get_provider(provider_atom) do
+    case ProviderRegistry.get_provider(provider_atom) do
       {:ok, provider_module} ->
         ConnectionProbe.probe(%ConnectionProbe.Request{
           provider_module: provider_module,
@@ -110,8 +111,6 @@ defmodule Tymeslot.Integrations.Video.Connection do
           # The one caller is the setup form's save, not the "Test connection"
           # button, and a refusal has to say so: the organiser pressed "Add".
           action: :video_setup,
-          # Video's `config` is always freshly built by a caller, so it really
-          # is untrusted input worth validating before a token is charged.
           validate: fn -> provider_module.validate_config(config) end,
           run: fn -> ProviderAdapter.test_connection(provider_atom, config) end
         })

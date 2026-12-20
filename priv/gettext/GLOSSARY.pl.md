@@ -33,7 +33,8 @@ Termbase for the Polish catalogues. Settle a term here before using a new one.
   "Pozdrawiamy".
 - Do not translate brand names: Tymeslot, Google, Google Calendar, Google Meet, Outlook,
   Microsoft, Microsoft Teams, Zoom, Stripe, Nextcloud, Radicale, Zimbra, Baikal, mailbox.org,
-  CalDAV, iCloud, Fastmail, Slack, Telegram, MiroTalk, Jitsi, OAuth, SSO, plan names (Cloud Free,
+  CalDAV, iCloud, Fastmail, Slack, Telegram, MiroTalk, Jitsi, ALTCHA, reCAPTCHA (Google reCAPTCHA),
+  OAuth, SSO, plan names (Cloud Free,
   Cloud Pro, Self-Hosted) and theme names (Quill, Rhythm). Environment variables stay verbatim.
 - "X via %{brand}" is "X · %{brand}"; "via" is not "przez".
 - After "przez" or "w", give a provider or calendar placeholder a declined head noun:
@@ -125,6 +126,7 @@ fragment: read how the code uses it.
 | payment | płatność |
 | payout | wypłata |
 | refund | zwrot |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | organizacja kartowa |
 | price | cena |
 | invoice | faktura |
 | subscription | subskrypcja |
@@ -171,6 +173,12 @@ fragment: read how the code uses it.
 | payment of %{amount} | płatność w kwocie %{amount} |
 | request received (booker's side) | prośba wysłana |
 | security notification / alert | powiadomienie / ostrzeżenie dotyczące bezpieczeństwa |
+| bot check (the check an admin chooses, ALTCHA or reCAPTCHA: "Bot check", "the bot check chosen above", "the optional bot check is issued and verified by your own server") | weryfikacja antybotowa ("wybierz inną weryfikację antybotową"); the bare noun "check" for the same mechanism is weryfikacja, in admin and marketing copy alike ("Która weryfikacja chroni formularze…", "bez żadnej weryfikacji", "weryfikacja typu proof-of-work (ALTCHA)"); never "zabezpieczenie" or "test" |
+| bot protection (the feature and its admin toggles) | ochrona przed botami ("Ochrona przed botami przy rejestracji", "Ochrona przed botami w formularzach rezerwacji włączona / wyłączona") |
+| security verification / security check (the deliberately neutral wording visitors see in errors) | weryfikacja bezpieczeństwa, one term for both "verification" and "check" ("Weryfikacja bezpieczeństwa nie powiodła się", "Nie udało się ukończyć weryfikacji bezpieczeństwa"); never "weryfikacja zabezpieczeń", which reads as auditing the safeguards themselves, and never "potwierdzenie", which is for confirming an e-mail address |
+| spam | spam ("chroni przed spamem", "folder ze spamem"); "spam check" = weryfikacja antyspamowa. Only where the English says spam; never a stand-in for the bot check |
+| proof-of-work (ALTCHA's method) | proof-of-work, verbatim and hyphenated, with a head noun: "weryfikacja typu proof-of-work", "krótkie zadanie typu proof-of-work"; never "dowód pracy" |
+| site owner (whoever runs the Tymeslot instance or the website the page sits on, as visitors are told) | właściciel witryny ("Daj znać właścicielowi witryny."); never "właściciel strony", which on a booking page reads as the host (organizator) |
 | fingerprint (analytics) | odcisk cyfrowy |
 | referrer | strona odsyłająca |
 | preset (image, video) | z kolekcji |
@@ -182,6 +190,19 @@ fragment: read how the code uses it.
 | retry / try again | spróbuj ponownie |
 | loading | wczytywanie |
 | failed | nie powiodło się |
+| bookable times (calendar layer) | terminy do rezerwacji; short pill "Bookable" = "Do rezerwacji"; never "dostępne" or "wolne" |
+| open for booking (extra time for a meeting type) | otwórz do rezerwacji; toast "Otwarto do rezerwacji: %{name}, …"; "Just this once" / "Every week" = "Tylko ten raz" / "Co tydzień" |
+| layers (calendar rail) | warstwy |
+| treat as busy / free (read-only all-day event) | traktuj jako zajęty / wolny; "Treated as busy for bookings" = "Przy rezerwacjach traktowane jako zajęte" |
+| block this time / blocked | zablokuj ten termin / zablokowane (default event title) |
+| copy free times | skopiuj wolne terminy |
+| booking request (short pill) / expired (pill) | prośba / wygasła |
+| tell guests (notify guests of a change to an event) | powiadom gości, always the imperative, never a past form like "powiadomiłeś"; "Delete and tell guests" = "Usuń i powiadom gości"; failure "Nie udało się powiadomić gości"; "Guests will get an update" = "Goście dostaną aktualizację"; the held, cancellable update is aktualizacja ("Ta aktualizacja nie czeka już na wysłanie") |
+| Tymeslot meeting (a booked meeting sent from the calendar) vs calendar event | spotkanie Tymeslot ("Wyślij jako spotkanie Tymeslot", "wyślij spotkanie Tymeslot") vs wydarzenie (a plain entry in a calendar); never call a calendar event "spotkanie", nor a Tymeslot meeting "wydarzenie" |
+| syncing (status label: a calendar write the provider has not confirmed yet) | Synchronizowanie (label, tooltip); in running text "Trwa synchronizacja z kalendarzem"; see sync / synchronise above |
+| preview / live preview | podgląd / podgląd na żywo ("Podgląd motywu", "Podgląd na żywo"); "na żywo" only with podgląd, never for a page accepting bookings (that is online, below) |
+| accept (a booking request) | zatwierdź; "Accepting…" = "Zatwierdzanie…" |
+| hatched (times) | zakreskowane |
 | booking link | link do rezerwacji ("Skopiowano link do rezerwacji!") |
 | link (the setup wizard's name for the username field, the address of the page) | link ("Ten link jest już zajęty. Wybierz inny.") |
 | keep (your link: save it somewhere you will find it) | zachowaj ("Albo zachowaj go na później") |
@@ -197,6 +218,16 @@ fragment: read how the code uses it.
 | missing (a text not translated yet) | "Brak" as the status pill; attributive "brakujące" ("Tylko brakujące lub nieaktualne") |
 | translated (status) | Przetłumaczone |
 | review (the link to a language's review page) | Sprawdź |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | pl |
+|---|---|
+| session (one meeting within a booking series) | **sesja** (`Sesja %{position} z %{count}`, `Zarządzaj wszystkimi sesjami`) |
+| series (a booking series) | **seria** (`Nowa seria`) |
+| recurring bookings (the Pro feature that lets a booker book a series in one go; plan, pricing and marketing copy) | **rezerwacje cykliczne** (`Rezerwacje cykliczne: seria sesji za jednym razem`, `Rezerwacje grupowe i cykliczne`); never "powtarzające się rezerwacje" or "rezerwacje seryjne". A recurring calendar event is **wydarzenie cykliczne**: same adjective, so the noun carries the difference (rezerwacja for this feature, wydarzenie for an entry in a calendar) |
 
 ### Booking pages (a host's extra pages)
 

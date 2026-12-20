@@ -12,23 +12,22 @@ defmodule Tymeslot.Workers.SyncHealth do
 
   A completed cycle is evidence in the other direction, and it settles two
   things rather than one: the failure streak, and the `needs_reauth` flag that
-  keeps a flagged integration out of booking. Only two of the five workers used
-  to clear that flag, so a Google, Outlook or CalDAV-family integration that
-  started working again on its own — a CalDAV password fixed on the server, a
-  provider outage that resolved — stayed flagged for as long as its owner did
-  not reconnect it by hand, and every booking went on refusing it. Both halves
-  live here for the same reason: five copies of the rule is how three of them
-  came to be missing.
+  keeps a flagged integration out of booking. A completed cycle clears the flag
+  for every sync worker, so an integration that starts working again on its
+  own (a CalDAV password fixed on the server, a provider outage that resolved)
+  is not left flagged until its owner reconnects it by hand, with every
+  booking refusing it. Both halves live here for the same reason: five copies
+  of the rule drift apart.
 
   ## Call it once, at the job boundary
 
   Both halves belong on the verdict a worker is about to hand Oban, so that
   they measure the same thing: one attempt at one sync cycle, succeeded or
   failed. Recording success anywhere deeper counts something smaller than a
-  cycle — the Google worker used to clear the streak while persisting the sync
-  token, before its secondary calendars had been read at all, so an
-  integration whose second calendar failed every time could never build a
-  streak and its badge stayed green through an indefinite outage.
+  cycle: clearing the streak while persisting a sync token, before the
+  secondary calendars have been read, would stop an integration whose second
+  calendar fails every time from ever building a streak, and its badge would
+  stay green through an indefinite outage.
 
   One attempt, not one job: a retried job records once per attempt, which is
   what makes a cycle that exhausts its retries weigh more than one that fails
@@ -42,8 +41,18 @@ defmodule Tymeslot.Workers.SyncHealth do
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.HealthCheck
 
-  @typedoc "The verdict a sync worker's `perform/1` returns to Oban."
-  @type verdict :: :ok | {:snooze, pos_integer()} | {:discard, term()} | {:error, term()}
+  @typedoc """
+  The verdict of a sync cycle. `{:completed, notice}` is a cycle that
+  completed with something to tell the owner, stored as the integration's
+  `sync_error` (a msgid, with the bindings it names:
+  `Tymeslot.Integrations.Shared.StoredReason`);
+  `Tymeslot.Workers.CalendarSyncJob` hands Oban `:ok`
+  for it. Every other verdict is what Oban gets.
+  """
+  @type verdict :: job_result() | {:completed, String.t()}
+
+  @typedoc "What a sync worker's `perform/1` returns to Oban."
+  @type job_result :: :ok | {:snooze, pos_integer()} | {:discard, term()} | {:error, term()}
 
   @doc """
   Records `verdict` against `integration`'s calendar health state.
@@ -55,7 +64,18 @@ defmodule Tymeslot.Workers.SyncHealth do
   def record_outcome(integration, verdict)
 
   def record_outcome(integration, :ok) do
-    clear_reauth_flag(integration)
+    clear_reauth_flag(integration, nil)
+    HealthCheck.mark_synced_successfully(:calendar, integration.id)
+  end
+
+  # A completed cycle, whatever it has to tell the owner: a mailbox the
+  # integration lists beside the login's own that refused its read is the
+  # owner's to settle with that mailbox's owner, not a failing connection.
+  # Counting it would build a streak that marks the whole integration
+  # unhealthy, notifies, and in the end pauses it, while the login's own
+  # calendar syncs.
+  def record_outcome(integration, {:completed, notice}) do
+    clear_reauth_flag(integration, notice)
     HealthCheck.mark_synced_successfully(:calendar, integration.id)
   end
 
@@ -85,11 +105,11 @@ defmodule Tymeslot.Workers.SyncHealth do
   # Re-flagging is possible for an integration the probe keeps refusing while
   # its syncs succeed, and that is the intended reading: the owner really does
   # have a half-working calendar. Each re-flag is a false-to-true transition
-  # (`ReauthHandling.flag_and_notify/3`), so the reauth email is capped at
+  # (`ReauthHandling.flag_and_notify/4`), so the reauth email is capped at
   # one per integration per 30 days by the notification job's uniqueness
   # window, not sent per cycle.
-  defp clear_reauth_flag(integration) do
-    case CalendarIntegrationQueries.clear_reauth_flag(integration) do
+  defp clear_reauth_flag(integration, notice) do
+    case CalendarIntegrationQueries.clear_reauth_flag(integration, notice) do
       {:ok, _updated} ->
         :ok
 

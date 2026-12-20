@@ -3,9 +3,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   Microsoft Exchange calendar provider, speaking EWS.
 
   Reads busy time and calendar items, and writes confirmed bookings back
-  through `Exchange.Writes` (`CreateItem`, `UpdateItem`, `DeleteItem`). It was
-  read-only until the write path landed, and nothing in this module should
-  still say otherwise.
+  through `Exchange.Writes` (`CreateItem`, `UpdateItem`, `DeleteItem`).
 
   Targets **on-premises** Exchange Server (2016, 2019, SE). Exchange Online is
   served by the `:outlook` provider over Microsoft Graph instead, and its EWS
@@ -22,12 +20,14 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   A sync window costs two independent EWS reads, and neither subsumes the
   other. **Neither is a `Provider` callback and neither is named like one**:
-  both are called only by `Tymeslot.Integrations.Calendar.Exchange.SyncCycle`, and
-  the names say so on purpose (see the next section).
+  both are called by `Tymeslot.Integrations.Calendar.Exchange.SyncCycle`, and
+  otherwise only by diagnostics, and the names say so on purpose (see the
+  next section).
 
-    * `list_busy_intervals/2` asks `GetUserAvailability` when the mailbox is
+    * `read_busy_intervals/2` asks `GetUserAvailability` when the mailbox is
       busy. It is the source of truth for availability, and its intervals are
-      cached as `busy_only` rows.
+      cached as `busy_only` rows. `list_busy_intervals/2` is the same read
+      answered as one list.
     * `list_calendar_items/2` asks `FindItem` over a `CalendarView` for the
       ids in range, then one batched `GetItem` for their fields. It answers
       *what* each event is: identity, subject, location, change key, which is
@@ -70,8 +70,11 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   So `list_events/2` reads the local event cache the sync worker last wrote,
   under the availability path's own role filter: `display_only` rows are
-  excluded, so an Exchange integration serves its `busy_only` intervals and
-  never its known-incomplete item rows.
+  excluded, so an Exchange integration serves its `busy_only` intervals, plus
+  the events the dashboard wrote that no sync has covered yet
+  (`Exchange.StandInQueries`), and never its known-incomplete item rows. An
+  interval carries the id of the item it comes from where that is certain
+  (`Exchange.IntervalItemQueries`), so a booking is recognised as its own.
 
   A client naming no integration is an error rather than an empty list. This
   is the one place this provider deliberately departs from `Ics.Provider`,
@@ -87,6 +90,8 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   behavioural difference from every other provider and belongs in the
   connection UI's copy, not only here. It is also why the operation needs an
   address where the folder-scoped calls need only a login; see `mailbox/1`.
+  The login's own mailbox is always read; another person's is read too when
+  its calendar is selected and set to block (`Exchange.DelegatedAvailability`).
 
   ## Writing back is a third operation set
 
@@ -105,23 +110,32 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   Writing does not change where availability comes from. A booking written
   here is read back by `GetUserAvailability` on the next sync like any other
-  item in the mailbox, so nothing about the busy-time path needs to know a
-  write happened.
+  item in the mailbox. Until then a time it left stays blocked, so a write that
+  moves or removes one asks for that sync (`CalendarEventCache.free_old_time/1`).
   """
 
   @behaviour Tymeslot.Integrations.Calendar.Provider
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.Integrations.Calendar.AvailabilityView
   alias Tymeslot.Integrations.Calendar.CalendarEventQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CreatedEvent
+  alias Tymeslot.Integrations.Calendar.DelegatedMailboxes
+  alias Tymeslot.Integrations.Calendar.Exchange.BookingFolder
+  alias Tymeslot.Integrations.Calendar.Exchange.BusyIntervals
   alias Tymeslot.Integrations.Calendar.Exchange.Client
   alias Tymeslot.Integrations.Calendar.Exchange.ClientConfig
+  alias Tymeslot.Integrations.Calendar.Exchange.DelegatedAvailability
+  alias Tymeslot.Integrations.Calendar.Exchange.EventLookup
   alias Tymeslot.Integrations.Calendar.Exchange.EventNormaliser
   alias Tymeslot.Integrations.Calendar.Exchange.FolderDiscovery
   alias Tymeslot.Integrations.Calendar.Exchange.FreeBusy
+  alias Tymeslot.Integrations.Calendar.Exchange.IntervalItemQueries
+  alias Tymeslot.Integrations.Calendar.Exchange.IntervalNormaliser
   alias Tymeslot.Integrations.Calendar.Exchange.ItemDiscovery
+  alias Tymeslot.Integrations.Calendar.Exchange.MailboxNames
   alias Tymeslot.Integrations.Calendar.Exchange.Requests
   alias Tymeslot.Integrations.Calendar.Exchange.Soap
   alias Tymeslot.Integrations.Calendar.Exchange.Writes
@@ -135,22 +149,6 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   # split one user's budget across two pools without protecting anything more.
   @connection_test_bucket :caldav
 
-  # The Availability service caps a `GetUserAvailability` `TimeWindow` at its
-  # `MaximumQueryIntervalDays` setting and answers anything longer with an
-  # error response code rather than truncating it, so one request cannot
-  # cover the sync window (`ProviderConfig`, 365 days each way). The default
-  # is 42 days; Exchange 2010 and later default to 62 and an operator may set
-  # either higher. 42 is the conservative floor every supported version
-  # accepts, and asking for the lower bound costs only a few more round trips
-  # a cycle, where guessing the higher one fails the whole read on any server
-  # left at the default.
-  #
-  # grommunio, the server this provider was verified live against, enforces
-  # no cap at all, which is why a single window-wide request passed every
-  # test here and would have been refused by the first real Exchange Server
-  # it met.
-  @availability_chunk_days 42
-
   @impl Tymeslot.Integrations.Calendar.Provider
   def provider_type, do: :exchange
 
@@ -159,11 +157,6 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   @impl Tymeslot.Integrations.Calendar.Provider
   def connection_test_bucket, do: @connection_test_bucket
-
-  @doc "Returns the LiveComponent module for provider configuration UI"
-  @spec setup_component() :: module()
-  def setup_component,
-    do: TymeslotWeb.Components.Dashboard.Integrations.Calendar.ExchangeConfig
 
   @impl Tymeslot.Integrations.Calendar.Provider
   def config_schema do
@@ -234,11 +227,40 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
     end
   end
 
+  # The login's own mailbox is enumerated with a deep `FindFolder` from its
+  # root, and each delegated mailbox with a `GetFolder` on its default
+  # calendar alone: a delegate usually holds rights on that one folder, and the
+  # mailbox root refuses them a `FindFolder`. A delegated mailbox that cannot
+  # be opened fails the whole discovery, naming its address, because an answer
+  # without its calendars would be persisted as their removal.
   @impl Tymeslot.Integrations.Calendar.Provider
   def discover_calendars(client) do
-    case Client.call(ClientConfig.new(client), Requests.find_folder()) do
-      {:ok, doc} -> FolderDiscovery.parse_calendars(doc)
-      {:error, _reason} = error -> error
+    config = ClientConfig.new(client)
+
+    with {:ok, doc} <- Client.call(config, Requests.find_folder()),
+         {:ok, own} <- FolderDiscovery.parse_calendars(doc),
+         {:ok, entries} <-
+           Enum.reduce_while(
+             config.delegated_mailboxes,
+             {:ok, own},
+             &add_delegated(config, &1, &2)
+           ) do
+      {delegated, own} = Enum.split_with(entries, &is_binary(&1.owner_address))
+      {:ok, own ++ MailboxNames.name_owners(config, delegated)}
+    end
+  end
+
+  # An address that is in fact the login's own answers a folder already
+  # listed, which is kept once. The calendars added are named after their
+  # owners once every folder is read (`MailboxNames.name_owners/2`).
+  defp add_delegated(config, address, {:ok, entries}) do
+    with {:ok, doc} <- Client.call(config, Requests.get_calendar_folder(address)),
+         {:ok, entry} <- FolderDiscovery.parse_calendar_folder(doc, address) do
+      if Enum.any?(entries, &(&1.id == entry.id)),
+        do: {:cont, {:ok, entries}},
+        else: {:cont, {:ok, entries ++ [entry]}}
+    else
+      {:error, reason} -> {:halt, {:error, DelegatedMailboxes.unreachable(address, reason)}}
     end
   end
 
@@ -297,7 +319,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   Never `nil`, unlike the CalDAV family's, because this provider always has a
   folder to write to: a mailbox has a default calendar whether or not its owner
-  selected anything, and `booking_folder/1` falls back to it. There is no
+  selected anything, and `Exchange.BookingFolder` falls back to it. There is no
   configuration state in which an Exchange integration exists but cannot
   receive a booking.
   """
@@ -306,7 +328,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
     %{
       ClientConfig.new(integration)
       | calendar_integration_id: integration_id(integration),
-        booking_folder_id: booking_folder(integration)
+        booking_folder_id: BookingFolder.resolve(integration)
     }
   end
 
@@ -317,8 +339,9 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   (see the moduledoc for why, and `list_calendar_items/2` /
   `list_busy_intervals/2` for the live reads the sync worker uses). Rows are
   filtered exactly as the rest of the availability path filters them —
-  `display_only` excluded — and mapped into the plain-map shape `EventsRead`
-  consumes.
+  `display_only` excluded, and only the rows of calendars that block
+  (`AvailabilityView.rules/1`) — and mapped into the plain-map shape
+  `EventsRead` consumes.
 
   `{:error, :no_calendar_integration_id}` when the client names no
   integration, because an empty success here reads as a mailbox with a free
@@ -336,8 +359,13 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
       id ->
         events =
           [id]
-          |> CalendarEventQueries.list_blocking_for_range(from, to)
-          |> Enum.map(&ProviderCalendarEventSchema.to_read_path_map/1)
+          |> CalendarEventQueries.list_blocking_for_range(from, to, blocking_rules(id, client))
+          |> IntervalItemQueries.put_item_ids(id)
+          |> Enum.map(fn row ->
+            row
+            |> ProviderCalendarEventSchema.to_read_path_map()
+            |> Map.put(:provider_event_id, row.provider_event_id)
+          end)
 
         {:ok, events}
     end
@@ -388,14 +416,12 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   @doc """
   Lists the mailbox's busy intervals over the requested range.
 
-  A **live** EWS read, called only by
-  `Tymeslot.Integrations.Calendar.Exchange.SyncCycle`, whose intervals are cached as
-  the `busy_only` rows `list_events/2` then serves. It is the source of truth
-  for availability, and the only read that sees every occurrence
-  of a recurring series. It answers plain maps carrying bounds and a busy
-  type, never `CalendarEvent` structs: `GetUserAvailability` returns no item
-  identity at all, so the intervals cannot be correlated back to the meetings
-  that produced them.
+  A **live** EWS read, whose answer is the source of truth for availability
+  and the only read that sees every occurrence of a recurring series. It
+  answers plain maps carrying bounds and a busy type, never `CalendarEvent`
+  structs: `GetUserAvailability` returns no item identity at all, so the
+  intervals cannot be correlated back to the meetings that produced them.
+  `Exchange.BusyIntervals` reads a window in slices the server accepts.
 
   `{:error, :no_mailbox_address}` when the integration names no address the
   operation can be addressed to. Answering `{:ok, []}` there would report the
@@ -404,40 +430,43 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   into; the same reasoning is why an unreadable response is an error inside
   `Exchange.FreeBusy` rather than an empty list.
 
-  ## The window is read in slices
-
-  One request cannot carry the sync window: the Availability service refuses a
-  `TimeWindow` longer than `@availability_chunk_days` (see the attribute for
-  the limit and why it is set where it is). The requested range is therefore
-  sliced into consecutive requests that tile it exactly, from the caller's
-  start to the caller's end, and their intervals are concatenated in order.
-  The window a caller asks for is still the window read, so a caller pairing
-  these bounds with a cache query over the same bounds stays consistent.
-
-  The first slice that fails ends the read with its own error term, exactly as
-  the single request it replaced did. A partial answer is never returned: half
-  a mailbox's busy time is a diary that reads as free for the rest of the
-  year, which is the failure this provider is built around.
-
-  Intervals are handed back as the server sent them, with no merging across
-  slice boundaries. A busy period spanning one is clipped by the server to
-  each side, so it arrives as two adjacent intervals, and two adjacent rows
-  block precisely what one row spanning both would: nothing downstream reasons
-  about an interval's identity, or about how many of them cover a stretch. An
-  exact duplicate, were a server to answer one unclipped on both sides, is
-  collapsed on the way into the cache, since `IntervalNormaliser` derives the
-  uid from the bounds and the busy type and
-  `ProviderCalendarEventQueries.upsert_batch/1` keeps one entry per uid.
+  Other people's mailboxes whose calendars block are read after the login's
+  own and their intervals appended (`Exchange.DelegatedAvailability`); one
+  that fails fails the read. The answer for diagnostics, which want the
+  busy time availability is computed from or an error;
+  `read_busy_intervals/2` is the sync's, mailbox by mailbox.
   """
   @spec list_busy_intervals(map() | CalendarIntegrationSchema.t(), keyword()) ::
-          {:ok, [FreeBusy.interval()]} | {:error, term()}
+          {:ok, [FreeBusy.interval() | DelegatedAvailability.interval()]} | {:error, term()}
   def list_busy_intervals(client, opts) do
+    with {:ok, reads} <- read_busy_intervals(client, opts) do
+      Enum.reduce_while(reads, {:ok, []}, fn
+        {_calendar_id, {:ok, intervals}}, {:ok, acc} -> {:cont, {:ok, acc ++ intervals}}
+        {_calendar_id, {:error, _reason} = error}, _acc -> {:halt, error}
+      end)
+    end
+  end
+
+  @doc """
+  `list_busy_intervals/2` answered mailbox by mailbox, for
+  `Tymeslot.Integrations.Calendar.Exchange.SyncCycle`, whose intervals it
+  caches as the `busy_only` rows `list_events/2` then serves: the login's own
+  first, under `IntervalNormaliser.mailbox_calendar_id/0`, then each
+  delegated mailbox read (`Exchange.DelegatedAvailability.fetch/3`), each
+  with its own outcome. The login's own read failing fails the whole read.
+  """
+  @spec read_busy_intervals(map() | CalendarIntegrationSchema.t(), keyword()) ::
+          {:ok, [{String.t(), {:ok, [FreeBusy.interval()]}} | DelegatedAvailability.read()]}
+          | {:error, term()}
+  def read_busy_intervals(client, opts) do
     config = ClientConfig.new(client)
     from = Keyword.fetch!(opts, :start_time)
     to = Keyword.fetch!(opts, :end_time)
 
-    with {:ok, address} <- mailbox(config) do
-      fetch_busy_intervals(config, address, availability_slices(from, to))
+    with {:ok, address} <- mailbox(config),
+         {:ok, own} <- BusyIntervals.fetch(config, address, from, to) do
+      own_read = {IntervalNormaliser.mailbox_calendar_id(), {:ok, own}}
+      {:ok, [own_read | DelegatedAvailability.fetch(config, from, to)]}
     end
   end
 
@@ -459,32 +488,44 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   The item id lands in `provider_event_id`, which is the column the next
   update addresses the item by; Exchange has no iCalendar uid to answer with,
-  so `uid` carries the same id rather than a value nothing on the server
-  would recognise.
+  so the `CreatedEvent` carries no `uid`. Its `calendar_id` is the folder
+  written to: the one `event_data[:calendar_id]` names, or the booking folder.
   """
   @impl Tymeslot.Integrations.Calendar.Provider
   def create_event(client, event_data) do
     config = ClientConfig.new(client)
-    folder = config.booking_folder_id || booking_folder(client)
+
+    folder =
+      chosen_folder(event_data[:calendar_id]) || config.booking_folder_id ||
+        BookingFolder.resolve(client)
 
     with {:ok, item_id} <-
            Writes.create_item(config, Writes.from_event_data(event_data), folder) do
-      {:ok, CreatedEvent.provider_minted(item_id)}
+      {:ok, CreatedEvent.provider_minted(item_id, calendar_id: to_string(folder))}
     end
   end
 
   @doc """
-  Rewrites a booking already in the mailbox.
+  Rewrites an event already in the mailbox.
 
-  The identifier is the item id `create_event/2` answered, not an iCalendar
-  uid; see the moduledoc. `{:error, :not_found}` when the server no longer has
-  it, which is the signal `CalendarEventSync` recreates on.
+  It is addressed by its item id, never an iCalendar uid (see the moduledoc):
+  the dashboard calendar passes the id as `event_data[:provider_event_id]`
+  beside the uid, a booking as the identifier itself. `{:error, :not_found}`
+  when the server no longer has it, which is the signal `CalendarEventSync`
+  recreates on. A change to nothing EWS holds, such as the colour, is `:ok`
+  without a request.
   """
   @impl Tymeslot.Integrations.Calendar.Provider
-  def update_event(client, item_id, event_data) do
-    client
-    |> ClientConfig.new()
-    |> Writes.update_item(item_id, Writes.from_event_data(event_data))
+  def update_event(client, uid, event_data) do
+    changes = Writes.changes_from_event_data(event_data)
+
+    if changes == %{} do
+      :ok
+    else
+      client
+      |> ClientConfig.new()
+      |> Writes.update_item(event_data[:provider_event_id] || uid, changes)
+    end
   end
 
   @doc """
@@ -500,6 +541,21 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
     |> ClientConfig.new()
     |> Writes.delete_item(item_id)
   end
+
+  @doc """
+  Fetches one event at its item id. A move changes the id, so `:not_found`
+  leaves the search by UID to `find_moved_event/2` (`Exchange.EventLookup`).
+  """
+  @impl Tymeslot.Integrations.Calendar.Provider
+  def fetch_event(client, event_ref), do: EventLookup.fetch_event(client, event_ref)
+
+  @doc """
+  Looks for an event by its iCalendar UID, which a move keeps, in the
+  selected calendars and the mailbox's other calendar folders the login can
+  write to (`Exchange.EventLookup`).
+  """
+  @impl Tymeslot.Integrations.Calendar.Provider
+  def find_moved_event(client, event_ref), do: EventLookup.find_moved_event(client, event_ref)
 
   @doc """
   Builds the transport config an EWS call is issued with.
@@ -528,47 +584,6 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
     with {:ok, doc} <- Client.call(ClientConfig.new(client), Requests.find_folder()) do
       Soap.require_success(doc, "FindFolderResponseMessage")
     end
-  end
-
-  # `reduce_while` rather than a `map` and a `find`: the halt is the point.
-  # A slice that fails ends the read where it failed, so a refused window is
-  # never answered as an unusually quiet one, and the slices past it are not
-  # even requested.
-  defp fetch_busy_intervals(config, address, slices) do
-    Enum.reduce_while(slices, {:ok, []}, fn {from, to}, {:ok, acc} ->
-      case fetch_busy_slice(config, address, from, to) do
-        {:ok, intervals} -> {:cont, {:ok, acc ++ intervals}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-  end
-
-  defp fetch_busy_slice(config, address, from, to) do
-    with {:ok, doc} <- Client.call(config, Requests.get_user_availability(address, from, to)) do
-      FreeBusy.parse_intervals(doc)
-    end
-  end
-
-  # Half-open slices: each one ends where the next begins, so the set tiles
-  # the caller's range exactly, and no stretch of it is asked for twice.
-  #
-  # A range that is empty or inverted is handed on as the single request it
-  # has always been rather than silently answered `{:ok, []}`. Nothing here
-  # asks for one, and a success carrying no intervals is the answer this
-  # provider must never invent; let the server say what it makes of it.
-  defp availability_slices(from, to) do
-    if DateTime.compare(from, to) == :lt do
-      from
-      |> Stream.iterate(&DateTime.add(&1, @availability_chunk_days, :day))
-      |> Stream.take_while(&(DateTime.compare(&1, to) == :lt))
-      |> Enum.map(&{&1, slice_end(&1, to)})
-    else
-      [{from, to}]
-    end
-  end
-
-  defp slice_end(from, to) do
-    Enum.min([DateTime.add(from, @availability_chunk_days, :day), to], DateTime)
   end
 
   # `GetUserAvailability` names a mailbox, so it needs an address where every
@@ -605,20 +620,24 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   defp integration_id(config) when is_map(config), do: Map.get(config, :calendar_integration_id)
   defp integration_id(_client), do: nil
 
-  # Which folder a booking lands in, in the order the dashboard offers them:
-  # the calendar the owner nominated, then the first one they selected, then
-  # the mailbox's default. The last is what makes this always resolvable, and
-  # it is also the folder the item read falls back to, so a booking cannot be
-  # written somewhere the grid then refuses to show it.
-  defp booking_folder(integration) do
-    case Map.get(integration, :default_booking_calendar_id) do
-      nominated when nominated in [nil, ""] ->
-        List.first(selected_calendar_ids(integration)) || :calendar
-
-      nominated ->
-        nominated
-    end
+  # The client carries the integration's whole calendar list, since
+  # `AvailabilityView.of/1` does not narrow an Exchange integration.
+  defp blocking_rules(id, client) do
+    AvailabilityView.rules([
+      %{
+        id: id,
+        provider: Map.get(client, :provider),
+        calendar_list: Map.get(client, :calendar_list)
+      }
+    ])
   end
+
+  # The folder a create asked for by name. "primary" is the placeholder for an
+  # account's own calendar and names no EWS folder; "calendar" is how the item
+  # read files the mailbox's default one.
+  defp chosen_folder(calendar_id) when calendar_id in [nil, "", "primary"], do: nil
+  defp chosen_folder("calendar"), do: :calendar
+  defp chosen_folder(calendar_id), do: calendar_id
 
   defp selected_calendar_ids(integration) do
     integration

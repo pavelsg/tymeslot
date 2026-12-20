@@ -16,9 +16,11 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
   @moduletag :emails
   @moduletag :mailer
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
+  import Tymeslot.Test.DirectEmailSends
 
   alias Swoosh.Email
   alias Tymeslot.Emails.Delivery
@@ -26,6 +28,9 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
   alias Tymeslot.Infrastructure.CircuitBreakerSupervisor
   alias Tymeslot.Mailer.SMTPConfig
   alias Tymeslot.Test.FakeSmtpRelay
+
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
   setup do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -139,6 +144,34 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
     end
   end
 
+  describe "an address that would inject SMTP commands" do
+    @injected "guest@example.com>\r\nRCPT TO:<victim@example.com"
+
+    # No retry can deliver to it, and it says nothing about the relay.
+    test "is a permanently rejected recipient, without opening a session or counting towards the breaker",
+         %{breaker: breaker} do
+      relay = FakeSmtpRelay.start()
+      use_relay(relay)
+      email = Email.to(email("Injected recipient"), {"Guest", @injected})
+
+      assert {:error, {:recipient_rejected, %{reason: :invalid_recipient}}} =
+               Delivery.deliver(email, breaker: breaker)
+
+      refute_received {:smtp_relay, _event}
+      assert CircuitBreaker.status(breaker).failure_count == 0
+    end
+
+    test "stays an ordinary failure when it is the sender's", %{breaker: breaker} do
+      relay = FakeSmtpRelay.start()
+      use_relay(relay)
+      email = Email.from(email("Injected sender"), {"Host", @injected})
+
+      assert {:error, {:invalid_address, @injected}} = Delivery.deliver(email, breaker: breaker)
+      refute_received {:smtp_relay, _event}
+      assert CircuitBreaker.status(breaker).failure_count == 1
+    end
+  end
+
   describe "an unreachable relay" do
     test "returns a retryable error instead of assuming delivery", %{breaker: breaker} do
       use_relay(%{port: closed_port()})
@@ -168,7 +201,8 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
     #
     # The send deadline has to outlast connecting, logging in and sending the
     # message, or it fires mid-handshake and the message never arrives. Warm,
-    # that takes 90-320ms even on a contended machine, but the first delivery
+    # that takes 90-320ms on a contended machine, and a CPU-throttled one can
+    # stall for several hundred more, hence ten times that. The first delivery
     # in a fresh VM took 5.4s there, and in a partitioned suite this can be the
     # first. One delivery to a relay that answers takes the first-use cost
     # before the deadline starts counting.
@@ -185,7 +219,7 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
 
       relay = FakeSmtpRelay.start(after_data: :silent)
       use_relay(relay)
-      setup_config(:tymeslot, :email_send_deadline_ms, 1_000)
+      setup_config(:tymeslot, :email_send_deadline_ms, 3_000)
 
       assert {:ok, :assumed_delivered} =
                Delivery.deliver(email("Relay stalls after DATA"), breaker: breaker)

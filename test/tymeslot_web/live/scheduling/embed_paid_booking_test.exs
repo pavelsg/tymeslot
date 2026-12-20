@@ -20,7 +20,7 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
   separately in `Tymeslot.Bookings.OrchestratorPaidBookingTest`.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :integration
   @moduletag :scheduling
@@ -35,13 +35,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
   import Tymeslot.JourneyFixtureHelpers, only: [seed_organiser: 3]
 
   alias Phoenix.LiveViewTest
-  alias Tymeslot.Infrastructure.AvailabilityCache
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
+  alias Tymeslot.AppEnv
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Profiles
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
   alias Tymeslot.TestMocks
   alias Tymeslot.Themes.Catalog
   alias TymeslotWeb.BookingDriver
@@ -51,14 +52,12 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
     # `:meeting_payments_enabled` defaults to false in Core (self-hosters opt
     # in), and `DefaultAccessChecker` turns that into `:payments_unavailable`
     # for every checkout attempt. Without it the paid branch never reaches the
     # Stripe adapter at all, and the embed assertions below test nothing.
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       meeting_payments_enabled: true,
       payment_application_fee_bp: 50
@@ -66,9 +65,8 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
 
     # Disable reCAPTCHA — we exercise the paid-booking branch, not the
     # security gate (covered elsewhere).
-    old_cfg = Application.get_env(:tymeslot, :recaptcha, [])
-    Application.put_env(:tymeslot, :recaptcha, Keyword.put(old_cfg, :booking_enabled, false))
-    on_exit(fn -> Application.put_env(:tymeslot, :recaptcha, old_cfg) end)
+    old_cfg = AppEnv.get_env(:tymeslot, :captcha, [])
+    with_scoped_config(:tymeslot, :captcha, Keyword.put(old_cfg, :booking_enabled, false))
 
     TestMocks.setup_all_mocks()
 
@@ -135,9 +133,13 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
       checkout_url = "https://checkout.stripe.com/cs_TEST_embed"
 
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, opts ->
-        assert opts[:connect_account] == "acct_HOST"
-        {:ok, %{id: "cs_TEST_embed", url: checkout_url}}
+      StripeStub.expect(:create_checkout_session, 1, fn request ->
+        assert request.headers["stripe-account"] == "acct_HOST"
+
+        StripeFixtures.object("checkout_session_payment", %{
+          "id" => "cs_TEST_embed",
+          "url" => checkout_url
+        })
       end)
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
@@ -170,9 +172,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "PubSub :paid flips the iframe to :confirmation",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_paid_flip", url: "https://checkout.stripe.com/cs_paid_flip"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session(
+          "cs_paid_flip",
+          "https://checkout.stripe.com/cs_paid_flip"
+        )
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -206,9 +213,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "Schedule another after a paid booking forgets the old meeting's payment",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_paid_again", url: "https://checkout.stripe.com/cs_paid_again"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session(
+          "cs_paid_again",
+          "https://checkout.stripe.com/cs_paid_again"
+        )
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -242,9 +254,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "PubSub :expired sends the iframe back to the booking step with a flash",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_expired", url: "https://checkout.stripe.com/cs_expired"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session(
+          "cs_expired",
+          "https://checkout.stripe.com/cs_expired"
+        )
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -283,9 +300,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "an :expired broadcast after the payment wait has ended changes nothing",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_late_expiry", url: "https://checkout.stripe.com/cs_late_expiry"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session(
+          "cs_late_expiry",
+          "https://checkout.stripe.com/cs_late_expiry"
+        )
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -318,9 +340,11 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "the step indicator cannot leave the payment wait",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_wait", url: "https://checkout.stripe.com/cs_wait"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session("cs_wait", "https://checkout.stripe.com/cs_wait")
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -354,9 +378,11 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
     @tag :capture_log
     test "a URL patch cannot leave the payment wait",
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_patch", url: "https://checkout.stripe.com/cs_patch"}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session("cs_patch", "https://checkout.stripe.com/cs_patch")
+      )
 
       view = navigate_to_booking_form_embedded(conn, profile, meeting_type)
 
@@ -466,9 +492,11 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
          %{conn: conn, profile: profile, meeting_type: meeting_type} do
       checkout_url = "https://checkout.stripe.com/cs_TOPLEVEL"
 
-      expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-        {:ok, %{id: "cs_TOPLEVEL", url: checkout_url}}
-      end)
+      StripeStub.expect(
+        :create_checkout_session,
+        1,
+        StripeStubResponses.checkout_session("cs_TOPLEVEL", checkout_url)
+      )
 
       view = navigate_to_booking_form(conn, profile, meeting_type)
 
@@ -522,9 +550,14 @@ defmodule TymeslotWeb.Live.Scheduling.EmbedPaidBookingTest do
   # Books the paid meeting type in the embedded booker through the markup
   # contract and returns the view once it shows the payment wait.
   defp book_embedded(conn, profile, session_id) do
-    expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-      {:ok, %{id: session_id, url: "https://checkout.stripe.com/#{session_id}"}}
-    end)
+    StripeStub.expect(
+      :create_checkout_session,
+      1,
+      StripeStubResponses.checkout_session(
+        session_id,
+        "https://checkout.stripe.com/#{session_id}"
+      )
+    )
 
     view = open_embedded(conn, profile)
     BookingDriver.book(view, meeting_type: "paid-consult", until: :attendee)

@@ -23,6 +23,7 @@ defmodule Tymeslot.Availability.TimeOff do
 
   alias Ecto.Changeset
   alias Tymeslot.Availability
+  alias Tymeslot.Availability.Telemetry
   alias Tymeslot.Availability.TimeOffPeriodQueries
   alias Tymeslot.Availability.TimeOffPeriodSchema
   alias Tymeslot.Meetings
@@ -120,6 +121,7 @@ defmodule Tymeslot.Availability.TimeOff do
       profile_id
       |> TimeOffPeriodQueries.create(attrs, today: today)
       |> invalidate_cache(owner)
+      |> Telemetry.configured(:time_off_added)
     else
       {:error, :limit_reached}
     end
@@ -235,6 +237,19 @@ defmodule Tymeslot.Availability.TimeOff do
     period
     |> TimeOffPeriodQueries.delete()
     |> invalidate_cache(owner(period.profile_id))
+  end
+
+  @doc """
+  Deletes one of a profile's periods, but only once it has ended
+  (`ended?/2`): a finished period no longer affects availability, so it can
+  go without the confirmation a current one asks for.
+  """
+  @spec delete_ended(integer(), integer(), Date.t()) ::
+          result() | {:error, :not_found | :not_ended}
+  def delete_ended(profile_id, id, today) do
+    with {:ok, period} <- fetch(profile_id, id) do
+      if ended?(period, today), do: delete(period), else: {:error, :not_ended}
+    end
   end
 
   @doc """

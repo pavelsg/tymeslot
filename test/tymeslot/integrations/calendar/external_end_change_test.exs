@@ -9,7 +9,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
   The Google API client is mocked at its behaviour; everything from the sync
   worker down to the meetings table and the booking page is real.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -21,8 +21,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
 
   alias Ecto.Changeset
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Notifications.EmailHandlers
@@ -38,7 +37,6 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
   setup do
     TestMocks.setup_all_mocks()
     TestMocks.stub_no_calendar_events()
-    AvailabilityCache.clear_all()
 
     %{user: user, profile: profile} = create_bookable_profile(timezone: "Etc/UTC")
     date = next_bookable_weekday()
@@ -198,7 +196,12 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
       {:ok, updated} = MeetingQueries.get_meeting(ctx.meeting.id)
       assert updated.calendar_sync_status == :externally_modified
       assert updated.end_time == ctx.meeting.end_time
-      refute_enqueued(worker: EmailWorker)
+      refute_enqueued(worker: EmailWorker, args: %{"action" => "send_end_change_emails"})
+
+      assert_enqueued(
+        worker: EmailWorker,
+        args: %{"action" => "send_external_booking_change", "discrepancy" => "modified"}
+      )
     end
   end
 
@@ -247,7 +250,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
       with_video_room(moved)
 
       assert :ok =
-               Meetings.apply_external_end_change(
+               ExternalCalendar.apply_external_end_change(
                  read,
                  DateTime.add(read.start_time, 90, :minute)
                )
@@ -261,7 +264,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeTest do
       with_video_room(cancelled)
 
       assert :ok =
-               Meetings.apply_external_end_change(
+               ExternalCalendar.apply_external_end_change(
                  read,
                  DateTime.add(read.start_time, 90, :minute)
                )

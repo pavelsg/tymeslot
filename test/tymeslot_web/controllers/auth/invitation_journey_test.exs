@@ -5,7 +5,7 @@ defmodule TymeslotWeb.InvitationJourneyTest do
   follows it, chooses a password and lands signed in.
   """
 
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :auth
@@ -14,6 +14,7 @@ defmodule TymeslotWeb.InvitationJourneyTest do
   import Mox
   import Phoenix.LiveViewTest
   import Tymeslot.AdminPageHelpers
+  import Tymeslot.ConfigTestHelpers, only: [with_scoped_config: 3]
   import Tymeslot.Factory, only: [insert: 1]
 
   alias Phoenix.Flash
@@ -60,6 +61,25 @@ defmodule TymeslotWeb.InvitationJourneyTest do
     again = get(build_conn(), path)
     assert redirected_to(again) == ~p"/auth/login"
     assert Flash.get(again.assigns.flash, :error) =~ "no longer valid"
+  end
+
+  test "the account records the invitee's browser language, not the admin's", %{conn: conn} do
+    {:ok, lv, _html} = conn |> put_req_header("accept-language", "fr") |> live(~p"/admin/users")
+
+    lv
+    |> form("#invite-user-form", invite: %{email: "klara@example.com"})
+    |> render_submit()
+
+    assert Auth.get_user_by_email("klara@example.com").detected_locale == nil
+    path = URI.parse(deliver_invitation()).path
+
+    build_conn()
+    |> put_req_header("accept-language", "de")
+    |> post(path, %{
+      "invitation" => %{"password" => @password, "password_confirmation" => @password}
+    })
+
+    assert %{detected_locale: "de", locale: nil} = Auth.get_user_by_email("klara@example.com")
   end
 
   test "with public registration closed, the invitee still accepts and is signed in", %{
@@ -231,11 +251,7 @@ defmodule TymeslotWeb.InvitationJourneyTest do
     assert page =~ "Set password and sign in"
   end
 
-  defp close_registration do
-    original = Application.get_env(:tymeslot, :registration_enabled, true)
-    Application.put_env(:tymeslot, :registration_enabled, false)
-    on_exit(fn -> Application.put_env(:tymeslot, :registration_enabled, original) end)
-  end
+  defp close_registration, do: with_scoped_config(:tymeslot, :registration_enabled, false)
 
   # Runs the queued invitation job through its handler, as the worker would,
   # and returns the link the email carried.

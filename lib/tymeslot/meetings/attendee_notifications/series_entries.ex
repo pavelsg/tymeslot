@@ -3,15 +3,15 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.SeriesEntries do
   The entries attendee emails about a recurring series put in its guests'
   calendars, recorded apart from the series' cached rows.
 
-  Which occurrences a guest was emailed about on their own could once be
-  told only from their cached rows' notified state and revision
-  (`Tymeslot.Meetings.AttendeeNotifications.SeriesIdentity`). A write to a
+  The cached rows' notified state and revision
+  (`Tymeslot.Meetings.AttendeeNotifications.SeriesIdentity`) cannot say alone
+  which occurrences a guest was emailed about on their own: a write to a
   whole series drops those rows and a sync brings them back blank
   (`Tymeslot.CalendarGrid.SeriesEdit`), so an email about every occurrence
   sent after it would neither move those entries nor, on a later
   cancellation, remove them. Each entry an email sends is recorded here
   instead, against the series as its provider addresses it as a whole
-  (`Tymeslot.CalendarGrid.Occurrence.series_address/1`), which the write
+  (`Tymeslot.Integrations.Calendar.Recurrence.Occurrence.series_address/1`), which the write
   leaves as it was.
 
   The record keeps the UID the guest holds, never one looked up again: a
@@ -22,7 +22,7 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.SeriesEntries do
   whose series cannot be addressed, is not.
   """
 
-  alias Tymeslot.CalendarGrid.Occurrence
+  alias Tymeslot.Integrations.Calendar.Recurrence.Occurrence
   alias Tymeslot.Meetings.AttendeeNotifications.SeriesEntryQueries
   alias Tymeslot.Meetings.AttendeeNotifications.SeriesEntrySchema
   alias Tymeslot.Meetings.AttendeeNotifications.SeriesIdentity

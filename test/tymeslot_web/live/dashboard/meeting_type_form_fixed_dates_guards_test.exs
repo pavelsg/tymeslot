@@ -6,7 +6,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormFixedDatesGuardsTest do
   repeats.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :meeting_types
@@ -132,6 +132,25 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormFixedDatesGuardsTest do
     end
   end
 
+  # A date that started since the page rendered can no longer be cancelled:
+  # the host is told, rather than the click doing nothing.
+  test "a cancellation that fails says so", ctx do
+    session = plan!(ctx.meeting_type, at(10, ~T[18:00:00]))
+    view = edit(ctx.conn, ctx.meeting_type)
+
+    session
+    |> Changeset.change(
+      start_time: DateTime.add(DateTime.utc_now(:second), -1, :hour),
+      end_time: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+    )
+    |> Repo.update!()
+
+    forge(view, "cancel_session", %{"id" => session.id})
+
+    assert render(view) =~ "The date could not be cancelled. Please try again."
+    refute Repo.get!(MeetingSchema, session.id).status == :cancelled
+  end
+
   test "a date booked after the page rendered asks before it is cancelled", ctx do
     starts_at = at(10, ~T[18:00:00])
     session = plan!(ctx.meeting_type, starts_at)
@@ -142,6 +161,30 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormFixedDatesGuardsTest do
 
     assert Repo.get!(MeetingSchema, session.id).status == :confirmed
     assert render(view) =~ "1 person is booked and will be told"
+  end
+
+  # A booking still awaiting its attendee's email verification holds its
+  # slot but is hidden from the host, so the refusal must not speak of a
+  # booking they cannot see.
+  test "a time held by a hidden booking is refused without naming a booking", ctx do
+    ctx.profile |> Changeset.change(timezone: "Etc/UTC") |> Repo.update!()
+    starts_at = at(10, ~T[18:00:00])
+
+    insert(:awaiting_verification_meeting,
+      organizer_user_id: ctx.user.id,
+      start_time: starts_at,
+      end_time: DateTime.add(starts_at, 30, :minute)
+    )
+
+    view = edit(ctx.conn, ctx.meeting_type)
+    fields = %{"date" => Date.to_iso8601(DateTime.to_date(starts_at)), "time" => "18:00"}
+    forge(view, "update_session_input", %{"session" => fields})
+    view |> element("[data-testid='add-session']") |> render_click()
+
+    error = view |> element("[data-testid='session-error']") |> render()
+    assert error =~ "This time is no longer available. Please choose another time."
+    refute error =~ "You already have a booking"
+    assert PlannedSessions.list(ctx.meeting_type) == []
   end
 
   describe "a local time the clock change" do

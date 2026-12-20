@@ -5,15 +5,17 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
   failure, and the sync state it stamps.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
+  import Mox
   import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   @moduletag :workers
   @moduletag :calendar
 
+  alias Ecto.Changeset
   alias Plug.Conn
   alias Req.Test, as: ReqTest
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
@@ -40,7 +42,7 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
   """
 
   setup do
-    with_config(:tymeslot, :http_client_module, Tymeslot.Infrastructure.HTTPClient)
+    with_scoped_config(:tymeslot, :http_client_module, Tymeslot.Infrastructure.HTTPClient)
 
     user = insert(:user)
 
@@ -62,6 +64,19 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
       conn
       |> Conn.put_resp_header("content-type", "text/calendar")
       |> Conn.send_resp(status, body)
+    end)
+  end
+
+  # The request-time guard only runs in production; `resolve_public` answers
+  # for the feed's host, and nothing may reach the network either way.
+  defp enforce_ssrf_guard(resolve_public) do
+    with_scoped_config(:tymeslot, :environment, :prod)
+    with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, false)
+    with_scoped_config(:tymeslot, :dns_resolver_module, Tymeslot.DnsResolverMock)
+    stub(Tymeslot.DnsResolverMock, :resolve_public, resolve_public)
+
+    ReqTest.stub(:tymeslot_http, fn _conn ->
+      flunk("the feed must not be fetched when the guard refuses its host")
     end)
   end
 
@@ -369,6 +384,69 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
       assert cached_uids(integration) == ["known-good"]
     end
 
+    test "retries as unreachable, not as blocked, when the feed's host does not resolve", %{
+      integration: integration
+    } do
+      enforce_ssrf_guard(fn _url, _opts -> {:error, {:unresolved, :nxdomain}} end)
+
+      assert {:error, {:transport, %Req.TransportError{reason: :nxdomain}}} =
+               perform_job(SyncIcsCalendarWorker, %{"calendar_integration_id" => integration.id})
+
+      {:ok, failed} = CalendarIntegrationQueries.get(integration.id)
+
+      assert failed.sync_error ==
+               "Could not reach the calendar feed. Check the URL and try again."
+    end
+
+    test "discards without retrying, as an expected outcome, when the feed's address is private",
+         %{integration: integration} do
+      enforce_ssrf_guard(fn _url, _opts ->
+        {:error, "URL resolves to a private or local network address"}
+      end)
+
+      assert {:discard, reason} =
+               perform_job(SyncIcsCalendarWorker, %{"calendar_integration_id" => integration.id})
+
+      assert SyncIcsCalendarWorker.expected_outcome?(reason)
+
+      {:ok, failed} = CalendarIntegrationQueries.get(integration.id)
+      assert failed.sync_error == "That URL points at a blocked address and cannot be reached."
+    end
+
+    # The redirect is refused, not followed; the owner is told it is the port.
+    test "discards, naming the port rule, when the feed redirects to a refused port",
+         %{integration: integration} do
+      with_scoped_config(:tymeslot, :environment, :prod)
+      with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, false)
+      with_scoped_config(:tymeslot, :dns_resolver_module, Tymeslot.DnsResolverMock)
+
+      stub(Tymeslot.DnsResolverMock, :resolve_public, fn _url, _opts ->
+        {:ok, [{203, 0, 113, 10}]}
+      end)
+
+      test_pid = self()
+
+      ReqTest.stub(:tymeslot_http, fn conn ->
+        send(test_pid, {:fetched_port, conn.port})
+
+        conn
+        |> Conn.put_resp_header("location", "https://feeds.example.com:25/basic.ics")
+        |> Conn.send_resp(302, "")
+      end)
+
+      assert {:discard, reason} =
+               perform_job(SyncIcsCalendarWorker, %{"calendar_integration_id" => integration.id})
+
+      assert SyncIcsCalendarWorker.expected_outcome?(reason)
+      assert_received {:fetched_port, 443}
+      refute_received {:fetched_port, 25}
+
+      {:ok, failed} = CalendarIntegrationQueries.get(integration.id)
+
+      assert failed.sync_error ==
+               "The calendar feed redirects to a port Tymeslot does not connect to. Tymeslot only follows a feed's redirects to the usual web ports."
+    end
+
     test "discards when the integration no longer exists" do
       assert {:discard, _reason} =
                perform_job(SyncIcsCalendarWorker, %{"calendar_integration_id" => 0})
@@ -397,6 +475,72 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
     end
   end
 
+  describe "perform/1 on the last attempt" do
+    defp perform_last_attempt(integration) do
+      perform_job(
+        SyncIcsCalendarWorker,
+        %{"calendar_integration_id" => integration.id},
+        attempt: 5,
+        max_attempts: 5
+      )
+    end
+
+    for status <- [408, 425, 429, 503] do
+      test "a feed still answering #{status} ends as an expected discard", %{
+        integration: integration
+      } do
+        stub_feed("", unquote(status))
+
+        assert {:discard, reason} = perform_last_attempt(integration)
+        assert SyncIcsCalendarWorker.expected_outcome?(reason)
+
+        # Quiet for the operator only: the owner still sees the error, and the
+        # streak still counts it.
+        {:ok, failed} = CalendarIntegrationQueries.get(integration.id)
+        assert failed.sync_error == "The calendar feed returned an error."
+        assert health(integration).consecutive_sync_failures == 1
+      end
+    end
+
+    test "a feed still unreachable ends as an expected discard", %{integration: integration} do
+      ReqTest.stub(:tymeslot_http, &ReqTest.transport_error(&1, :econnrefused))
+
+      assert {:discard, reason} = perform_last_attempt(integration)
+      assert SyncIcsCalendarWorker.expected_outcome?(reason)
+    end
+
+    test "a feed that is not a calendar still fails, so it is recorded", %{
+      integration: integration
+    } do
+      stub_feed("<html>Not a calendar</html>")
+
+      assert {:error, :invalid_ics} = perform_last_attempt(integration)
+    end
+
+    test "a status that is not an outage still fails, so it is recorded", %{
+      integration: integration
+    } do
+      stub_feed("", 410)
+
+      assert {:error, {:http_status, 410}} = perform_last_attempt(integration)
+    end
+  end
+
+  describe "backoff/1" do
+    test "spreads the retries over about one round of the fallback sweep" do
+      max_attempts = SyncIcsCalendarWorker.new(%{}).changes.max_attempts
+
+      last_retry_at =
+        Enum.sum_by(
+          1..(max_attempts - 1),
+          &SyncIcsCalendarWorker.backoff(%Oban.Job{attempt: &1})
+        )
+
+      assert last_retry_at >= 600
+      assert last_retry_at < 900
+    end
+  end
+
   describe "enqueue/1" do
     test "enqueues one sync, and a repeat request folds into it", %{
       integration: integration
@@ -408,6 +552,24 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorkerTest do
                all_enqueued(worker: SyncIcsCalendarWorker)
 
       assert id == integration.id
+    end
+
+    # Four waits of 14 minutes in all, and five fetches that each ran into the
+    # 30-second timeout.
+    test "the sweep's job folds into a refresh still on its last retry", %{
+      integration: integration
+    } do
+      args = %{"calendar_integration_id" => integration.id}
+
+      args
+      |> SyncIcsCalendarWorker.new()
+      |> Changeset.change(
+        state: "retryable",
+        inserted_at: DateTime.add(DateTime.utc_now(), -(840 + 150), :second)
+      )
+      |> Repo.insert!()
+
+      assert {:ok, %Oban.Job{conflict?: true}} = Oban.insert(SyncIcsCalendarWorker.new(args))
     end
   end
 

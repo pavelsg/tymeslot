@@ -43,6 +43,9 @@ defmodule Tymeslot.Emails.AppointmentBuilderTest do
       assert result.view_url == "#{base}/dashboard/meetings?meeting=#{meeting.id}"
       assert result.reschedule_url == "#{base}/meeting/#{meeting.uid}/reschedule"
       assert result.cancel_url == "#{base}/meeting/#{meeting.uid}/cancel"
+      # The calendar entries are served only under a username.
+      assert result.calendar_ics_url == nil
+      assert result.google_calendar_url == nil
 
       # Timezone conversions: the same instants, expressed in each party's zone
       assert result.attendee_timezone == meeting.attendee_timezone
@@ -280,8 +283,6 @@ defmodule Tymeslot.Emails.AppointmentBuilderTest do
       result = AppointmentBuilder.from_meeting(meeting)
 
       assert result.organizer_contact_info == "reply to this email"
-      assert result.contact_info == "reply to this email"
-      assert result.allow_contact == true
     end
 
     test "includes reminder time from meeting reminders" do

@@ -65,7 +65,7 @@ ADMIN_ALERT_EMAIL=you@example.com
 
 Both must be set. If `ADMIN_ALERT_EMAIL` is missing or invalid, no email is sent even when the flag is on.
 
-When enabled, Tymeslot will email you a structured report whenever an alert is raised — failed webhooks, calendar sync errors, stuck Oban queues, broken integrations, and similar issues. Each report includes the alert category, severity, message, and a context table containing your Tymeslot version, deployment type, hostname, timestamp, and any relevant identifiers.
+When enabled, Tymeslot will email you a structured report whenever an alert is raised — failed webhooks, calendar sync errors, stuck Oban queues, broken integrations, bursts of failed logins or bot submissions, and similar issues. Each report includes the alert category, severity, message, and a context table containing your Tymeslot version, deployment type, hostname, timestamp, and any relevant identifiers.
 
 Identical alerts are deduplicated within a 24-hour window, so a persistent issue produces at most one email per day for the same content — you won't be spammed by a tight error loop.
 
@@ -79,8 +79,8 @@ If the alert references logs, attach the relevant log lines as well. The more co
 
 ### Prerequisites
 
-- **Elixir**: ~> 1.20 (with Erlang 28.5.0.5+)
-- **Node.js**: 18+ (for asset compilation)
+- **Elixir**: ~> 1.20 (with Erlang/OTP 29)
+- **Node.js**: `^22.13.0 || ^24.0.0 || >=26.0.0` (for JavaScript tests, browser tests and npm tooling; CI uses Node 22). The locked Vitest and jsdom dependencies exclude Node 18, 20 and 25; Node 22.12 is also below the locked jsdom minimum.
 - **PostgreSQL**: 14+
 - **Git**: Latest version
 
@@ -171,7 +171,7 @@ lib/tymeslot/
    defmodule MyModule do
      alias Tymeslot.Auth
      alias Tymeslot.Profiles
-     alias TymeslotWeb.CoreComponents
+     alias TymeslotWeb.Components.CoreComponents
    end
    ```
 
@@ -357,21 +357,28 @@ Changelog: skip
 
 ### Definition of Done
 
-A task is complete only when all of the following pass:
+A task is complete only when the full gate passes:
 
 ```bash
-mix test          # 0 failures
-mix credo --strict  # all issues resolved
-mix dialyzer      # no warnings
-mix format --check-formatted  # properly formatted
+mix precommit
 ```
+
+It runs every local check in one go, including formatting, compile warnings, Credo, security and migration-safety checks, the Elixir and JavaScript tests, and Dialyzer, then lists everything that failed. The JavaScript tests need Node.js and npm.
+
+While you work, run only the checks your changes can affect:
+
+```bash
+mix precommit --affected              # uncommitted changes
+mix precommit --affected --base main  # the whole branch
+```
+
+`--affected` never runs Dialyzer, so finish with the full gate before opening a PR. `hex.audit` and `npm.audit` read live advisory registries: if one fails on a dependency you didn't touch, mention it in the PR rather than fixing it there.
 
 ### Pull Request Checklist
 
 Before submitting a PR, ensure:
 
-- [ ] Code follows style guidelines (`mix format`, `mix credo --strict`)
-- [ ] Tests pass (`mix test`)
+- [ ] The full gate passes (`mix precommit`)
 - [ ] New functionality includes tests with appropriate `@moduletag` declarations
 - [ ] Documentation is updated if needed
 - [ ] Security considerations are addressed
@@ -459,11 +466,13 @@ The managed cloud offering (tymeslot.app) is built in a separate, private reposi
 3. **Repository Pattern**: All database access through dedicated `*_queries.ex` modules.
 4. **No queries in `mount/3`**: Defer data loading to `handle_params/3` to avoid double-loading.
 5. **The web layer calls contexts only**: Everything under `lib/tymeslot_web/` (LiveViews, LiveComponents, controllers, handler and helper modules, function components, themes) is the presentation layer. It calls context functions, never `*_queries.ex` modules, Oban workers or `Oban.insert`, or runtime adapter modules. `CredoChecks.WebLayerBoundary` enforces this.
-6. **Contexts enforce ownership** (convention; reviewed by hand, no check): A context function that acts on a user-owned resource checks ownership itself: it takes the acting user or is scoped by them, and returns `{:error, :not_found}` for an id the user does not own. A check in a LiveView is never the only guard. The scoping belongs in the query, so that an id from another account simply misses; a function that loads by id and only then compares owners has already read someone else's row, and the error tuple it returns afterwards is no proof the rule was kept. This is the rule cross-tenant leaks are made of, so a pull request adding a context function that takes a resource id should say how that resource is scoped to the acting user.
-7. **Async work stays in the domain** (convention; reviewed by hand, no check): Write it as a synchronous context function; the LiveView runs it asynchronously with `start_async/3` or a task.
-8. **UI pre-validation reuses the domain rule** (convention; reviewed by hand, no check): When the UI validates before submitting, it calls the context's predicate rather than restating the rule.
+6. **The domain does not use the web layer**: Code under `lib/tymeslot/` names nothing from `TymeslotWeb` but the Gettext modules. The deployment's own address comes from `Tymeslot.Utils.UrlBuilder`. A formatter or rule both layers need lives in the domain. `CredoChecks.DomainLayerBoundary` enforces this; `.credo.exs` lists the few files it exempts.
+7. **Contexts enforce ownership** (convention; reviewed by hand, no check): A context function that acts on a user-owned resource checks ownership itself: it takes the acting user or is scoped by them, and returns `{:error, :not_found}` for an id the user does not own. A check in a LiveView is never the only guard. The scoping belongs in the query, so that an id from another account simply misses; a function that loads by id and only then compares owners has already read someone else's row, and the error tuple it returns afterwards is no proof the rule was kept. This is the rule cross-tenant leaks are made of, so a pull request adding a context function that takes a resource id should say how that resource is scoped to the acting user.
+8. **Async work stays in the domain** (convention; reviewed by hand, no check): Write it as a synchronous context function; the LiveView runs it asynchronously with `start_async/3` or a task.
+9. **UI pre-validation reuses the domain rule** (convention; reviewed by hand, no check): When the UI validates before submitting, it calls the context's predicate rather than restating the rule.
+10. **Workers only run jobs**: An Oban worker runs a job; the rules the job applies live in a domain module the worker calls. Code outside the workers asks a worker only to build or queue its job (`new*`, `enqueue*`, `schedule*`, `reschedule`). `CredoChecks.WorkerCallBoundary` enforces this.
 
-Two of these rules have a build-failing check behind them: `CredoChecks.RepoCallBoundary` for rule 3 and `CredoChecks.WebLayerBoundary` for rule 5. The rest are caught by review, and rule 6 is the one worth slowing down for, since it is an authorisation rule and nothing will fail the build when it is broken.
+Four of these rules have a build-failing check behind them: `CredoChecks.RepoCallBoundary` for rule 3, `CredoChecks.WebLayerBoundary` for rule 5, `CredoChecks.DomainLayerBoundary` for rule 6 and `CredoChecks.WorkerCallBoundary` for rule 10. The rest are caught by review, and rule 7 is the one worth slowing down for, since it is an authorisation rule and nothing will fail the build when it is broken.
 
 ### Security First
 

@@ -36,14 +36,19 @@ defmodule TymeslotWeb.Themes.Shared.Voice do
   | `:held_message` | `name` | "%{name}, your request has been sent." |
   | `:held_message_named` | `name`, `organizer_name` | "%{name}, your request to %{organizer_name} has been sent." |
   | `:organizer_fragment` | `name` | "with %{name}" |
+  | `:check_inbox` | none | "Check your inbox" (the headline while the booking waits for the attendee to confirm their email) |
+  | `:check_inbox_message` | `email`, `by_deadline` | "We have sent a link to %{email}. Click it by %{by_deadline} to confirm your booking. Until then the time is held for you." (`by_deadline` is the date and time on the attendee's clock, led by its article where the language puts one there: `LocaleFormat.with_article/3`) |
+  | `:check_inbox_message_seat` | `email`, `by_deadline` | "We have sent a link to %{email}. Click it by %{by_deadline} to confirm your booking. Until then your place is held for you." (the same sentence for a seat on a group meeting, whose place is held rather than the time) |
   | `:submit` | none | the theme's own label for an ordinary booking |
   | `:submit_paid` | none | "Continue to payment" (a paid meeting type: the checkout follows the submit) |
   | `:submit_request` | none | "Request meeting" |
   | `:submit_request_reschedule` | none | "Request new time" |
   | `:submit_reschedule` | none | "Reschedule Meeting" |
   | `:slot_taken` | none | "This time slot is no longer available. Please select a different time." (the notice when the time was booked meanwhile) |
-  | `:slot_heading` | none | "Available Times" (`SlotList`'s heading, and its and `WeekGrid`'s screen-reader status once times are shown) |
+  | `:slot_heading` | none | "Available Times" (`SlotList`'s heading, and the screen-reader status of both `SlotList` and `WeekGrid` once times are shown) |
   | `:slot_prompt` | none | "Please select a date to see available times" (`SlotList` before a day is chosen, shown and announced) |
+  | `:month_empty` | none | "No times available this month" (in place of the prompt when no day of the month on show is free) |
+  | `:week_empty` | none | "No times available this week" (in place of the prompt when no day of the week on show is free) |
   | `:select_prompt` | none | "Select…" (a single-select question's empty choice) |
   | `:answer_yes` | none | "Yes" (a yes/no question) |
   | `:answer_no` | none | "No" (a yes/no question) |
@@ -78,6 +83,9 @@ defmodule TymeslotWeb.Themes.Shared.Voice do
     held_message: [:name],
     held_message_named: [:name, :organizer_name],
     organizer_fragment: [:name],
+    check_inbox: [],
+    check_inbox_message: [:email, :by_deadline],
+    check_inbox_message_seat: [:email, :by_deadline],
     submit: [],
     submit_paid: [],
     submit_request: [],
@@ -86,6 +94,8 @@ defmodule TymeslotWeb.Themes.Shared.Voice do
     slot_taken: [],
     slot_heading: [],
     slot_prompt: [],
+    month_empty: [],
+    week_empty: [],
     select_prompt: [],
     answer_yes: [],
     answer_no: [],

@@ -1,7 +1,5 @@
 defmodule Tymeslot.Emails.Shared.Meeting.NotesTest do
-  # Not async: asserts the absence of a log event, and the capture handler is
-  # global.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :emails
 
   alias Tymeslot.Emails.Shared.Meeting.Notes
@@ -47,7 +45,7 @@ defmodule Tymeslot.Emails.Shared.Meeting.NotesTest do
     end
 
     test "logs no security event when rendering a note" do
-      LogCapture.attach()
+      LogCapture.attach(scope: :test)
 
       html = Notes.organizer_note_box(:confirmed, "Path ../docs -- see 0x1F")
 

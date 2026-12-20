@@ -5,14 +5,15 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
   import ExUnit.CaptureLog
   import Mox
   import Tymeslot.ConfigTestHelpers
-  import Tymeslot.EmailSendingTestHelpers, only: [saved_smtp_settings: 2, saved_smtp_settings: 3]
+  import Tymeslot.EmailSendingTestHelpers, only: [saved_smtp_settings: 2]
 
-  alias Tymeslot.EmailSending.SettingsQueries
+  alias Tymeslot.EmailSending.SendingIdentityQueries
   alias Tymeslot.Integrations.Calendar.{CalendarIntegrationQueries, Creation}
   alias Tymeslot.Provisioning.Integrations
 
   @moduletag :integration
   @moduletag :infrastructure
+  @moduletag sync: :app_env
   @smtp %{
     "host" => "smtp.example.com",
     "security" => "starttls",
@@ -32,7 +33,10 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
   setup :verify_on_exit!
 
   setup do
-    with_config(:tymeslot, user_smtp_enabled: true, dns_resolver_module: Tymeslot.DnsResolverMock)
+    with_config(:tymeslot,
+      custom_sender_enabled: true,
+      dns_resolver_module: Tymeslot.DnsResolverMock
+    )
 
     expect(Tymeslot.DnsResolverMock, :resolve_public, 0, fn _url, _opts ->
       flunk("preflight resolved DNS")
@@ -65,8 +69,6 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
 
     for edit <- [
           %{"enabled" => true},
-          %{"security" => "implicit_tls"},
-          %{"host" => "smtp2.example.com"},
           %{"password" => "rotated"},
           %{"username" => "replacement"}
         ] do
@@ -75,22 +77,39 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
 
     assert {:error, :invalid_manifest} = Integrations.smtp(owner, %{"username" => ""})
     assert {:error, :invalid_manifest} = Integrations.smtp(owner, %{"password" => " "})
-    assert SettingsQueries.get_for_user(owner.id) == saved
+    assert SendingIdentityQueries.get_for_user(owner.id) == saved
+  end
+
+  test "a different SMTP host or port requires both credentials", %{owner: owner} do
+    saved = saved_smtp_settings(owner, @smtp)
+    secrets = Map.take(@smtp, ["username", "password"])
+
+    for edit <- [%{"security" => "implicit_tls"}, %{"host" => "smtp2.example.com"}] do
+      assert {:error, :invalid_manifest} = Integrations.smtp(owner, edit)
+
+      assert {:error, :invalid_manifest} =
+               Integrations.smtp(owner, Map.put(edit, "password", "new"))
+
+      assert :ok = Integrations.smtp(owner, Map.merge(edit, secrets))
+    end
+
+    assert SendingIdentityQueries.get_for_user(owner.id) == saved
   end
 
   test "a corrupt saved secret blocks only candidates that retain it", %{owner: owner} do
-    saved = saved_smtp_settings(owner, @smtp, password_encrypted: :crypto.strong_rand_bytes(64))
+    saved = saved_smtp_settings(owner, @smtp)
+    saved = saved |> change(password_encrypted: :crypto.strong_rand_bytes(64)) |> Repo.update!()
     assert {:error, :invalid_manifest} = Integrations.smtp(owner, %{"enabled" => true})
     assert :ok = Integrations.smtp(owner, %{"password" => "replacement"})
     assert :ok = Integrations.smtp(owner, %{"enabled" => false})
-    assert SettingsQueries.get_for_user(owner.id) == saved
+    assert SendingIdentityQueries.get_for_user(owner.id) == saved
   end
 
   test "verification and deployment checks follow the disable-only exception" do
     unverified = insert(:user, verified_at: nil)
     assert {:error, :smtp_test_failed} = Integrations.smtp(unverified, @smtp)
     assert :ok = Integrations.smtp(unverified, %{"enabled" => false})
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
     assert {:error, :smtp_feature_disabled} = Integrations.smtp(nil, @smtp)
     assert :ok = Integrations.smtp(nil, %{"enabled" => false})
 

@@ -5,7 +5,8 @@
 # This script runs inside the Docker container as the entry point. It:
 #   1. Applies /app/data/.env (all but the database-selection keys), then sets
 #      environment variables with sensible defaults
-#   2. Validates required SECRET_KEY_BASE is set
+#   2. Resolves SECRET_KEY_BASE and DATA_ENCRYPTION_KEY, generating them on the
+#      first start and keeping them on the data volume
 #   3. Initializes PostgreSQL database (first run only)
 #   4. Starts the PostgreSQL service
 #   5. Creates database and user
@@ -85,7 +86,9 @@ fi
 # Set sensible defaults to avoid unbound variable errors when env vars are missing
 # These can be overridden by passing -e flags to 'docker run' or in /app/data/.env
 POSTGRES_USER=${POSTGRES_USER:-tymeslot}
-POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-tymeslot}
+# Left empty when unset: section 2C picks the password once it knows whether
+# the database is the embedded one.
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
 POSTGRES_DB=${POSTGRES_DB:-tymeslot}
 PHX_HOST=${PHX_HOST:-localhost}
 PORT=${PORT:-4000}
@@ -100,48 +103,106 @@ DATABASE_PORT=${DATABASE_PORT:-5432}
 PG_MOUNT=/var/lib/postgresql/data
 PGDATA=$PG_MOUNT/pgdata
 
-# ==================== SECTION 2: Validate Critical Configuration ====================
-# Validate all required environment variables are set
-# Fail fast with clear error messages if any are missing
+# ==================== SECTION 2: Application Secrets ====================
+# With no SECRET_KEY_BASE set, a new install gets a random one, and a random data
+# encryption key if it has none, generated on its first start and kept on the
+# data volume. The container
+# can then be removed and started again with the same command: the next one
+# reads them back. A value the operator sets always wins and is never written
+# here. The release reads the same files (Tymeslot.Infrastructure.PersistedSecrets)
+# for a `docker exec` shell, which never sees this script's environment.
+SECRET_KEY_FILE=/app/data/.secret_key_base
+DATA_KEY_FILE=/app/data/.data_encryption_key
 
-MISSING_VARS=""
+is_blank() {
+    [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]
+}
 
-if [ -z "${SECRET_KEY_BASE:-}" ]; then
-    MISSING_VARS="${MISSING_VARS}  - SECRET_KEY_BASE\n"
+# Secrets are generated for a new install only. Volumes an earlier container
+# has started on (each start leaves the cluster, the tzdata directory and the
+# node's cookie behind) hold credentials encrypted under keys that container
+# was given, and fresh keys would leave them unreadable without a word.
+is_new_install() {
+    local marker
+    for marker in "$PG_MOUNT/postgresql.conf" "$PGDATA/postgresql.conf" \
+        /app/data/tzdata /app/data/.postgres_password /app/data/.erlang.cookie; do
+        if [ -e "$marker" ]; then
+            return 1
+        fi
+    done
+}
+
+# Writes <bytes> random bytes, Base64-encoded, to <file>. The rename keeps an
+# interrupted write from leaving a truncated key that later starts would use.
+generate_secret() {
+    local name="$1" file="$2" bytes="$3"
+    if ! (umask 077 && head -c "$bytes" /dev/urandom | base64 | tr -d '\n' >"$file.new") ||
+        ! mv "$file.new" "$file"; then
+        echo "✗ ERROR: could not write $file"
+        echo "  The data volume must be writable, or set $name yourself."
+        exit 1
+    fi
+    echo "✓ Generated $name ($file)"
+}
+
+# Decided before either file is written, so both keys get the same answer.
+if is_new_install; then NEW_INSTALL=true; else NEW_INSTALL=false; fi
+
+SECRET_KEY_KEPT=false
+if is_blank "${SECRET_KEY_BASE:-}"; then
+    if [ ! -s "$SECRET_KEY_FILE" ] && [ "$NEW_INSTALL" = true ]; then
+        generate_secret SECRET_KEY_BASE "$SECRET_KEY_FILE" 64
+    fi
+
+    if [ ! -s "$SECRET_KEY_FILE" ]; then
+        echo "========================================"
+        echo "✗ ERROR: SECRET_KEY_BASE is not set!"
+        echo "========================================"
+        echo ""
+        echo "These volumes hold an existing install that was started with its own"
+        echo "SECRET_KEY_BASE, and no copy of it is kept here. Start the container with"
+        echo "the same value, and the same DATA_ENCRYPTION_KEY if it had one: pass them"
+        echo "with -e or --env-file, or put them in the .env file Compose reads."
+        echo ""
+        echo "If the previous container still exists, this prints them:"
+        echo "  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <container>"
+        echo ""
+        echo "If they are lost, set a new SECRET_KEY_BASE. Accounts and bookings are kept,"
+        echo "but everyone is signed out and integrations have to be reconnected:"
+        echo "  openssl rand -base64 64 | tr -d '\\n'"
+        echo "========================================"
+        exit 1
+    fi
+
+    SECRET_KEY_BASE=$(cat "$SECRET_KEY_FILE")
+    SECRET_KEY_KEPT=true
 fi
 
+echo "✓ SECRET_KEY_BASE is set"
 
-if [ -n "$MISSING_VARS" ]; then
-    echo "========================================"
-    echo "✗ ERROR: Required environment variables are missing!"
-    echo "========================================"
-    echo ""
-    echo "The following required variables are not set:"
-    echo -e "$MISSING_VARS"
-    echo ""
-    echo "Generate secrets with:"
-    echo "  openssl rand -base64 64 | tr -d '\\n'"
-    echo ""
-    echo "Then add them to your .env file:"
-    echo "  SECRET_KEY_BASE=<generated_secret>"
-    echo ""
-    echo "Or pass them via docker-compose.yml environment section."
-    echo "Make sure docker-compose is reading your .env file!"
-    echo "========================================"
-    exit 1
+# DATA_ENCRYPTION_KEYS carries every key it needs, so the kept key stays out of
+# its way. One is generated only beside a kept SECRET_KEY_BASE: an operator who
+# sets their own may run an external database without a lasting data volume,
+# where each new container would encrypt under a key the next one does not have.
+if is_blank "${DATA_ENCRYPTION_KEY:-}${DATA_ENCRYPTION_KEYS:-}"; then
+    if [ ! -s "$DATA_KEY_FILE" ] && [ "$NEW_INSTALL" = true ] && [ "$SECRET_KEY_KEPT" = true ]; then
+        generate_secret DATA_ENCRYPTION_KEY "$DATA_KEY_FILE" 48
+    fi
+
+    if [ -s "$DATA_KEY_FILE" ]; then
+        DATA_ENCRYPTION_KEY=$(cat "$DATA_KEY_FILE")
+    fi
 fi
 
-echo "✓ All required environment variables are set"
-
-# DATA_ENCRYPTION_KEY is recommended but not required, so existing deployments
-# keep booting after an upgrade. When unset, credentials at rest are encrypted
-# with a key derived from SECRET_KEY_BASE (the historical behaviour) — which
-# means rotating SECRET_KEY_BASE would make them undecryptable. Set a dedicated
-# key to decouple the two secrets. Once set it MUST stay stable across restarts.
+# DATA_ENCRYPTION_KEY is recommended but not required, so an install that has
+# run without one keeps booting after an upgrade. When unset, credentials at
+# rest are encrypted with a key derived from SECRET_KEY_BASE, which means
+# rotating SECRET_KEY_BASE would make them undecryptable. Set a dedicated key to
+# decouple the two secrets. Once set it MUST stay stable across restarts.
 # DATA_ENCRYPTION_KEYS alone is the state after a rotation retired key 1, so
 # either variable counts, as in config/runtime.exs.
 # Whitespace-only counts as empty, as the keyring trims it.
-if [ -z "$(printf '%s%s' "${DATA_ENCRYPTION_KEY:-}" "${DATA_ENCRYPTION_KEYS:-}" | tr -d '[:space:]')" ]; then
+if is_blank "${DATA_ENCRYPTION_KEY:-}${DATA_ENCRYPTION_KEYS:-}"; then
     echo ""
     echo "⚠ DATA_ENCRYPTION_KEY is not set."
     echo "  Credentials at rest are encrypted with a key derived from SECRET_KEY_BASE,"
@@ -152,7 +213,6 @@ if [ -z "$(printf '%s%s' "${DATA_ENCRYPTION_KEY:-}" "${DATA_ENCRYPTION_KEYS:-}" 
 else
     echo "✓ Data encryption key set (data-at-rest key decoupled from SECRET_KEY_BASE)"
 fi
-# End of data encryption key check
 
 echo ""
 echo "========================================"
@@ -227,6 +287,29 @@ if [ "${TYMESLOT_EMBEDDED_DB:-true}" = "false" ] && [ "$USING_EXTERNAL_DB" = fal
     exit 1
 fi
 
+# ==================== SECTION 2C: Embedded Database Password ====================
+# With no POSTGRES_PASSWORD set, the embedded cluster gets a random password
+# generated on first boot and kept on the data volume, so no install shares a
+# known one. Section 6 sets the role to it on every start, which also moves an
+# existing install off the old fixed default. An operator-set password always
+# wins. An external database keeps the old `tymeslot` fallback: its password
+# is whatever that server was created with.
+PG_PASSWORD_FILE=/app/data/.postgres_password
+if [ -z "$POSTGRES_PASSWORD" ] && [ "$USING_EXTERNAL_DB" = false ]; then
+    if [ -s "$PG_PASSWORD_FILE" ]; then
+        POSTGRES_PASSWORD=$(cat "$PG_PASSWORD_FILE")
+    else
+        POSTGRES_PASSWORD=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
+        if ! (umask 077 && printf '%s' "$POSTGRES_PASSWORD" >"$PG_PASSWORD_FILE"); then
+            echo "✗ ERROR: could not write $PG_PASSWORD_FILE"
+            echo "  The data volume must be writable, or set POSTGRES_PASSWORD yourself."
+            exit 1
+        fi
+        echo "✓ Generated a password for the embedded database ($PG_PASSWORD_FILE)"
+    fi
+fi
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-tymeslot}
+
 echo ""
 
 # ==================== SECTION 3: PostgreSQL Database Initialization ====================
@@ -284,6 +367,26 @@ if [ "$USING_EXTERNAL_DB" = false ]; then
     fi
 fi
 
+# ==================== SECTION 3B: Embedded Database Authentication ====================
+# initdb trusts every local connection, so any process in the container could
+# connect as any role, the superuser included, and no password was ever
+# checked. Socket connections are matched to the OS user instead (peer, which
+# keeps this script's `su - postgres -c psql` working), and TCP ones, which
+# the app makes, need the role's password. Runs on every start, so a cluster
+# created by an earlier release is moved over too.
+if [ "$USING_EXTERNAL_DB" = false ]; then
+    PG_HBA="$PGDATA/pg_hba.conf"
+    if grep -qE '^[[:space:]]*(local|host[a-z]*)[[:space:]](.*[[:space:]])?trust([[:space:]]|$)' "$PG_HBA"; then
+        sed -i -E \
+            -e '/^[[:space:]]*local[[:space:]]/ s/([[:space:]])trust([[:space:]]|$)/\1peer\2/' \
+            -e '/^[[:space:]]*host[a-z]*[[:space:]]/ s/([[:space:]])trust([[:space:]]|$)/\1scram-sha-256\2/' \
+            "$PG_HBA"
+        chown postgres:postgres "$PG_HBA"
+        chmod 600 "$PG_HBA"
+        echo "✓ Embedded database now requires a password for TCP connections ($PG_HBA)"
+    fi
+fi
+
 # ==================== SECTION 4: Start PostgreSQL Service ====================
 # Only start embedded PostgreSQL if not using external database
 if [ "$USING_EXTERNAL_DB" = false ]; then
@@ -295,6 +398,9 @@ if [ "$USING_EXTERNAL_DB" = false ]; then
         echo "  Removing stale postmaster.pid..."
         rm -f "$PGDATA/postmaster.pid"
     fi
+    # The socket directory. With a read-only root filesystem it is a tmpfs,
+    # which mounts world-writable; give it back to postgres.
+    install -d -o postgres -g postgres -m 2775 /run/postgresql
     # Start PostgreSQL daemon and log output to a file
     if su - postgres -c "/usr/lib/postgresql/*/bin/pg_ctl -D $PGDATA -l $PGDATA/logfile start"; then
         echo "✓ PostgreSQL service started"
@@ -369,12 +475,17 @@ if [ "$USING_EXTERNAL_DB" = false ]; then
     # POSTGRES_PASSWORD: CREATE USER leaves an existing role untouched, so
     # without the ALTER a password set in /app/data/.env or rotated with -e
     # would never reach the cluster and the release could not authenticate.
-    # Single quotes are doubled so a quote in the password cannot end the SQL
-    # literal early.
+    # The statement reaches psql on stdin, never through the `su -c` command
+    # line, so no shell reads the password and `$`, backticks and double
+    # quotes in it stay literal. Single quotes are doubled so a quote cannot
+    # end the SQL literal early.
     PG_PASSWORD_LITERAL="'${POSTGRES_PASSWORD//\'/\'\'}'"
-    if su - postgres -c "psql -c \"CREATE USER ${POSTGRES_USER} WITH PASSWORD ${PG_PASSWORD_LITERAL};\"" 2>/dev/null; then
+    run_sql() {
+        printf '%s\n' "$1" | su - postgres -c "psql -X -q -v ON_ERROR_STOP=1"
+    }
+    if run_sql "CREATE USER ${POSTGRES_USER} WITH PASSWORD ${PG_PASSWORD_LITERAL};" 2>/dev/null; then
         echo "✓ Created database user: ${POSTGRES_USER}"
-    elif su - postgres -c "psql -c \"ALTER USER ${POSTGRES_USER} WITH PASSWORD ${PG_PASSWORD_LITERAL};\"" 2>/dev/null; then
+    elif run_sql "ALTER USER ${POSTGRES_USER} WITH PASSWORD ${PG_PASSWORD_LITERAL};" 2>/dev/null; then
         echo "  User '${POSTGRES_USER}' already exists; password set from POSTGRES_PASSWORD (OK)"
     else
         echo "✗ ERROR: Could not create database user '${POSTGRES_USER}' or set its password!"
@@ -447,6 +558,9 @@ echo "========================================"
 
 # Export all required environment variables for the app
 export SECRET_KEY_BASE
+# Both stay unset on an install that has never had a dedicated key.
+export DATA_ENCRYPTION_KEY
+export DATA_ENCRYPTION_KEYS
 export DEPLOYMENT_TYPE="${DEPLOYMENT_TYPE:-docker}"
 export PHX_HOST
 export PORT
@@ -462,10 +576,13 @@ export DATABASE_HOST
 export DATABASE_PORT
 export DATABASE_SSL="${DATABASE_SSL:-}"
 export DATABASE_SSL_CACERT_FILE="${DATABASE_SSL_CACERT_FILE:-}"
-export DATABASE_POOL_SIZE="${DATABASE_POOL_SIZE:-10}"
-export EMAIL_ADAPTER="${EMAIL_ADAPTER:-test}"
-export EMAIL_FROM_NAME="${EMAIL_FROM_NAME:-Tymeslot}"
-export EMAIL_FROM_ADDRESS="${EMAIL_FROM_ADDRESS:-hello@localhost}"
+# Passed through as they are. The release supplies their defaults
+# (Tymeslot.Infrastructure.DockerImageDefaults), so that a command run through
+# `docker exec`, which never sees these exports, gets the same ones.
+export DATABASE_POOL_SIZE
+export EMAIL_ADAPTER
+export EMAIL_FROM_NAME
+export EMAIL_FROM_ADDRESS
 export SMTP_HOST="${SMTP_HOST:-}"
 export SMTP_PORT="${SMTP_PORT:-587}"
 export SMTP_USERNAME="${SMTP_USERNAME:-}"
@@ -513,11 +630,9 @@ echo ""
 echo "========================================"
 echo "Starting Tymeslot Phoenix server..."
 echo "========================================"
-echo "Server will be available at:"
-echo "  http://${PHX_HOST}:${PORT}"
-echo ""
-echo "If you see this message without errors above, startup was successful!"
-echo "Check for 'Running TymeslotWeb.Endpoint' message below to confirm."
+echo "Listening on port ${PORT}. The server keeps running and its logs follow."
+echo "It is ready at the 'Running TymeslotWeb.Endpoint' line below; the"
+echo "'Access TymeslotWeb.Endpoint at' line after it gives the address links use."
 echo "========================================"
 echo ""
 

@@ -2,13 +2,12 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
   @moduledoc """
   Sends the attendee email confirming a booking-payment refund.
 
-  Enqueued synchronously by `Tymeslot.MeetingPayments.Refunds.issue_refund/3`
-  whenever a refund (full or partial) succeeds, and by
-  `Tymeslot.MeetingPayments.Workers.RefundLatePayment` for a refund Stripe
-  accepted whose own transaction rolled back. The Stripe `charge.refunded`
-  webhook reconciles `refunded_amount_cents` and `status` but does not
-  re-enqueue the email — host-initiated refunds are the only path that
-  notifies the attendee, matching §7 of the meeting-payments design.
+  Enqueued by `Tymeslot.MeetingPayments.Refunds.Settlement` in the
+  transaction that settles a recorded refund (full or partial) as
+  succeeded, whatever decided it and whoever settles it (a refund attempt,
+  or `charge.refunded` reconciling a pending refund), so one refund sends
+  one email. A refund made outside Tymeslot (in the Stripe dashboard), which
+  `charge.refunded` records as external, sends no email.
 
   Loads a fresh booking-payment row inside `perform/1` so the email reflects
   the row's committed state, not whatever was in flight when the job was
@@ -18,7 +17,12 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
   Standard bounded retry and circuit-breaker handling apply on the `:emails`
   queue.
 
-  The send is claimed through `Tymeslot.Workers.DeliveryClaims`, so a job the
+  The email names the refunds made at Stripe
+  (`MeetingPayments.stripe_refunded_cents/1`), never what a lost dispute
+  took back: the attendee's bank has told them about the chargeback, and
+  a payment that only a dispute repaid sends nothing.
+
+  The send is claimed through `Tymeslot.Jobs.DeliveryClaims`, so a job the
   Oban lifeline rescues after the email went out does not send it again.
   """
 
@@ -32,20 +36,27 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
       period: 86_400
     ]
 
+  # Names the refunded booking in the booker's own language.
+  use TymeslotWeb.Gettext.Audience, :guest
+
   require Logger
 
   alias Tymeslot.Auth
-  alias Tymeslot.Bookings.BookingTitle
   alias Tymeslot.Emails.BookingDelivery
   alias Tymeslot.Emails.RecipientLocale
+  alias Tymeslot.Emails.Shared.ReportLine
   alias Tymeslot.Emails.Templates.BookingPaymentRefunded
   alias Tymeslot.Emails.Templates.BookingPaymentRefunded.RefundContext
+  alias Tymeslot.EmailSending.Sender
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.BookingPayments
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.Meetings.MeetingQueries
-  alias Tymeslot.Workers.DeliveryClaims
+  alias Tymeslot.Meetings.BookingTitle
+  alias Tymeslot.Notifications.Telemetry
+  alias Tymeslot.Repo
   alias Tymeslot.Workers.SnoozePolicy
   alias Tymeslot.Workers.TransactionalEmailDelivery
 
@@ -54,17 +65,19 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
   # The payment is gone, or the recipient already raised its own alert;
   # missing ids and a payment without an attendee email are recorded.
   @payment_gone "booking_payment not found"
-  @host_gone "booking payment host not found"
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason),
     do:
-      reason in [@payment_gone, @host_gone] or
+      reason == @payment_gone or
         TransactionalEmailDelivery.recipient_rejected?(reason)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"booking_payment_id" => booking_payment_id}} = job) do
-    case MeetingPayments.get_payment(booking_payment_id) do
+  def perform(%Oban.Job{} = job),
+    do: Telemetry.track_email_job(job, "send_booking_payment_refunded", fn -> run(job) end)
+
+  defp run(%Oban.Job{args: %{"booking_payment_id" => booking_payment_id}} = job) do
+    case BookingPayments.get_payment(booking_payment_id) do
       nil ->
         Logger.warning("Refund email skipped — booking_payment not found",
           booking_payment_id: booking_payment_id
@@ -72,19 +85,20 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
 
         {:discard, @payment_gone}
 
-      %BookingPaymentSchema{refunded_amount_cents: 0} ->
-        Logger.info("Refund email skipped — no refund recorded on booking_payment",
-          booking_payment_id: booking_payment_id
-        )
-
-        :ok
-
       %BookingPaymentSchema{} = payment ->
-        send_email(payment, job)
+        if MeetingPayments.stripe_refunded_cents(payment) > 0 do
+          send_email(payment, job)
+        else
+          Logger.info("Refund email skipped — no refund recorded on booking_payment",
+            booking_payment_id: booking_payment_id
+          )
+
+          :ok
+        end
     end
   end
 
-  def perform(%Oban.Job{args: args}) do
+  defp run(%Oban.Job{args: args}) do
     Logger.error("SendBookingPaymentRefunded missing booking_payment_id",
       args: LogFormat.reason(args)
     )
@@ -104,13 +118,6 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
         )
 
         {:discard, "missing attendee_email"}
-
-      {:error, :owner_not_found} ->
-        Logger.info("Refund email skipped — booking payment host not found",
-          booking_payment_id: payment.id
-        )
-
-        {:discard, @host_gone}
 
       {:error, reason} ->
         TransactionalEmailDelivery.handle_failure(reason, "Refund sender resolution failed",
@@ -132,53 +139,93 @@ defmodule Tymeslot.Workers.SendBookingPaymentRefunded do
   end
 
   # A payment deliberately retains its host ID after meeting/account deletion.
-  # Check the account even with routing disabled: an orphaned retention row must
-  # never recover credentials or infer a new owner from a recycled email address.
+  # A host who has left keeps no sending identity (their settings go with the
+  # account), and an orphaned retention row must never recover credentials or
+  # infer an owner from a recycled email address, so the attendee is told about
+  # their refund from the platform sender.
   defp prepare_sender(%BookingPaymentSchema{host_user_id: id, host_deleted_at: nil})
        when is_integer(id) and id > 0 do
     case Auth.get_user(id) do
       {:ok, _host} -> BookingDelivery.prepare(%{organizer_user_id: id})
-      {:error, :not_found} -> {:error, :owner_not_found}
+      {:error, :not_found} -> platform_sender()
     end
   end
 
-  defp prepare_sender(_payment), do: {:error, :owner_not_found}
+  defp prepare_sender(_payment), do: platform_sender()
+
+  defp platform_sender, do: {:ok, %{}, Sender.platform()}
 
   defp build_context(%BookingPaymentSchema{attendee_email: email}) when email in [nil, ""],
     do: {:error, :missing_attendee_email}
 
   defp build_context(%BookingPaymentSchema{} = payment) do
-    meeting = load_meeting(payment.meeting_id)
+    # A series payment is named after its first session.
+    meeting = payment |> BookingPayments.meetings_for_payment() |> List.first()
+    refunded = MeetingPayments.stripe_refunded_cents(payment)
+    locale = booker_locale(payment, meeting)
 
     context = %RefundContext{
       attendee_email: payment.attendee_email,
       attendee_name: payment.attendee_name,
       host_email: payment.host_email,
       host_name: payment.host_name,
-      meeting_title: meeting_title(meeting, payment),
+      meeting_title: meeting_title(meeting, payment, locale),
       amount_cents: payment.amount_cents,
-      refunded_amount_cents: payment.refunded_amount_cents,
+      refunded_amount_cents: refunded,
       currency: payment.currency,
-      is_full_refund?: payment.refunded_amount_cents >= payment.amount_cents,
-      locale: RecipientLocale.attendee_locale(meeting)
+      is_full_refund?: refunded >= payment.amount_cents,
+      locale: locale,
+      abuse_report_url: ReportLine.for_host(payment.host_user_id, meeting: meeting && meeting.uid)
     }
 
     {:ok, context}
   end
 
-  defp load_meeting(nil), do: nil
+  # The refund notice goes to the booker, so the booking is named from their
+  # side, "<meeting type> with <host>", in their language. The stored title
+  # names the booker instead, being the host's calendar event.
+  defp meeting_title(meeting, payment, locale) do
+    case meeting_type_name(meeting, payment) do
+      nil ->
+        nil
 
-  defp load_meeting(meeting_id) do
-    case MeetingQueries.get_meeting(meeting_id) do
-      {:ok, meeting} -> meeting
-      {:error, _reason} -> nil
+      type ->
+        Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
+          title_with_host(type, payment.host_name)
+        end)
     end
   end
 
-  # The refund notice goes to the booker, so the title is in their language.
-  defp meeting_title(%{title: title} = meeting, _payment) when is_binary(title) and title != "",
-    do: BookingTitle.localise(meeting, RecipientLocale.attendee_locale(meeting))
+  # A seat's payment belongs to one booker on a group meeting, whose own
+  # `attendee_locale` is the first booker's (or the default, for a session the
+  # host planned). The seat's language is its participant's, or its hold's
+  # while the seat was never confirmed.
+  defp booker_locale(%BookingPaymentSchema{seat_payment: true} = payment, meeting) do
+    case Repo.preload(payment, [:participant, :seat_hold]) do
+      %{participant: %{locale: locale}} when is_binary(locale) ->
+        RecipientLocale.attendee_locale(%{attendee_locale: locale})
 
-  defp meeting_title(_meeting, %{meeting_type_name: name}) when is_binary(name), do: name
-  defp meeting_title(_meeting, _payment), do: nil
+      %{seat_hold: %{locale: locale}} when is_binary(locale) ->
+        RecipientLocale.attendee_locale(%{attendee_locale: locale})
+
+      _payment ->
+        RecipientLocale.attendee_locale(meeting)
+    end
+  end
+
+  defp booker_locale(_payment, meeting), do: RecipientLocale.attendee_locale(meeting)
+
+  defp meeting_type_name(%{meeting_type: type}, _payment) when is_binary(type) and type != "",
+    do: type
+
+  defp meeting_type_name(_meeting, %{meeting_type_name: type})
+       when is_binary(type) and type != "",
+       do: type
+
+  defp meeting_type_name(_meeting, _payment), do: nil
+
+  defp title_with_host(type, host) when is_binary(host) and host != "",
+    do: BookingTitle.render(type, host)
+
+  defp title_with_host(type, _host), do: type
 end

@@ -1,22 +1,19 @@
 defmodule TymeslotWeb.VideoOAuthControllerZoomTest do
   use TymeslotWeb.ConnCase, async: false
   @moduletag :integrations
+  @moduletag sync: [:meck, :app_env]
 
   import Tymeslot.AuthTestHelpers, only: [log_in_user: 2]
   import Tymeslot.OAuthFlowHelpers
 
   alias Phoenix.Flash
   alias Tymeslot.Factory
-  alias Tymeslot.Infrastructure.DashboardCache
   alias Tymeslot.Integrations.Shared.OAuth.State
   alias Tymeslot.Integrations.Video.VideoIntegrationQueries
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
   alias Tymeslot.Integrations.Video.Zoom.ZoomOAuthHelper
-  alias Tymeslot.Security.RateLimiter
 
   setup do
-    RateLimiter.clear_all()
-
     modules = [ZoomOAuthHelper, VideoIntegrationQueries]
 
     for mod <- modules do
@@ -36,11 +33,6 @@ defmodule TymeslotWeb.VideoOAuthControllerZoomTest do
       :zoom_oauth,
       Keyword.merge(original_zoom_oauth || [], state_secret: "test_zoom_state_secret")
     )
-
-    case Process.whereis(DashboardCache) do
-      nil -> DashboardCache.start_link([])
-      _pid -> :ok
-    end
 
     original_video_providers = Application.get_env(:tymeslot, :video_providers)
     Application.put_env(:tymeslot, :video_providers, %{zoom: %{enabled: true}})

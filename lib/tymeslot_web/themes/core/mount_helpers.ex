@@ -11,22 +11,34 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
   import Phoenix.Component, only: [assign: 3]
 
   alias Phoenix.LiveView
+  alias Tymeslot.AbuseReports
   alias Tymeslot.BookingPages
-  alias Tymeslot.Bookings.MeetingLinks
   alias Tymeslot.ContentTranslations
   alias Tymeslot.Demo
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Polls
+  alias Tymeslot.Profiles
   alias Tymeslot.Scheduling.LinkAccessPolicy
   alias TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessage
   alias TymeslotWeb.Live.Scheduling.OrganizerHelpers
   alias TymeslotWeb.Live.Scheduling.PreviewToken
-  alias TymeslotWeb.Themes.Core.{Context, ErrorBoundary, MeetingManagement, PollVoting, Registry}
+
+  alias TymeslotWeb.Themes.Core.{
+    Context,
+    ErrorBoundary,
+    MeetingManagement,
+    PollVoting,
+    Registry,
+    SeriesManagement
+  }
+
   alias TymeslotWeb.Themes.Shared.Customization.Helpers, as: ThemeCustomizationHelpers
+  alias TymeslotWeb.Themes.Shared.PathHandlers
 
   @doc """
   Mounts the socket when an organizer profile is present.
 
-  Delegates to the meeting-management, poll-voting or scheduling-flow mount
+  Delegates to the meeting-management, series, poll-voting or scheduling-flow mount
   depending on the live action and params. Accepts `delegate_fn` — a
   `(theme_id, function, args -> result)` function — for delegating
   scheduling-flow mounts to the theme module.
@@ -39,6 +51,9 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
     cond do
       action in [:reschedule, :cancel, :cancel_confirmed] && params["meeting_uid"] ->
         mount_meeting_management(profile, params, socket, action)
+
+      action == :series && params["series_uid"] ->
+        mount_series(profile, params, socket)
 
       action == :poll_voting && params["token"] ->
         mount_poll_voting(profile, params, socket)
@@ -63,8 +78,9 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
     end
   end
 
-  # A cancel or reschedule link under a username nobody holds any more: the
-  # host has since renamed themselves. The uid names the meeting, so send the
+  # A cancel, reschedule or series link under a username nobody holds any
+  # more: the host has since renamed themselves. The uid names the meeting
+  # (or the series), so send the
   # visitor to the host's current page for it. A username someone else has
   # since claimed is handled by `meeting_not_found/4` instead, after that
   # host's scoped lookup has found nothing of theirs.
@@ -72,6 +88,10 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
        when is_binary(username) and is_binary(uid) and
               action in [:reschedule, :cancel, :cancel_confirmed],
        do: MeetingLinks.current_path(uid, action)
+
+  defp renamed_host_meeting_path(%{"username" => username, "series_uid" => uid}, :series)
+       when is_binary(username) and is_binary(uid),
+       do: MeetingLinks.current_series_path(uid)
 
   defp renamed_host_meeting_path(_params, _action), do: {:error, :not_found}
 
@@ -160,20 +180,61 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
       {:error, :not_found} ->
         {:ok, meeting_not_found(socket, profile, meeting_uid, action)}
 
+      # The host's request for a new time lapsed unanswered: nothing is
+      # booked, so the visitor is sent to the booking page to book afresh.
+      {:error, {_refused, :request_lapsed} = reason} ->
+        {:ok,
+         socket
+         |> LiveView.put_flash(:error, refusal_message(reason))
+         |> LiveView.redirect(to: ~p"/#{profile.username}")}
+
       {:error, reason} ->
         {:ok,
          socket
          |> LiveView.put_flash(:error, refusal_message(reason))
-         |> LiveView.redirect(to: ~p"/")}
+         |> LiveView.redirect(to: ~p"/#{profile.username}")}
     end
   end
 
-  # A meeting's pages speak the language the attendee booked in, unless the
-  # visitor picked another (`?locale=`, the language switcher's): the emailed
-  # links carry no locale, and the attendee may open them anywhere
-  # (`OrganizerHelpers.follow_booked_language/2`).
-  defp follow_attendee_language(socket, profile, meeting) do
-    socket = OrganizerHelpers.follow_booked_language(socket, meeting.attendee_locale)
+  # The attendee's page for a whole series. Not found, and a series of
+  # another host's, are treated as a meeting's uid is.
+  @spec mount_series(map(), map(), Phoenix.LiveView.Socket.t()) ::
+          {:ok, Phoenix.LiveView.Socket.t()}
+  defp mount_series(profile, params, socket) do
+    case SeriesManagement.load(params["series_uid"], profile) do
+      {:ok, series} ->
+        {socket, profile} = follow_attendee_language(socket, profile, series)
+
+        socket =
+          socket
+          |> assign(:organizer_profile, profile)
+          |> SeriesManagement.assign_series(series)
+          |> assign(:loading, false)
+          |> assign(:has_theme, true)
+
+        # A series booked through a booking page is managed in its look.
+        profile =
+          case socket.assigns.series_sessions do
+            [%{meeting: meeting} | _rest] -> BookingPages.for_meeting(profile, meeting)
+            [] -> profile
+          end
+
+        {:ok, socket |> assign(:organizer_profile, profile) |> assign_page_theme(profile, params)}
+
+      {:redirect, path} ->
+        {:ok, LiveView.redirect(socket, to: path)}
+
+      {:error, :not_found} ->
+        {:ok, SeriesManagement.not_found_redirect(socket, profile)}
+    end
+  end
+
+  # A meeting's pages, and a series', speak the language the attendee booked
+  # in, unless the visitor picked another (`?locale=`, the language
+  # switcher's): the emailed links carry no locale, and the attendee may open
+  # them anywhere (`OrganizerHelpers.follow_booked_language/2`).
+  defp follow_attendee_language(socket, profile, %{attendee_locale: booked}) do
+    socket = OrganizerHelpers.follow_booked_language(socket, booked)
     {socket, socket.assigns[:organizer_profile] || profile}
   end
 
@@ -195,27 +256,29 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
     case MeetingLinks.current_path(meeting_uid, action) do
       {:ok, path} ->
         if String.starts_with?(path, "/#{profile.username}/"),
-          do: meeting_not_found_redirect(socket),
+          do: meeting_not_found_redirect(socket, profile),
           else: LiveView.redirect(socket, to: path)
 
       {:error, :not_found} ->
-        meeting_not_found_redirect(socket)
+        meeting_not_found_redirect(socket, profile)
     end
   end
 
-  defp meeting_not_found_redirect(socket) do
+  # To the booking page of the host the link names: "/" would put a guest
+  # on the sign-in page.
+  defp meeting_not_found_redirect(socket, profile) do
     socket
     |> LiveView.put_flash(:error, BookingErrorMessage.message(:meeting_not_found))
-    |> LiveView.redirect(to: ~p"/")
+    |> LiveView.redirect(to: ~p"/#{profile.username}")
   end
 
   # Mounts the public poll voting page for a known organizer profile.
   #
   # Applies the same public-readiness gate as the scheduling flow, then loads the
   # poll by its public token. A missing token, or one whose poll belongs to a
-  # different host than the resolved username, redirects to `/` exactly as a failed
-  # meeting-management load does — a poll must never render under the wrong host's
-  # theme.
+  # different host than the resolved username, redirects to that username's booking
+  # page exactly as a failed meeting-management load does: a poll must never render
+  # under the wrong host's theme.
   @spec mount_poll_voting(map(), map(), Phoenix.LiveView.Socket.t()) ::
           {:ok, Phoenix.LiveView.Socket.t()}
   defp mount_poll_voting(profile, params, socket) do
@@ -251,12 +314,23 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
 
   # Private
 
+  # A report made from a poll's page names the poll, so the operator can tell
+  # which of the host's pages it is about.
+  defp assign_poll_report_link(socket, profile, poll) do
+    links = socket.assigns[:legal_links] || Profiles.public_legal_links(profile)
+    report_url = links.report_url && AbuseReports.report_url(profile, poll: poll.token)
+    assign(socket, :legal_links, %{links | report_url: report_url})
+  end
+
   defp load_and_mount_poll(profile, params, socket) do
     case Polls.get_poll_for_voting(params["token"]) do
       {:ok, %{user_id: user_id} = poll} when user_id == profile.user_id ->
         case prepare_theme_context(profile, params, socket) do
           {:ok, _context, socket} ->
-            {:ok, PollVoting.assign_poll_state(socket, poll, params)}
+            {:ok,
+             socket
+             |> PollVoting.assign_poll_state(poll, params)
+             |> assign_poll_report_link(profile, poll)}
 
           {:error, error_socket} ->
             {:ok, error_socket}
@@ -266,7 +340,7 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
         {:ok,
          socket
          |> LiveView.put_flash(:error, dgettext("booking", "Poll not found"))
-         |> LiveView.redirect(to: ~p"/")}
+         |> LiveView.redirect(to: ~p"/#{profile.username}")}
     end
   end
 
@@ -314,12 +388,18 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
       |> assign(:booking_window_days, OrganizerHelpers.booking_window_days(profile))
       |> assign(:meeting, meeting)
       |> assign(:meeting_uid, meeting_uid)
+      |> assign(:booking_path, PathHandlers.meeting_booking_path(profile, meeting))
       |> assign(:loading, false)
       |> assign(:has_theme, true)
+      |> assign_page_theme(profile, params)
 
-    # The booking pages' resolution: `?theme=`, then the organiser's theme,
-    # each only when the catalogue knows it, then the default. The page, its
-    # stylesheet and its customisation all follow the one answer.
+    MeetingManagement.assign_action_specific_data(socket, action, meeting, params)
+  end
+
+  # The booking pages' resolution: `?theme=`, then the organiser's theme,
+  # each only when the catalogue knows it, then the default. The page, its
+  # stylesheet and its customisation all follow the one answer.
+  defp assign_page_theme(socket, profile, params) do
     {socket, theme_id} =
       case Context.from_params(params, profile) do
         %Context{} = context ->
@@ -330,7 +410,6 @@ defmodule TymeslotWeb.Themes.Core.MountHelpers do
           {assign(socket, :theme_id, theme_id), theme_id}
       end
 
-    socket = MeetingManagement.assign_action_specific_data(socket, action, meeting, params)
     ThemeCustomizationHelpers.assign_theme_customization(socket, profile, theme_id)
   end
 end

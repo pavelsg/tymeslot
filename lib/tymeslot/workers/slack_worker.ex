@@ -17,7 +17,7 @@ defmodule Tymeslot.Workers.SlackWorker do
   attempt, which is `max_attempts`: a snooze costs the job no attempt, so it
   always gets its full budget of real ones.
 
-  The post is claimed through `Tymeslot.Workers.DeliveryClaims` before it is
+  The post is claimed through `Tymeslot.Jobs.DeliveryClaims` before it is
   sent, so a job the Oban lifeline rescues after the message reached Slack
   does not post it to the channel a second time. Only a successful post keeps
   the claim; every retry, snooze and discard path above releases it.
@@ -33,10 +33,11 @@ defmodule Tymeslot.Workers.SlackWorker do
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Notifications.Recipients
+  alias Tymeslot.Notifications.Telemetry
   alias Tymeslot.Slack
   alias Tymeslot.Slack.{API, MessageBuilder, SlackIntegrationSchema, SlackQueries}
-  alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.MeetingNotificationJob
   alias Tymeslot.Workers.RetryHelpers
 
@@ -59,17 +60,21 @@ defmodule Tymeslot.Workers.SlackWorker do
         reason in @auto_disable_errors
 
   @impl Oban.Worker
-  def perform(
-        %Oban.Job{
-          args:
-            %{
-              "integration_id" => integration_id,
-              "event_type" => event_type,
-              "meeting_id" => meeting_id
-            } = args,
-          attempt: attempt
-        } = job
-      ) do
+  def perform(%Oban.Job{args: args} = job) do
+    Telemetry.track_automation_delivery(job, :slack, args["event_type"], fn -> run(job) end)
+  end
+
+  defp run(
+         %Oban.Job{
+           args:
+             %{
+               "integration_id" => integration_id,
+               "event_type" => event_type,
+               "meeting_id" => meeting_id
+             } = args,
+           attempt: attempt
+         } = job
+       ) do
     Logger.metadata(job_id: job.id, attempt: attempt)
 
     with {:ok, integration} <- SlackQueries.get_integration(integration_id),
@@ -78,7 +83,7 @@ defmodule Tymeslot.Workers.SlackWorker do
          :ok <- check_active(integration),
          {:ok, meeting} <- MeetingNotificationJob.load_meeting(meeting_id, args["participant_id"]) do
       timezone = Recipients.get_organizer_timezone(meeting)
-      blocks = MessageBuilder.build_blocks(event_type, meeting, timezone)
+      blocks = MessageBuilder.build_blocks(event_type, meeting, timezone, args["series"])
 
       DeliveryClaims.once(job, "slack_message", fn ->
         result = deliver(integration, blocks)
@@ -93,7 +98,7 @@ defmodule Tymeslot.Workers.SlackWorker do
     end
   end
 
-  def perform(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
+  defp run(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
     Logger.metadata(job_id: job_id, attempt: attempt)
 
     Logger.error("SlackWorker job missing required parameters",
@@ -107,22 +112,33 @@ defmodule Tymeslot.Workers.SlackWorker do
   Schedules a message for a meeting event.
 
   `participant_id` names the seat of a group meeting the event is about (see
-  `Tymeslot.Meetings.SeatView`); the message then names that seat's
-  participant. Each seat is its own message, so it is part of the uniqueness
-  key; a solo meeting passes `nil`, which is stored and keyed as well, so a
-  seat's message and the meeting's own are never taken for duplicates (see
+  `Tymeslot.Meetings.SeatView`), or is `nil` for a solo meeting; the seat is
+  part of the uniqueness key (see
   `Tymeslot.Workers.MeetingNotificationJob.schedule/5`).
+
+  `series` is the event's `series` object
+  (`Tymeslot.BookingSeries.Automation`), stored with the job for the
+  message of a series event.
   """
-  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil) ::
+  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil, map() | nil) ::
           :ok | {:error, term()}
-  def schedule_delivery(integration_id, event_type, meeting_id, participant_id \\ nil) do
+  def schedule_delivery(
+        integration_id,
+        event_type,
+        meeting_id,
+        participant_id \\ nil,
+        series \\ nil
+      ) do
     MeetingNotificationJob.schedule(
       __MODULE__,
-      %{
-        "integration_id" => integration_id,
-        "event_type" => event_type,
-        "meeting_id" => meeting_id
-      },
+      put_series(
+        %{
+          "integration_id" => integration_id,
+          "event_type" => event_type,
+          "meeting_id" => meeting_id
+        },
+        series
+      ),
       participant_id,
       [:integration_id, :event_type, :meeting_id],
       queue: :slack_messages
@@ -131,6 +147,11 @@ defmodule Tymeslot.Workers.SlackWorker do
 
   @impl Oban.Worker
   defdelegate backoff(job), to: MeetingNotificationJob, as: :chat_backoff
+
+  # The event's `series` object (`Tymeslot.BookingSeries.Automation`), which
+  # a series event's message counts its sessions from.
+  defp put_series(args, nil), do: args
+  defp put_series(args, series) when is_map(series), do: Map.put(args, "series", series)
 
   # ============================================================================
   # Private helpers

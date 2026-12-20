@@ -15,7 +15,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCrudJourneyTest do
   below. The Telegram API itself is mocked at the HTTP boundary.
   """
 
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :telegram
   @moduletag :automation
@@ -45,7 +45,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCrudJourneyTest do
     user = create_user_fixture()
     {:ok, user} = OnboardingQueries.mark_onboarding_complete(user)
 
-    ConfigTestHelpers.setup_config(:tymeslot,
+    ConfigTestHelpers.with_scoped_config(:tymeslot,
       telegram_notifications_allowed: true,
       telegram_shared_bot: false,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
@@ -172,6 +172,19 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCrudJourneyTest do
       blur_field(view, "bot_token", @bot_token)
 
       assert has_element?(view, "#telegram-form button[type=submit]:not([disabled])")
+    end
+
+    test "ticking Meeting Created ticks Series Booked too", %{conn: conn} do
+      view = open_telegram_tab(conn)
+      open_create_form(view)
+
+      refute has_element?(view, ~s(#telegram-form input[value="meeting.series_created"][checked]))
+
+      view
+      |> element(~s(#telegram-form input[type=checkbox][value="meeting.created"]))
+      |> render_click()
+
+      assert has_element?(view, ~s(#telegram-form input[value="meeting.series_created"][checked]))
     end
 
     test "a submission with no events selected is rejected", %{conn: conn, user: user} do
@@ -302,7 +315,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCrudJourneyTest do
     # chat id field, but a LiveView event carries whatever params the client
     # sends, so these submissions forge one.
     setup do
-      ConfigTestHelpers.setup_config(:tymeslot, telegram_shared_bot: true)
+      ConfigTestHelpers.with_scoped_config(:tymeslot, telegram_shared_bot: true)
       :ok
     end
 
@@ -399,7 +412,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCrudJourneyTest do
       conn: conn,
       user: user
     } do
-      ConfigTestHelpers.setup_config(:tymeslot, telegram_shared_bot: true)
+      ConfigTestHelpers.with_scoped_config(:tymeslot, telegram_shared_bot: true)
 
       integration =
         insert(:telegram_integration,

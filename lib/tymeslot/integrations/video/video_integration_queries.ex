@@ -39,21 +39,6 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationQueries do
   defp exclude_deleted(query), do: where(query, [v], is_nil(v.deleted_at))
 
   @doc """
-  Gets all active video integrations across all users.
-  Used for health checks and monitoring.
-
-  Credentials are deliberately left encrypted: the sweep only needs the id,
-  user, provider and base URL, and decrypting every row would let a single
-  row that no longer decrypts abort the whole listing.
-  """
-  @spec list_all_active() :: list(VideoIntegrationSchema.t())
-  def list_all_active do
-    active_query()
-    |> order_by([v], asc: v.name)
-    |> Repo.all()
-  end
-
-  @doc """
   The query for every active integration across all users: switched on and
   not disconnected. For other queries modules to join against.
   """
@@ -112,19 +97,9 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationQueries do
   WARNING: This function does not check user authorization.
   Use get_for_user/2 instead for secure access.
 
-  Returns:
-
-    * `{:ok, integration}` — found and credentials readable
-    * `{:error, :not_found}` — no row with that ID
-    * `{:error, :requires_reencryption, integration}` — found but one or more
-      encrypted credentials cannot be decrypted with the current keyring (e.g.
-      after SECRET_KEY_BASE rotation). The raw integration (without decrypted
-      virtual fields) is included so callers can flag `needs_reauth` without
-      needing to re-query.
-
-  Callers must add a `{:error, :requires_reencryption, integration}` clause and
-  route to `Tymeslot.Integrations.Video.handle_reauth_required/1` (for background
-  workers) or surface a reconnect prompt (for the web layer).
+  Returns the same results as `get_for_user/2`, which describes the
+  `{:error, :requires_reencryption, integration}` case callers must handle,
+  except that `{:error, :not_found}` means no row with that ID.
   """
   @spec get(integer()) ::
           {:ok, VideoIntegrationSchema.t()}
@@ -150,8 +125,9 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationQueries do
       virtual fields) is included so callers can flag `needs_reauth` without
       needing to re-query.
 
-  Callers must add a `{:error, :requires_reencryption, integration}` clause and
-  route to `Tymeslot.Integrations.Video.handle_reauth_required/1` (for background
+  Callers must handle the `{:error, :requires_reencryption, integration}`
+  clause as well as `{:ok, _}` and `{:error, :not_found}`, and route it to
+  `Tymeslot.Workers.ReauthOutcome.handle_reauth_required/2` (for background
   workers) or surface a reconnect prompt (for the web layer).
   """
   @spec get_for_user(integer(), integer()) ::
@@ -289,6 +265,19 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationQueries do
 
   defp except_integration(query, nil), do: query
   defp except_integration(query, id), do: where(query, [v], v.id != ^id)
+
+  @doc """
+  Counts the user's video integrations, active or not. Soft-deleted rows are
+  left out: they await purge by the disconnect worker and are already gone
+  from the user's point of view.
+  """
+  @spec count_for_user(pos_integer()) :: non_neg_integer()
+  def count_for_user(user_id) do
+    VideoIntegrationSchema
+    |> exclude_deleted()
+    |> where([v], v.user_id == ^user_id)
+    |> Repo.aggregate(:count)
+  end
 
   @doc """
   Creates a new video integration.

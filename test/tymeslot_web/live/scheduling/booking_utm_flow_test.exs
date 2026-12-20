@@ -10,36 +10,33 @@ defmodule TymeslotWeb.Live.Scheduling.BookingUtmFlowTest do
   the page view event would carry the UTMs but the meeting row would not.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :integration
   @moduletag :scheduling
   @moduletag :live
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.BookingTestHelpers
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes.Slugs
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.TestMocks
 
   setup :verify_on_exit!
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
     # Disable reCAPTCHA so the booking form can be submitted without a
     # token. The branches under test (params threading + persistence)
     # are orthogonal to the security gate.
-    old_cfg = Application.get_env(:tymeslot, :recaptcha, [])
-    Application.put_env(:tymeslot, :recaptcha, Keyword.put(old_cfg, :booking_enabled, false))
-    on_exit(fn -> Application.put_env(:tymeslot, :recaptcha, old_cfg) end)
+    old_cfg = AppEnv.get_env(:tymeslot, :captcha, [])
+    with_scoped_config(:tymeslot, :captcha, Keyword.put(old_cfg, :booking_enabled, false))
 
     TestMocks.setup_all_mocks()
 
@@ -91,7 +88,7 @@ defmodule TymeslotWeb.Live.Scheduling.BookingUtmFlowTest do
   # `:x_headers` connect_info propagation that LiveView's test helpers do not
   # provide for request headers set via `put_req_header/3`. The host-parsing
   # half is unit-tested in `Tymeslot.Analytics.UtmExtractorTest`. Full HTTP
-  # coverage would require a Wallaby/browser-driven test.
+  # coverage would require a browser test.
 
   @tag :capture_log
   test "UTM and tracking params from the landing URL persist on the created meeting", %{
@@ -170,8 +167,7 @@ defmodule TymeslotWeb.Live.Scheduling.BookingUtmFlowTest do
     profile: profile,
     meeting_type: meeting_type
   } do
-    Application.put_env(:tymeslot, :booking_analytics_enabled, false)
-    on_exit(fn -> Application.put_env(:tymeslot, :booking_analytics_enabled, true) end)
+    with_scoped_config(:tymeslot, :booking_analytics_enabled, false)
 
     conn = put_req_header(conn, "user-agent", "Mozilla/5.0 (Macintosh) Chrome/126.0.0.0")
 

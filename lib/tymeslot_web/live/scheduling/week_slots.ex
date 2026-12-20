@@ -37,6 +37,8 @@ defmodule TymeslotWeb.Live.Scheduling.WeekSlots do
   alias TymeslotWeb.Components.MeetingUtils
   alias TymeslotWeb.Live.Scheduling.AvailabilityHelpers
   alias TymeslotWeb.Live.Scheduling.Handlers.SlotFetchingHandlerComponent
+  alias TymeslotWeb.Live.Scheduling.SlotReads
+  alias TymeslotWeb.Live.Scheduling.Telemetry
 
   require Logger
 
@@ -150,6 +152,7 @@ defmodule TymeslotWeb.Live.Scheduling.WeekSlots do
   def handle_async({:week_slots, week_start}, result, socket) do
     if socket.assigns[:week_slots_loading] == true and
          week_start == socket.assigns[:week_slots_start] do
+      report(socket, result)
       {:noreply, apply_result(socket, result)}
     else
       {:noreply, socket}
@@ -157,6 +160,13 @@ defmodule TymeslotWeb.Live.Scheduling.WeekSlots do
   end
 
   def handle_async(_name, _result, _socket), do: :unhandled
+
+  # A week the visitor is shown, or its failure; a cancelled fetch is neither.
+  defp report(socket, {:ok, outcome}), do: Telemetry.slots_loaded(socket, :week, outcome)
+  defp report(_socket, {:exit, {:shutdown, :cancel}}), do: :ok
+
+  defp report(socket, {:exit, reason}),
+    do: Telemetry.slots_loaded(socket, :week, {:error, reason})
 
   defp apply_result(socket, {:ok, {:ok, week_slots}}),
     do: assign(socket, week_slots: week_slots, week_slots_loading: false, week_slots_error: nil)
@@ -169,7 +179,10 @@ defmodule TymeslotWeb.Live.Scheduling.WeekSlots do
   # itself is in the log for whoever can act on it.
   defp failed(socket, reason) do
     Logger.warning("Week slot fetch failed", reason: LogFormat.reason(reason))
+    show_error(socket, reason)
+  end
 
+  defp show_error(socket, reason) do
     assign(socket,
       week_slots_loading: false,
       week_slots_error: SlotFetchingHandlerComponent.slot_fetch_error_message(socket, reason)
@@ -186,18 +199,32 @@ defmodule TymeslotWeb.Live.Scheduling.WeekSlots do
     week_end = Date.add(week_start, 6)
     kept = if previous == week_start, do: socket.assigns[:week_slots] || %{}, else: %{}
 
-    socket
-    |> cancel_previous(previous)
-    |> assign(
-      week_slots: kept,
-      week_slots_start: week_start,
-      week_slots_loading: true,
-      week_slots_error: nil
-    )
-    |> start_async(
-      {:week_slots, week_start},
-      Tasks.with_context(fn -> Offer.slots_for_range(request, week_start, week_end, duration) end)
-    )
+    socket =
+      socket
+      |> cancel_previous(previous)
+      |> assign(
+        week_slots: kept,
+        week_slots_start: week_start,
+        week_slots_loading: true,
+        week_slots_error: nil
+      )
+
+    case SlotReads.charge(socket, :week) do
+      {:ok, socket} ->
+        start_async(
+          socket,
+          {:week_slots, week_start},
+          Tasks.with_context(fn ->
+            Offer.slots_for_range(request, week_start, week_end, duration)
+          end)
+        )
+
+      # The week kept on screen may answer an earlier timezone or length, so
+      # a refused read leaves none to pick from.
+      {:error, socket} ->
+        Telemetry.slots_loaded(socket, :week, {:error, :rate_limited})
+        socket |> assign(week_slots: %{}) |> show_error(:rate_limited)
+    end
   end
 
   defp cancel_previous(socket, nil), do: socket

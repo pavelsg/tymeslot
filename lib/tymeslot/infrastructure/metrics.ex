@@ -60,9 +60,8 @@ defmodule Tymeslot.Infrastructure.Metrics do
   end
 
   # An operation that returns {:error, _} failed just as surely as one that
-  # raised. Recording it as a success overstated the calendar success rate and
-  # meant the "Calendar operation failed" line never fired for the ordinary
-  # case where a provider call returns an error tuple.
+  # raised, so it is recorded as an error and logged as a failed calendar
+  # operation.
   defp result_status({:error, reason}), do: %{status: :error, error: LogFormat.reason(reason)}
   defp result_status(_result), do: %{status: :success}
 
@@ -86,18 +85,18 @@ defmodule Tymeslot.Infrastructure.Metrics do
   Tracks circuit breaker state changes.
 
   `detail` is merged into the event metadata; a transition to `:open`
-  carries the breaker's `:failure_count` and `:last_error` there.
+  carries the breaker's `:failure_count` and `:last_error` there, and every
+  breaker its `:kind` and `:provider` labels (`:other` for a breaker started
+  without them), which are what a metric groups the transitions by.
   """
   @spec track_circuit_breaker_state(any(), atom(), atom(), map()) :: :ok
   def track_circuit_breaker_state(breaker_name, old_state, new_state, detail \\ %{}) do
     :telemetry.execute(
       [:tymeslot, :circuit_breaker, :state_change],
       %{},
-      Map.merge(detail, %{
-        breaker: breaker_name,
-        old_state: old_state,
-        new_state: new_state
-      })
+      %{kind: :other, provider: :other}
+      |> Map.merge(detail)
+      |> Map.merge(%{breaker: breaker_name, old_state: old_state, new_state: new_state})
     )
   end
 
@@ -183,8 +182,11 @@ defmodule Tymeslot.Infrastructure.Metrics do
            optional(:breaker) => any(),
            optional(:old_state) => atom(),
            optional(:new_state) => atom(),
+           optional(:kind) => atom(),
+           optional(:provider) => atom(),
            optional(:failure_count) => non_neg_integer(),
-           optional(:last_error) => String.t() | nil
+           optional(:last_error) => String.t() | nil,
+           optional(:incident_started_at) => DateTime.t() | nil
          }
 
   @typep parser_measurements :: %{
@@ -346,14 +348,16 @@ defmodule Tymeslot.Infrastructure.Metrics do
   # Runs in the breaker's own process, which every caller of the provider
   # asks for permission with a short timeout, so the alert (an Oban insert
   # when alert emails are on) is sent from a task rather than here. Deduplicated
-  # per breaker and clock hour (`AlertTypes.dedup_key/2`), so a breaker
-  # flapping open and half-open alerts once an hour at most.
+  # per breaker and incident (`AlertTypes.dedup_key/2`), so a breaker
+  # flapping open and half-open through a long outage alerts once every 12
+  # hours at most.
   defp alert_breaker_open(metadata) do
     context = %{
       breaker: breaker_label(metadata[:breaker]),
       old_state: metadata[:old_state],
       failure_count: metadata[:failure_count],
       last_error: metadata[:last_error],
+      incident_started_at: iso8601(metadata[:incident_started_at]),
       opened_at: DateTime.to_iso8601(DateTime.utc_now())
     }
 
@@ -368,6 +372,9 @@ defmodule Tymeslot.Infrastructure.Metrics do
     # is still logged above.
     :exit, _reason -> :ok
   end
+
+  defp iso8601(%DateTime{} = at), do: DateTime.to_iso8601(at)
+  defp iso8601(nil), do: nil
 
   # Statically supervised breakers are named by an atom; per-host breakers
   # by their registry key, which names the provider and host.

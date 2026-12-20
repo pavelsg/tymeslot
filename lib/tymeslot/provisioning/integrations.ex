@@ -7,7 +7,7 @@ defmodule Tymeslot.Provisioning.Integrations do
   alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.{Settings, SettingsQueries, UserSmtpSettingsSchema}
+  alias Tymeslot.EmailSending.{SendingIdentityQueries, SendingIdentitySchema, Settings}
 
   alias Tymeslot.Integrations.Calendar.{
     CalendarIntegrationQueries,
@@ -17,35 +17,37 @@ defmodule Tymeslot.Provisioning.Integrations do
   }
 
   alias Tymeslot.Integrations.Calendar.CalDAV.Provider
-  alias Tymeslot.Security.Encryption
-  alias Tymeslot.Security.FieldValidators.IntegrationNameValidator
+  alias Tymeslot.Integrations.Shared.IntegrationNameValidator
   alias Tymeslot.Security.InputProcessor
 
   # The native plain-text sanitizer emits a security event above this byte
   # ceiling. Refuse operator input before reaching that webhook-enabled path.
   @max_native_input_bytes 1_000_000
 
-  @doc "Checks the supplied SMTP fields and any credentials the candidate will retain."
+  @doc """
+  Checks the supplied SMTP fields, retained credentials and deployment setting.
+  Apply must also check owner access, since a configured feature checker can
+  have side effects and a new owner has no ID during preflight.
+  """
   @spec smtp(UserSchema.t() | nil, map()) :: :ok | {:error, atom()}
   def smtp(_user, %{"enabled" => false} = attrs) when map_size(attrs) == 1, do: :ok
 
   def smtp(user, attrs) do
     cond do
-      not EmailSending.enabled?() -> {:error, :smtp_feature_disabled}
+      not EmailSending.deployment_enabled?() -> {:error, :smtp_feature_disabled}
       user && is_nil(user.verified_at) -> {:error, :smtp_test_failed}
       true -> smtp_candidate(user, attrs)
     end
   end
 
   defp smtp_candidate(user, attrs) do
-    saved = user && SettingsQueries.get_for_user(user.id)
-    settings = saved || %UserSmtpSettingsSchema{}
+    saved = user && SendingIdentityQueries.get_for_user(user.id)
+    settings = saved || %SendingIdentitySchema{}
     params = Settings.with_security_port(attrs)
-    candidate = UserSmtpSettingsSchema.changeset(settings, params)
+    candidate = SendingIdentitySchema.changeset(settings, params)
 
     if candidate.valid? and supplied_credentials_valid?(attrs) and
-         readable?(candidate, :username, settings.username_encrypted) and
-         readable?(candidate, :password, settings.password_encrypted),
+         readable?(candidate, :username) and readable?(candidate, :password),
        do: :ok,
        else: {:error, :invalid_manifest}
   end
@@ -58,12 +60,12 @@ defmodule Tymeslot.Provisioning.Integrations do
     end)
   end
 
-  defp readable?(changeset, field, encrypted) do
+  defp readable?(changeset, field) do
     case Changeset.get_change(changeset, field) do
       nil ->
         match?(
           {:ok, value} when is_binary(value) and value != "",
-          Encryption.decrypt_with_status(encrypted)
+          SendingIdentitySchema.decrypt_credential(changeset.data, field)
         )
 
       _supplied ->

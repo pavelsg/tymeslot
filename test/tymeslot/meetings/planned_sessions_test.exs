@@ -5,10 +5,11 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
   do to a session that exists because it was planned.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :bookings
+  @moduletag :payments
   @moduletag :integration
 
   import Mox
@@ -16,19 +17,22 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
 
   alias Ecto.Changeset
   alias Ecto.UUID
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Bookings.{CancelSeat, Create, RescheduleSeat}
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.MeetingPayments.RefundQueries
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.BookingLimits.Checker
   alias Tymeslot.Meetings.GroupScheduling
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.PlannedSessions
+  alias Tymeslot.MeetingTypes
   alias Tymeslot.MeetingTypes.FixedDates
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Notifications.EmailHandlers
   alias Tymeslot.Repo
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.CalendarEventWorker
 
@@ -36,13 +40,12 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
 
   setup do
     TestMocks.setup_calendar_mocks()
-    AvailabilityCache.clear_all()
 
     stub(Tymeslot.CalendarMock, :get_events_for_range_fresh, fn _user_id, _start, _end ->
       {:ok, []}
     end)
 
-    user = insert(:user, email: "host@example.com", name: "Host")
+    user = insert(:user, email: "host-planned-sessions@example.com", name: "Host")
     # No availability schedule is opened: a fixed-date type is offered from
     # its sessions alone, so the schedule must never be why it works.
     profile = insert(:profile, user: user, timezone: "Etc/UTC")
@@ -116,6 +119,21 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
         worker: CalendarEventWorker,
         args: %{"action" => "create", "meeting_id" => session.id}
       )
+    end
+
+    test "a session the host plans is counted once, as a planned session", ctx do
+      ref = TelemetryCapture.attach([[:tymeslot, :meeting, :created_by_host]])
+
+      assert {:ok, _session} =
+               PlannedSessions.add(ctx.meeting_type, ctx.user.id, at(5, ~T[18:00:00]), [])
+
+      assert_received {[:tymeslot, :meeting, :created_by_host], ^ref, %{count: 1}, metadata}
+      assert metadata == %{via: :planned_session}
+
+      assert {:error, _reason} =
+               PlannedSessions.add(ctx.meeting_type, ctx.user.id, at(-1, ~T[18:00:00]), [])
+
+      refute_received {[:tymeslot, :meeting, :created_by_host], ^ref, _measurements, _metadata}
     end
 
     test "refuses a type without fixed dates, a start in the past and a bad deadline", ctx do
@@ -196,8 +214,8 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
 
       assert {:ok, _seat} = book(ctx, full, "one@example.com")
       assert {:ok, _seat} = book(ctx, full, "two@example.com")
-      AvailabilityCache.clear_all()
 
+      Cache.invalidate_for_user(ctx.user.id)
       assert offered(ctx, closing) == []
       assert offered(ctx, full) == []
     end
@@ -229,6 +247,70 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
 
       assert {:error, :slot_taken} = book(ctx, starts_at, "one@example.com")
       assert [%{status: :cancelled}] = Repo.all(MeetingSchema)
+    end
+  end
+
+  describe "the host cancelling a session someone paid a seat on" do
+    setup ctx do
+      session = plan!(ctx.meeting_type, at(5, ~T[18:00:00]))
+      participant = insert(:participant, meeting: session)
+      hold = insert(:seat_hold, meeting: session, status: :converted)
+
+      payment =
+        insert(:paid_booking_payment,
+          meeting_id: session.id,
+          participant_id: participant.id,
+          seat_hold_id: hold.id,
+          seat_payment: true,
+          amount_cents: 2000,
+          host_user_id: ctx.user.id
+        )
+
+      %{session: session, payment: payment}
+    end
+
+    test "refunds the seat in full", ctx do
+      assert {:ok, _cancelled} = PlannedSessions.cancel(ctx.session, ctx.user.id)
+
+      assert [%{amount_cents: 2000, source: :cancellation}] =
+               RefundQueries.list_for_payment(ctx.payment.id)
+    end
+
+    test "by deleting the type refunds the seat in full", ctx do
+      assert {:ok, _deleted} = MeetingTypes.delete_meeting_type(ctx.meeting_type)
+
+      assert Repo.get!(MeetingSchema, ctx.session.id).status == :cancelled
+
+      assert [%{amount_cents: 2000, source: :cancellation}] =
+               RefundQueries.list_for_payment(ctx.payment.id)
+    end
+  end
+
+  describe "the host cancelling a session, in the count of cancelled bookings" do
+    setup do
+      %{ref: TelemetryCapture.attach([[:tymeslot, :booking, :cancelled]])}
+    end
+
+    test "counts each seat booked on it", %{ref: ref} = ctx do
+      session = plan!(ctx.meeting_type, at(5, ~T[18:00:00]))
+      insert(:participant, meeting: session, email: "ada@example.com")
+      insert(:participant, meeting: session, email: "bob@example.com")
+
+      assert {:ok, _cancelled} = PlannedSessions.cancel(session, ctx.user.id)
+
+      for _seat <- 1..2 do
+        assert_received {[:tymeslot, :booking, :cancelled], ^ref, %{count: 1}, %{by: :host}}
+      end
+
+      refute_received {[:tymeslot, :booking, :cancelled], ^ref, _measurements, _metadata}
+    end
+
+    test "counts nothing for a session nobody signed up for", %{ref: ref} = ctx do
+      session = plan!(ctx.meeting_type, at(5, ~T[18:00:00]))
+
+      assert {:ok, %{status: :cancelled}} = PlannedSessions.cancel(session, ctx.user.id)
+
+      refute_received {[:tymeslot, :booking, :cancelled], ^ref, _measurements, _metadata}
     end
   end
 
@@ -364,13 +446,61 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
       insert(:participant, meeting: session, email: "ada@example.com")
       insert(:participant, meeting: session, email: "bob@example.com")
 
-      assert Meetings.count_bookings(ctx.user.id, DateTime.add(now, -7, :day), now) == 1
+      # The sign-ups are inserted after `now` was read, within the same second
+      # or the next, so the window runs a minute past it.
+      assert Meetings.count_bookings(
+               ctx.user.id,
+               DateTime.add(now, -7, :day),
+               DateTime.add(now, 1, :minute)
+             ) == 1
 
       assert Meetings.count_bookings(
                ctx.user.id,
                DateTime.add(planned_at, -1, :day),
                DateTime.add(planned_at, 1, :day)
              ) == 0
+    end
+  end
+
+  describe "a seat awaiting email verification in the analytics" do
+    setup ctx do
+      session = plan!(ctx.meeting_type, at(3, ~T[10:00:00]))
+      now = DateTime.utc_now(:second)
+
+      session
+      |> Changeset.change(inserted_at: DateTime.add(now, -10, :day))
+      |> Repo.update!()
+
+      %{session: session, now: now, window: {DateTime.add(now, -7, :day), now}}
+    end
+
+    test "is not a sign-up", ctx do
+      held(ctx.session, DateTime.add(ctx.now, -1, :day))
+
+      {from, to} = ctx.window
+      assert Meetings.count_bookings(ctx.user.id, from, to) == 0
+    end
+
+    test "held before the window does not move a later sign-up out of it", ctx do
+      held(ctx.session, DateTime.add(ctx.now, -9, :day))
+
+      insert(:participant,
+        meeting: ctx.session,
+        email: "bob@example.com",
+        inserted_at: DateTime.add(ctx.now, -1, :day)
+      )
+
+      {from, to} = ctx.window
+      assert Meetings.count_bookings(ctx.user.id, from, to) == 1
+    end
+
+    defp held(session, inserted_at) do
+      insert(:participant,
+        meeting: session,
+        email: "held@example.com",
+        inserted_at: inserted_at,
+        verification_deadline_at: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+      )
     end
   end
 
@@ -413,7 +543,7 @@ defmodule Tymeslot.Meetings.PlannedSessionsTest do
         status: :confirmed,
         organizer_user_id: ctx.user.id,
         organizer_name: "Host",
-        organizer_email: "host@example.com",
+        organizer_email: "host-planned-sessions@example.com",
         meeting_type_id: ctx.meeting_type.id
       }
 

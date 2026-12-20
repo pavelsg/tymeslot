@@ -1,27 +1,16 @@
 defmodule TymeslotWeb.DashboardExtensionsTest do
   use TymeslotWeb.LiveCase, async: false
   @moduletag :utils
+  @moduletag sync: [:app_env, :global_state]
 
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
   import Tymeslot.AuthTestHelpers
   import Tymeslot.Factory
 
-  alias Tymeslot.Infrastructure.DashboardCache
   alias TymeslotWeb.Components.CoreComponents.Heroicons
 
-  setup_all do
-    case Process.whereis(DashboardCache) do
-      nil -> start_supervised!(DashboardCache)
-      _pid -> :ok
-    end
-
-    :ok
-  end
-
   setup %{conn: conn} do
-    DashboardCache.clear_all()
-
     user = insert(:user, onboarding_completed_at: DateTime.utc_now())
 
     _profile =

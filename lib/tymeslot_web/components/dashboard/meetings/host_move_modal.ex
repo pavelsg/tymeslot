@@ -6,8 +6,9 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.HostMoveModal do
   Such a meeting has no booker to ask for a new time, so the dashboard's
   Reschedule opens this instead of the reschedule request. The time is read
   in the host's timezone and the meeting keeps its length. On a move, or when
-  the host closes it, it tells the owning `BookingsManagementComponent`
-  (`host_move: :moved | :closed`).
+  the host closes it, it tells the component that owns it (`parent_module`
+  and `parent_id`: the Meetings page's `BookingsManagementComponent` or the
+  calendar's `CalendarSurface`) with `host_move: :moved | :closed`.
 
   A move counts against the host's `:dashboard_reschedule` rate limit, the
   bucket the dashboard's other moves and reschedule requests share.
@@ -85,7 +86,7 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.HostMoveModal do
         <:footer>
           <div class="flex justify-end gap-3">
             <.action_button variant={:secondary} phx-click={JS.push("close", target: @myself)}>
-              {dgettext("common", "Cancel")}
+              {dgettext("dashboard_common", "Cancel")}
             </.action_button>
             <.action_button type="submit" form={"#{@id}-form"} data-testid="host-move-submit">
               {dgettext("dashboard_bookings", "Move meeting")}
@@ -140,8 +141,14 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.HostMoveModal do
   defp error_message(:same_time),
     do: dgettext("dashboard_bookings", "The meeting is already at that time.")
 
+  # The clash may be with a booking the host cannot see (one awaiting its
+  # attendee's email verification or payment), so it never claims one is there.
   defp error_message(:slot_taken),
-    do: dgettext("dashboard_bookings", "You already have a meeting at that time.")
+    do:
+      dgettext(
+        "dashboard_bookings",
+        "This time is no longer available. Please choose another time."
+      )
 
   defp error_message(:time_off),
     do:

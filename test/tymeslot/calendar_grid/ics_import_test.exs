@@ -6,7 +6,7 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
   adds on top (availability dropped, the calendar synced).
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -15,9 +15,9 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
   import Mox
   import Tymeslot.Factory
 
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.CalendarGrid
   alias Tymeslot.CalendarGrid.IcsImport
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.Utils.EventValidator
   alias Tymeslot.Workers.SyncCalDavCalendarWorker
@@ -236,12 +236,12 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
                plan.events
     end
 
-    test "rejects a file with more events than one import writes" do
+    test "sums up a file with more events than one import writes instead of planning it" do
       events =
         for n <- 0..IcsImport.max_events(),
             do: timed("e#{n}@x", "E#{n}", "20261105T090000Z", "20261105T100000Z")
 
-      assert IcsImport.plan(ics(events)) == {:error, :too_many_events}
+      assert {:error, {:too_many_events, %{events: 1_001}}} = IcsImport.plan(ics(events))
     end
   end
 
@@ -566,9 +566,8 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
     end
 
     test "drops the user's cached availability and syncs the calendar", ctx do
-      AvailabilityCache.clear_all()
-      key = AvailabilityCache.booking_window_events_key(ctx.user.id)
-      :ok = AvailabilityCache.put(key, :cached)
+      key = Cache.booking_window_events_key(ctx.user.id)
+      :ok = Cache.put(key, :cached)
 
       expect(Tymeslot.CalendarMock, :create_event, fn data, _context ->
         {:ok, CreatedEvent.new(data.uid)}
@@ -577,7 +576,7 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
       assert {:ok, %{created: 1}} =
                CalendarGrid.import_ics(ctx.user.id, ctx.integration.id, nil, ctx.plan)
 
-      assert AvailabilityCache.get_or_compute(key, fn -> :recomputed end) == :recomputed
+      assert Cache.get_or_compute(key, fn -> :recomputed end) == :recomputed
 
       assert_enqueued(
         worker: SyncCalDavCalendarWorker,

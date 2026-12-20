@@ -8,17 +8,22 @@ defmodule Tymeslot.Integrations.Calendar.Management do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Availability
+  alias Tymeslot.Integrations.Calendar.CalendarIntegrationActivationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Defaults
   alias Tymeslot.Integrations.Calendar.Discovery
+  alias Tymeslot.Integrations.Calendar.IntegrationLookup
+  alias Tymeslot.Integrations.Calendar.IntegrationWrites
   alias Tymeslot.Integrations.Calendar.Preferences
   alias Tymeslot.Integrations.Calendar.PrimaryElection
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver
-  alias Tymeslot.Integrations.HealthCheck
+  alias Tymeslot.Integrations.HealthCheck.UserRecovery
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Integrations.Telemetry
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
   require Logger
@@ -42,74 +47,32 @@ defmodule Tymeslot.Integrations.Calendar.Management do
 
   @doc """
   Lists the user's active calendar integrations whose credentials can be read,
-  decrypted.
-
-  An integration whose credentials no longer decrypt is left out and flagged
-  for reconnection; see `partition_active_calendar_integrations/1`.
+  decrypted; see `IntegrationLookup.list_active_calendar_integrations/1`.
   """
   @spec list_active_calendar_integrations(user_id()) :: [CalendarIntegrationSchema.t()]
-  def list_active_calendar_integrations(user_id) do
-    {readable, _unreadable} = partition_active_calendar_integrations(user_id)
-    readable
-  end
-
-  @doc """
-  Splits the user's active calendar integrations into those whose credentials
-  can be read, decrypted, and those whose credentials no longer decrypt (a
-  changed key, a corrupt row), as stored.
-
-  Each unreadable integration not already awaiting reconnection is flagged for
-  it, which also tells the owner. The caller decides what an unreadable one
-  means: the availability check treats it as a calendar it could not read.
-  """
-  @spec partition_active_calendar_integrations(user_id()) ::
-          {[CalendarIntegrationSchema.t()], [CalendarIntegrationSchema.t()]}
-  def partition_active_calendar_integrations(user_id) do
-    user_id
-    |> CalendarIntegrationQueries.list_active_for_user()
-    |> decrypt_or_flag()
-  end
+  defdelegate list_active_calendar_integrations(user_id), to: IntegrationLookup
 
   defdelegate get_or_create_preferences(user_id), to: Preferences
   defdelegate get_week_start(user_id), to: Preferences
   defdelegate save_preferences(user_id, attrs), to: Preferences
 
   @doc """
-  Gets a single calendar integration, returning a two-outcome tuple.
-
-  Delegates to `fetch_integration_for_user/2` so that a
-  `{:error, :requires_reencryption, _}` result is silently flagged and
-  collapsed to `{:error, :not_found}` before it reaches callers.
+  Gets a single calendar integration for its owner, returning a two-outcome
+  tuple; see `IntegrationLookup.fetch_integration_for_user/2`.
   """
   @spec get_calendar_integration(integration_id(), user_id()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
-  def get_calendar_integration(integration_id, user_id) do
-    fetch_integration_for_user(integration_id, user_id)
-  end
+  defdelegate get_calendar_integration(integration_id, user_id),
+    to: IntegrationLookup,
+    as: :fetch_integration_for_user
 
   @doc """
-  Fetches a calendar integration by ID for a user, collapsing the
-  `{:error, :requires_reencryption, integration}` arm into `{:error, :not_found}`
-  after silently flagging the integration for reauthentication.
-
-  Use this in non-Oban callers that only care about the two-outcome
-  `{:ok, _} | {:error, :not_found}` shape.
+  Fetches a calendar integration by ID for a user; see
+  `IntegrationLookup.fetch_integration_for_user/2`.
   """
   @spec fetch_integration_for_user(integration_id(), user_id()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
-  def fetch_integration_for_user(integration_id, user_id) do
-    case CalendarIntegrationQueries.get_for_user(integration_id, user_id) do
-      {:ok, integration} ->
-        {:ok, integration}
-
-      {:error, :not_found} ->
-        {:error, :not_found}
-
-      {:error, :requires_reencryption, stale} ->
-        flag_for_reauth(stale)
-        {:error, :not_found}
-    end
-  end
+  defdelegate fetch_integration_for_user(integration_id, user_id), to: IntegrationLookup
 
   @doc """
   Creates a new calendar integration.
@@ -122,14 +85,12 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   """
   @spec create_calendar_integration(integration_attrs()) ::
           {:ok, CalendarIntegrationSchema.t()}
-          | {:error, Ecto.Changeset.t() | %{discovery: String.t()}}
+          | {:error, Ecto.Changeset.t() | %{discovery: String.t()} | AccountTotals.refusal()}
   def create_calendar_integration(attrs) do
     with {:ok, discovered_attrs} <- Discovery.maybe_discover_calendars(attrs),
          {:ok, integration} <- insert_integration(discovered_attrs),
          {:ok, final_integration} <- Defaults.ensure_default_booking_calendar(integration) do
-      :telemetry.execute([:tymeslot, :calendar, :connected], %{count: 1}, %{
-        provider: final_integration.provider
-      })
+      Telemetry.connected(:calendar, final_integration.provider)
 
       {:ok, final_integration}
     else
@@ -143,18 +104,23 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   `Tymeslot.Integrations.Calendar.PrimaryElection`). For every path that
   creates an integration, including an OAuth callback, which has already
   resolved its calendars.
+
+  A user already holding their total of calendar integrations is refused with
+  `{:error, {:total_reached, :calendar_integrations}}`
+  (`Tymeslot.AccountLimits.AccountTotals`), counted under the same lock so that
+  concurrent connections cannot pass it together.
   """
   @spec insert_integration(%{required(:user_id) => user_id(), optional(atom()) => term()}) ::
-          {:ok, CalendarIntegrationSchema.t()} | {:error, Ecto.Changeset.t()}
+          {:ok, CalendarIntegrationSchema.t()}
+          | {:error, Ecto.Changeset.t() | AccountTotals.refusal()}
   def insert_integration(%{user_id: user_id} = attrs) do
     PrimaryElection.under_lock(user_id, fn ->
-      case CalendarIntegrationQueries.create(attrs) do
-        {:ok, integration} ->
-          PrimaryElection.adopt_if_vacant(integration)
-          integration
-
-        {:error, changeset} ->
-          Repo.rollback(changeset)
+      with :ok <- AccountTotals.check(:calendar_integrations, user_id),
+           {:ok, integration} <- CalendarIntegrationQueries.create(attrs) do
+        PrimaryElection.adopt_if_vacant(integration)
+        integration
+      else
+        {:error, reason} -> Repo.rollback(reason)
       end
     end)
   end
@@ -223,14 +189,14 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   defp toggle_stored(integration) do
     case CalendarIntegrationQueries.reload(integration) do
       nil -> {:error, :not_found}
-      stored -> CalendarIntegrationQueries.toggle_active(stored)
+      stored -> CalendarIntegrationActivationQueries.toggle_active(stored)
     end
   end
 
   defp deactivate_stored(integration) do
     case CalendarIntegrationQueries.reload(integration) do
       nil -> {:error, :not_found}
-      stored -> CalendarIntegrationQueries.deactivate(stored)
+      stored -> CalendarIntegrationActivationQueries.deactivate(stored)
     end
   end
 
@@ -238,36 +204,20 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   # an Oban probe, which must not be rolled back with the toggle if a later
   # step in the same transaction were ever added and failed.
   defp maybe_mark_recovered({:ok, %{is_active: true} = updated} = ok) do
-    HealthCheck.mark_user_recovered(:calendar, updated.id)
+    UserRecovery.mark_user_recovered(:calendar, updated.id)
     ok
   end
 
   defp maybe_mark_recovered(result), do: result
 
   @doc """
-  Updates a calendar integration.
-
-  When the attrs carry credentials — i.e. the owner has supplied fresh ones via
-  a reconnect form — `needs_reauth` is cleared, the integration's health state
-  row is reset, and an immediate verification probe is enqueued so the in-app
-  badge clears without waiting up to an hour for the next scheduled probe.
+  Updates a calendar integration; see `IntegrationWrites.update/2`.
   """
   @spec update_calendar_integration(CalendarIntegrationSchema.t(), integration_attrs()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, Ecto.Changeset.t()}
-  def update_calendar_integration(integration, attrs) do
-    if credentials_in_attrs?(attrs) do
-      update_with_credentials(integration, attrs)
-    else
-      CalendarIntegrationQueries.update(integration, attrs)
-    end
-  end
-
-  defp update_with_credentials(integration, attrs) do
-    with {:ok, updated} = ok <- CalendarIntegrationQueries.update_credentials(integration, attrs) do
-      HealthCheck.mark_user_recovered(:calendar, updated.id)
-      ok
-    end
-  end
+  defdelegate update_calendar_integration(integration, attrs),
+    to: IntegrationWrites,
+    as: :update
 
   @doc """
   Sets whether a subscription counts every event in its feed as busy, even
@@ -297,71 +247,13 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   end
 
   @doc """
-  Entry point for the "credentials no longer decrypt" path, used by any
-  worker or caller that receives `{:error, :requires_reencryption, integration}`
-  from `CalendarIntegrationQueries.get/1`.
-
-  Pass `cause: cause` (see `t:Tymeslot.Integrations.Shared.ReauthHandling.cause/0`)
-  when the integration needs reconnecting for a different reason, so the message
-  recorded on `sync_error` describes what actually failed.
-
-  Returns an Oban return value: `{:discard, _}` once flagged (retrying won't
-  recover the credentials) or when the integration's row is gone, and
-  `{:error, _}` when the flag could not be recorded with its email, so Oban
-  retries the job and takes another shot. Credentials under an encryption key
-  missing from the keyring are not flagged (see `ReauthHandling.flag/3`): the
-  job is discarded with `ReauthHandling.key_missing_discard_reason/0`.
-  """
-  @spec handle_reauth_required(CalendarIntegrationSchema.t(), keyword()) ::
-          {:discard, String.t()} | {:error, String.t()}
-  def handle_reauth_required(%CalendarIntegrationSchema{} = integration, opts \\ []) do
-    case flag_for_reauth(integration, opts) do
-      :ok -> {:discard, ReauthHandling.discard_reason()}
-      {:error, :not_found} -> {:discard, "Integration no longer exists"}
-      {:error, :notification_failed} -> {:error, "Failed to flag integration for reauth"}
-      {:error, :encryption_key_missing} -> {:discard, ReauthHandling.key_missing_discard_reason()}
-    end
-  end
-
-  @doc """
-  Flags an integration for reconnection and returns the Oban value a worker
-  should return, for failures only the owner can resolve: a deleted booking
-  calendar, or credentials the provider now rejects.
-
-  `message` is the explanation shown on the dashboard, passed as its
-  untranslated msgid (mark it with `dgettext_noop/2` in the
-  `integrations_calendar` or `dashboard_integrations` domain) so the
-  dashboard can translate it into the viewer's locale;
-  `discard_reason` is the operator-facing reason recorded on the job.
-
-  Discarding rather than returning `{:error, _}` is the point. Retrying re-asks
-  a question already answered, and an exhausted retry chain raises a
-  permanent-failure admin alert about a condition no operator can fix.
-  A flag that could not be recorded with its email is `{:error, _}` and is
-  retried, though: without it the owner is never told why their calendar
-  stopped syncing.
-
-  The first flag also emails the owner a reconnection notice carrying
-  `message`; re-flagging an integration already awaiting reconnection does not.
-  """
-  @spec flag_for_reconnection(CalendarIntegrationSchema.t(), String.t(), String.t()) ::
-          {:discard, String.t()} | {:error, String.t()}
-  def flag_for_reconnection(%CalendarIntegrationSchema{} = integration, message, discard_reason) do
-    case ReauthHandling.flag_and_notify(:calendar, integration, message) do
-      {:ok, _updated} -> {:discard, discard_reason}
-      {:error, :not_found} -> {:discard, "Integration no longer exists"}
-      {:error, :notification_failed} -> {:error, "Failed to flag integration: #{discard_reason}"}
-    end
-  end
-
-  @doc """
   Flags the integration a booking's calendar writes go to for reconnection,
   after the provider refused one of them as unauthorised: a Google connection
   granted only read access, or any other grant that no longer covers writing
   events. Retrying the write cannot help, and the owner would otherwise never
   hear that bookings are missing from their calendar.
 
-  The owner is emailed once per flag (`ReauthHandling.flag_and_notify/3`), so
+  The owner is emailed once per flag (`ReauthHandling.flag_and_notify/4`), so
   every booking refused while the integration awaits reconnection adds no
   further mail. Flagging also takes the integration out of booking, so later
   bookings go to another working calendar when there is one. Best-effort:
@@ -372,8 +264,12 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   def flag_write_unauthorized(%MeetingSchema{} = meeting) do
     case BookingIntegrationResolver.resolve(meeting) do
       %CalendarIntegrationSchema{} = integration ->
-        integration
-        |> flag_for_reconnection(@write_unauthorized_message, "Calendar write unauthorised")
+        :calendar
+        |> ReauthHandling.flag_and_notify(
+          integration,
+          @write_unauthorized_message,
+          :write_unauthorized
+        )
         |> log_write_unauthorized_flag(integration)
 
       _none ->
@@ -381,51 +277,20 @@ defmodule Tymeslot.Integrations.Calendar.Management do
     end
   end
 
-  defp log_write_unauthorized_flag({:discard, _reason}, integration) do
+  defp log_write_unauthorized_flag({:ok, _flagged}, integration) do
     Logger.warning("Calendar refused a booking write as unauthorised; flagged for reconnection",
       calendar_integration_id: integration.id
     )
   end
+
+  # `flag_and_notify/4` has already logged the missing row.
+  defp log_write_unauthorized_flag({:error, :not_found}, _integration), do: :ok
 
   defp log_write_unauthorized_flag({:error, reason}, integration) do
     Logger.error("Failed to flag calendar integration after an unauthorised write",
       calendar_integration_id: integration.id,
       error: reason
     )
-  end
-
-  defp flag_for_reauth(integration, opts \\ []) do
-    ReauthHandling.flag(
-      :calendar,
-      integration,
-      Keyword.get(opts, :cause, :credentials_undecryptable)
-    )
-  end
-
-  # Only an integration not yet flagged is flagged here: these listings run on
-  # every booking page load, and re-flagging reports the same undecryptable
-  # row to error tracking each time.
-  defp decrypt_or_flag(integrations) do
-    {readable, unreadable} =
-      Enum.split_with(
-        integrations,
-        &(CalendarIntegrationSchema.decryption_status(&1) == :ok)
-      )
-
-    unreadable
-    |> Enum.reject(& &1.needs_reauth)
-    |> Enum.each(&flag_for_reauth/1)
-
-    {Enum.map(readable, &CalendarIntegrationSchema.decrypt_credentials/1), unreadable}
-  end
-
-  # Callers supply the virtual field names (`:password`), never the encrypted
-  # ones — those only exist after `encrypt_credentials/1` runs inside the
-  # changeset, by which point the attrs have already been consumed.
-  defp credentials_in_attrs?(attrs) when is_map(attrs) do
-    fields = CalendarIntegrationSchema.credential_fields()
-
-    Enum.any?(fields, fn f -> Map.has_key?(attrs, f) or Map.has_key?(attrs, Atom.to_string(f)) end)
   end
 
   defp maybe_rebalance_primary(%{is_active: false, id: id, user_id: uid}, current_primary_id)
@@ -459,7 +324,7 @@ defmodule Tymeslot.Integrations.Calendar.Management do
     PrimaryElection.under_lock(integration.user_id, fn ->
       with {:ok, stored} <- stored_for_reconnect(integration),
            :ok <- reactivation_allowed(stored, attrs),
-           {:ok, updated} <- update_calendar_integration(stored, attrs) do
+           {:ok, updated} <- IntegrationWrites.update(stored, attrs) do
         if updated.is_active, do: PrimaryElection.adopt_if_vacant(updated)
         updated
       else
@@ -480,7 +345,7 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   end
 
   defp reactivation_allowed(%{is_active: false} = stored, %{is_active: true}),
-    do: CalendarIntegrationQueries.check_reactivation_conflict(stored)
+    do: CalendarIntegrationActivationQueries.check_reactivation_conflict(stored)
 
   defp reactivation_allowed(_stored, _attrs), do: :ok
 end

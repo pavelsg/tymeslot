@@ -3,14 +3,14 @@ defmodule TymeslotWeb.Integration.SlackOAuthJourneyTest do
   Full OAuth journey integration test for Slack.
 
   Exercises the three-stage user flow end-to-end:
-    1. GET /api/slack/oauth/start  → redirect to Slack's authorize URL
+    1. "Add to Slack" on the automation page → redirect to Slack's authorize URL
     2. GET /api/slack/oauth/callback?code=…&state=… → pending integration
        created, redirect to ?slack_pending=<id>
     3. LiveView loads with ?slack_pending=<id> → channel-picker form opens →
        submit channel → integration status becomes :active
   """
 
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :slack
   @moduletag :integration
@@ -31,7 +31,7 @@ defmodule TymeslotWeb.Integration.SlackOAuthJourneyTest do
   setup :verify_on_exit!
 
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       slack_notifications_allowed: true,
       slack_oauth_available: true,
@@ -41,7 +41,7 @@ defmodule TymeslotWeb.Integration.SlackOAuthJourneyTest do
       environment: :test
     )
 
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       dashboard_additional_hooks: [],
       feature_placeholder_components: %{}
     )
@@ -53,13 +53,16 @@ defmodule TymeslotWeb.Integration.SlackOAuthJourneyTest do
   # Stage 1 — start redirect
   # ---------------------------------------------------------------------------
 
-  describe "GET /api/slack/oauth/start" do
+  describe "Add to Slack" do
     test "redirects to slack.com/oauth/v2/authorize with correct params", %{conn: conn} do
       user = insert(:user)
+      {:ok, user} = OnboardingQueries.mark_onboarding_complete(user)
 
-      conn = conn |> log_in_user(user) |> get(~p"/api/slack/oauth/start")
+      {:ok, view, _html} = conn |> log_in_user(user) |> live(~p"/dashboard/automation")
+      view |> element("button", "Slack") |> render_click()
+      view |> element("button[phx-click='slack_connect']") |> render_click()
 
-      target = redirected_to(conn, 302)
+      {target, _flash} = assert_redirect(view)
       assert String.starts_with?(target, "https://slack.com/oauth/v2/authorize?")
 
       params = target |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
@@ -130,10 +133,8 @@ defmodule TymeslotWeb.Integration.SlackOAuthJourneyTest do
       user = insert(:user)
       {:ok, user} = OnboardingQueries.mark_onboarding_complete(user)
 
-      # Stub subscription and email mocks that the dashboard LiveView needs
-      stub(Tymeslot.Payments.SubscriptionManagerMock, :should_show_branding?, fn _user_id ->
-        true
-      end)
+      # The dashboard LiveView asks the branding policy
+      stub(Tymeslot.Branding.PolicyMock, :should_show_branding?, fn _user_id -> true end)
 
       # Stub the Slack conversations.list API call triggered by the channel-picker
       # async load when the LiveView mounts with ?slack_pending=<id>.

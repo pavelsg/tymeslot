@@ -81,6 +81,13 @@ flow and in the dashboard.
 | **decline** (a request) | **recusar** | |
 | **minimum notice** | **antecedência mínima** | **[DECIDED]** Always with *mínima*. Bare *antecedência* is fine on its own in prose (*"pede mais antecedência"*), but wherever the booking horizon appears in the same sentence, spell out both: *"antecedência mínima e limite de antecedência"*. |
 | **booking horizon** · how far ahead (Bookable ahead, Advance Booking Window) | **limite de antecedência** | **[DECIDED]** Masculine: *um limite de antecedência de seis semanas*, *antecedência mínima e limite de antecedência são definidos*. Never *janela de agendamento* (a *janela* on the website is the pop-up embed), *prazo máximo (de agendamento)* or *antecedência máxima*. The dashboard's availability catalogue still says *janela de antecedência*; align it when that domain is next revised. |
+| **bot check** (the check an admin chooses: Bot check, the bot check chosen above, choose another bot check, the optional bot check) | **verificação contra bots** | **[DECIDED]** Feminine, plural *bots*: *a verificação contra bots escolhida acima*, *escolha outra verificação contra bots*, *a verificação opcional contra bots*. A bare *check* in the same settings is just **verificação** (*Qual verificação protege…*, *nenhuma verificação*), and the *Off* option agrees with it: **Desligada**. Never *captcha*, *anti-bot* or *verificação humana*. A *bot* on its own (Telegram, Slack) stays **bot**. |
+| **bot protection** (the feature: Bot protection, Bot protection on signup / on booking forms) | **proteção contra bots** | **[DECIDED]** Feminine, so the state flashes read *Proteção contra bots no cadastro ativada / desativada*. Keep it apart from **verificação contra bots**: the protection is the switch, the verification is the mechanism behind it. |
+| **security verification** · **security check** (the neutral wording visitors see in errors) | **verificação de segurança** | **[DECIDED]** One term for both English words: *A verificação de segurança falhou*, *Não foi possível concluir a verificação de segurança*. Never name bots, ALTCHA or reCAPTCHA to the visitor here. The widget's own lines follow the same verb: *Verificando…*, *Verificando… aguarde.*, *Verificado*, *A verificação falhou*, *Verificação obrigatória!*; *I'm not a robot* is **Não sou um robô** (Google's and ALTCHA's pt-BR label). |
+| **spam** (marketing: forms protected against spam, a spam check) | **spam** · *protegido contra spam* · **verificação antispam** | **[DECIDED]** Use *spam* or *antispam* only where the English says *spam*; it is never a synonym for the bot check, and *bot* never becomes *spam*. *Spam folder* is *pasta de spam*. |
+| **proof of work** · proof-of-work check | **prova de trabalho** · **verificação de prova de trabalho** | **[DECIDED]** *O ALTCHA executa uma breve prova de trabalho no navegador do visitante.* |
+| **site owner** (whoever runs the Tymeslot instance or the website the page is on) | **quem administra o site** | **[DECIDED]** *Avise quem administra o site.* Gender-free by construction. Never **anfitrião**, which is the host of a meeting, and never *dono* or *proprietário do site*. |
+| **ALTCHA** · **reCAPTCHA** | **ALTCHA** · **reCAPTCHA** | **[DECIDED]** Verbatim (§3), with the masculine article in running text: *o ALTCHA*, *pelo reCAPTCHA*, *do Google reCAPTCHA*. As the name of an option to pick it goes bare: *escolha ALTCHA*. |
 
 ### Extended termbase
 
@@ -109,6 +116,7 @@ flow and in the dashboard.
 | notification | notificação |
 | payment | pagamento |
 | refund | reembolso |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | bandeira do cartão |
 | invoice | fatura |
 | integration | integração |
 | webhook | webhook |
@@ -162,6 +170,21 @@ flow and in the dashboard.
 | free/busy | livre/ocupado |
 | payout | repasse |
 | custom domain | domínio próprio |
+| bookable times · bookable (the calendar layer) | horários agendáveis · Agendável; never *horários disponíveis* or *livres* here |
+| Layers (calendar rail heading) | Camadas |
+| hatched (times on the calendar) | hachurados |
+| Open for booking (add bookable time) · Open for %{name} | Abrir para agendamento · Aberto para %{name} |
+| Just this once · Every week | Só desta vez · Toda semana |
+| Treat as · Treat as Busy / Free (read-only all-day event) | Considerar como · Considerado ocupado / livre para agendamentos |
+| Block this time · Blocked (event title) · Unblocked | Bloquear este horário · Bloqueado · Desbloqueado |
+| Copy free times | Copiar horários livres |
+| Request · Expired (calendar pill for a booking request) | Pedido · Expirado (masculine, agreeing with *pedido*) |
+| put back (bookable times restored by undo) | restaurados |
+| tell guests (send guests an update about a changed event) | **avisar os convidados**; the button is **Avisar convidados**, and after another verb it keeps the article, *Excluir e avisar os convidados*, parallel to *Excluir e cancelar o agendamento*. Never *notificar*, which is the notifications feature. Failure: *Não foi possível avisar os convidados.* |
+| update (what guests receive about a changed event) | **atualização** · *Os convidados receberão uma atualização.*; the held update that can still be called off *está aguardando envio* (*não está mais aguardando envio* once it is not) |
+| Tymeslot meeting (a booking sent from the calendar) | **reunião Tymeslot**, never *reunião do Tymeslot* or *evento Tymeslot* · *Enviar como reunião Tymeslot*, *enviar uma reunião Tymeslot*. It stays apart from **evento**, the plain calendar entry: *Conecte um calendário para adicionar eventos ou … enviar uma reunião Tymeslot*. |
+| Syncing (a calendar write the provider has not yet confirmed) | **Sincronizando** (gender-free gerund; also *Sincronizando com seu calendário.*) |
+| Preview · Live Preview | **Prévia** · **Prévia ao vivo**; the noun is always *prévia*, never *visualização* (which is *view*) or *pré-visualização*; the verb in running text is *ver a prévia* or *pré-visualizar* |
 | translation (noun; booking-page languages) | tradução (pl. traduções); *"%{language} translations"* → *"Traduções: %{language}"*, *"Your %{language} translations"* → *"Suas traduções (%{language})"*: `%{language}` is filled with the language's own name, so it goes after a colon or in brackets, never after *em* or *para* |
 | translate | traduzir; the participle agrees with *textos* (*"%{translated}/%{total} traduzidos"*) |
 | original language (the language the host writes their texts in) | idioma original; *"in %{language}"* → *"no idioma original (%{language})"*; the original text is *o original*, and the badge beside that language reads *original* |
@@ -192,6 +215,16 @@ are until the two are decided together.
 | Calendar (step name) | **Calendário** | Same word as everywhere else; never *Agenda* (the calendar's view name). |
 | intro call (the seeded meeting type) | **Conversa inicial** | Matches *discovery call* above. |
 | pick / book a time with me (the host's own casual message) | **marcar um horário comigo** | *Oi, %{name}! Você pode marcar um horário comigo aqui: %{url}*. The signature line keeps *Agende um horário comigo*. |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | pt |
+|---|---|
+| session (one meeting within a booking series) | **sessão** (`Sessão %{position} de %{count}`, `Gerenciar todas as sessões`); feminine, so eyebrows agree: `Confirmadas`, `Canceladas` |
+| series (a booking series) | **série** (`Nova série`) |
+| recurring bookings (the Pro feature that lets a booker book a series) | **agendamentos recorrentes** (`Agendamentos recorrentes`, `Agendamentos em grupo e recorrentes`); masculine plural, like **agendamento em grupo**. A recurring calendar event (`dashboard_calendar_*`, `emails`) stays **evento recorrente**, with its **ocorrências**; never call the feature *eventos recorrentes* |
 
 ### Booking pages (a host's extra pages)
 
@@ -356,7 +389,7 @@ legal judgement to the reader. It never opens with *Sim*.
 ## 3. DO NOT TRANSLATE: keep verbatim
 
 **Tymeslot** (no hyphenated compounds; Portuguese uses "conta do Tymeslot", "painel do
-Tymeslot"), Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google, Google Calendar,
+Tymeslot"), Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA, Google, Google Calendar,
 Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail,
 Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript,
 OAuth, OIDC, SSO, Oban, UTM, Cloudron, and, since v1.22, Jitsi, Jitsi Meet, kMeet,

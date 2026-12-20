@@ -2,8 +2,8 @@ defmodule Tymeslot.Integrations.Calendar do
   @moduledoc """
   Integration management for calendar providers.
 
-  Owns CRUD, primary selection, discovery, validation, OAuth helpers and the
-  higher-level orchestration wrappers used by LiveViews and controllers.
+  Owns CRUD, primary selection, discovery, validation and the higher-level
+  orchestration wrappers used by LiveViews and controllers.
 
   Related sibling modules — public surface of the calendar domain, not detail
   behind this facade. Each is a sanctioned entry point covered by Core's own
@@ -23,11 +23,17 @@ defmodule Tymeslot.Integrations.Calendar do
       (list/create/update/delete events) used by the booking pipeline.
     * `Tymeslot.Integrations.Calendar.Webhooks` — handling of provider push
       notifications: verification and the sync jobs they enqueue.
+    * `Tymeslot.Integrations.Calendar.OAuth`: the Google and Outlook consent
+      flows: connecting, reconnecting, widening scope, and the callback.
+    * `Tymeslot.Integrations.Calendar.Reconnection`: reconnecting an existing
+      CalDAV-family integration with new credentials or a new account.
   """
 
   @behaviour Tymeslot.Security.EncryptedStorage
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Integrations.Calendar.Blocking
+  alias Tymeslot.Integrations.Calendar.BookingCalendars
   alias Tymeslot.Integrations.Calendar.BookingEligibility
   alias Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue
   alias Tymeslot.Integrations.Calendar.CalendarEntry
@@ -40,16 +46,13 @@ defmodule Tymeslot.Integrations.Calendar do
   alias Tymeslot.Integrations.Calendar.Discovery
   alias Tymeslot.Integrations.Calendar.Exchange.Creation, as: ExchangeCreation
   alias Tymeslot.Integrations.Calendar.Exchange.FreeBusy
-  alias Tymeslot.Integrations.Calendar.ICalBuilder.TimeZoneComponent
   alias Tymeslot.Integrations.Calendar.IntegrationCacheQueries
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Nextcloud.Login, as: NextcloudLogin
-  alias Tymeslot.Integrations.Calendar.OAuth
   alias Tymeslot.Integrations.Calendar.Orchestration.Workflows
   alias Tymeslot.Integrations.Calendar.OwnerActions
   alias Tymeslot.Integrations.Calendar.Primary
   alias Tymeslot.Integrations.Calendar.ProviderConfig
-  alias Tymeslot.Integrations.Calendar.Reconnection
   alias Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver
   alias Tymeslot.Integrations.Calendar.Selection
   alias Tymeslot.Integrations.Calendar.Shared.ProviderCommon
@@ -256,10 +259,17 @@ defmodule Tymeslot.Integrations.Calendar do
   defdelegate set_calendar_blocking(user_id, integration_id, calendar_id, blocks?),
     to: OwnerActions
 
-  @doc "See `Tymeslot.Integrations.Calendar.Blocking.booking_calendar_ids_by_integration/2`."
-  @spec booking_calendar_ids_by_integration(user_id(), [integration()]) ::
-          %{integration_id() => [String.t()]}
-  defdelegate booking_calendar_ids_by_integration(user_id, integrations), to: Blocking
+  @doc "See `Tymeslot.Integrations.Calendar.OwnerActions.set_default_booking_calendar/3`."
+  @spec set_default_booking_calendar(user_id(), integration_id(), String.t()) ::
+          {:ok, integration()} | {:error, term()}
+  defdelegate set_default_booking_calendar(user_id, integration_id, calendar_id), to: OwnerActions
+
+  @doc "See `Tymeslot.Integrations.Calendar.BookingCalendars.by_integration/2`."
+  @spec booking_calendars_by_integration(user_id(), [integration()]) ::
+          %{integration_id() => BookingCalendars.t()}
+  defdelegate booking_calendars_by_integration(user_id, integrations),
+    to: BookingCalendars,
+    as: :by_integration
 
   @doc """
   Returns the selected entries from an integration's `calendar_list` that
@@ -332,14 +342,6 @@ defmodule Tymeslot.Integrations.Calendar do
   defdelegate calendar_for_event(event, calendar_list), to: Selection
 
   @doc """
-  Whether `zone` is one of the names for UTC, which a synced event written in
-  UTC carries without saying anything about the local time its series keeps.
-  See `Tymeslot.Integrations.Calendar.ICalBuilder.TimeZoneComponent.utc_zone?/1`.
-  """
-  @spec utc_zone?(String.t()) :: boolean()
-  defdelegate utc_zone?(zone), to: TimeZoneComponent
-
-  @doc """
   The collection path a CalDAV-family integration writes new events to, or
   `nil` when it has none. See
   `Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver.resolve/1`.
@@ -400,7 +402,8 @@ defmodule Tymeslot.Integrations.Calendar do
   # ---------------------------
 
   @doc """
-  Validates and creates an integration through the creation pipeline.
+  Validates and creates an integration through the creation pipeline, given a
+  recent sign-in (`Creation.admit_write/2`).
   """
   @spec create_integration_with_validation(user_id(), %{String.t() => term()}, keyword()) ::
           {:ok, integration()}
@@ -411,31 +414,38 @@ defmodule Tymeslot.Integrations.Calendar do
     as: :create_with_validation
 
   @doc """
-  Validates and creates a read-only calendar subscription from a feed URL.
+  `:ok` while the account may connect another calendar, else the
+  `Tymeslot.AccountLimits.AccountTotals` refusal. For a flow that discovers a
+  server's calendars before creating the integration, so a full account is
+  refused before the server is contacted; creation checks the total again.
+  """
+  @spec check_integration_total(user_id()) :: :ok | {:error, AccountTotals.refusal()}
+  def check_integration_total(user_id), do: AccountTotals.check(:calendar_integrations, user_id)
+
+  @doc """
+  Validates and creates a read-only feed subscription, given a recent sign-in.
   """
   @spec create_subscription_with_validation(user_id(), %{String.t() => term()}, keyword()) ::
-          {:ok, integration()}
-          | {:error,
-             {:form_errors, %{String.t() => term()}}
-             | {:changeset, Ecto.Changeset.t()}
-             | {:rate_limited, String.t()}
-             | :unattributable}
+          {:ok, integration()} | {:error, Creation.refusal()}
   defdelegate create_subscription_with_validation(user_id, params, opts \\ []), to: Creation
 
   @doc """
-  Validates and creates a read-only Exchange (EWS) integration.
+  Validates and creates a read-only Exchange (EWS) integration (recent sign-in).
   """
   @spec create_exchange_with_validation(user_id(), %{String.t() => term()}, keyword()) ::
-          {:ok, integration()}
-          | {:error,
-             {:form_errors, %{String.t() => term()}}
-             | {:changeset, Ecto.Changeset.t()}
-             | {:rate_limited, String.t()}
-             | :unattributable
-             | :duplicate_integration}
+          {:ok, integration()} | {:error, Creation.refusal() | :duplicate_integration}
   defdelegate create_exchange_with_validation(user_id, params, opts),
     to: ExchangeCreation,
     as: :create_with_validation
+
+  @doc """
+  Replaces the other people's mailboxes an Exchange integration lists.
+  See `OwnerActions.update_exchange_delegated_mailboxes/3`.
+  """
+  @spec update_exchange_delegated_mailboxes(user_id(), integration_id(), [String.t()]) ::
+          {:ok, integration()} | {:error, Ecto.Changeset.t() | term()}
+  defdelegate update_exchange_delegated_mailboxes(user_id, integration_id, addresses),
+    to: OwnerActions
 
   @doc """
   Prepare selection params from selected paths and discovered calendars.
@@ -454,7 +464,7 @@ defmodule Tymeslot.Integrations.Calendar do
     as: :delete_integration
 
   # ---------------------------
-  # Public API: OAuth helpers
+  # Public API: Calendar list refresh
   # ---------------------------
 
   @doc """
@@ -465,39 +475,6 @@ defmodule Tymeslot.Integrations.Calendar do
   @spec refresh_calendar_list_async(integration_id(), user_id(), String.t()) ::
           DynamicSupervisor.on_start_child()
   defdelegate refresh_calendar_list_async(integration_id, user_id, component_id), to: Workflows
-
-  @doc """
-  Starts a Google or Outlook calendar OAuth flow and returns the
-  authorisation URL. See `Tymeslot.Integrations.Calendar.OAuth.initiate/3`.
-  """
-  @spec initiate_oauth(OAuth.provider(), user_id(), keyword()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defdelegate initiate_oauth(provider, user_id, opts \\ []), to: OAuth, as: :initiate
-
-  @doc """
-  Completes a Google or Outlook OAuth callback and connects the calendar.
-  """
-  @spec complete_oauth(OAuth.provider(), String.t(), String.t(), pos_integer()) ::
-          {:ok, integration()} | {:error, term()}
-  defdelegate complete_oauth(provider, code, state, user_id), to: OAuth, as: :complete
-
-  @doc """
-  Initiates a Google scope upgrade for an existing integration.
-  Validates the integration belongs to the user and is a Google provider.
-  Returns the authorization URL for the upgrade flow.
-  """
-  @spec initiate_google_scope_upgrade(user_id(), integration_id()) ::
-          {:ok, String.t()} | {:error, any()}
-  def initiate_google_scope_upgrade(user_id, integration_id)
-      when is_integer(user_id) and is_integer(integration_id) do
-    OAuth.initiate_google_scope_upgrade(user_id, integration_id)
-  end
-
-  @doc """
-  Checks if a Google integration needs scope upgrade.
-  """
-  @spec needs_scope_upgrade?(integration()) :: boolean()
-  defdelegate needs_scope_upgrade?(integration), to: OAuth
 
   # ---------------------------
   # Public API: Orchestration helpers
@@ -541,54 +518,6 @@ defmodule Tymeslot.Integrations.Calendar do
               to: Workflows
 
   # ---------------------------
-  # Public API: Reconnection
-  # ---------------------------
-
-  @doc """
-  Reconnect an existing CalDAV-family integration. Returns
-  `{:ok, :needs_calendar_selection, payload}` (the caller must prompt for
-  calendar selection and then call `finalise_caldav_reconnect/3`) or an error.
-  See `Reconnection.reconnect_for_user/3`.
-  """
-  @spec reconnect_caldav_integration(user_id(), integration_id(), map()) ::
-          Reconnection.reconnect_ok()
-          | {:error, :not_found}
-          | Reconnection.reconnect_error()
-  defdelegate reconnect_caldav_integration(user_id, integration_id, params),
-    to: Reconnection,
-    as: :reconnect_for_user
-
-  @doc """
-  Reconnect an existing CalDAV-family integration in one step, keeping its
-  calendar selection, and switch it back on if it was paused. See
-  `Reconnection.reconnect_and_resume_for_user/4`.
-  """
-  @spec reconnect_and_resume_caldav_integration(user_id(), integration_id(), map()) ::
-          {:ok, integration()}
-          | {:error, :not_found | :duplicate_account | :no_calendars_selected}
-          | Reconnection.reconnect_error()
-  defdelegate reconnect_and_resume_caldav_integration(user_id, integration_id, params),
-    to: Reconnection,
-    as: :reconnect_and_resume_for_user
-
-  @doc """
-  Finalise the account-change branch by persisting the user's selected
-  calendars alongside the new credentials. See
-  `reconnect_caldav_integration/3` and `Reconnection.finalise_for_user/3`.
-  """
-  @spec finalise_caldav_reconnect(user_id(), integration_id(), %{
-          required(:payload) => map(),
-          required(:selected_paths) => [String.t()]
-        }) ::
-          {:ok, integration()}
-          | {:error, :not_found}
-          | {:error, :no_calendars_selected}
-          | {:error, {:changeset, Ecto.Changeset.t()}}
-  defdelegate finalise_caldav_reconnect(user_id, integration_id, selection),
-    to: Reconnection,
-    as: :finalise_for_user
-
-  # ---------------------------
   # Public API: Event colour
   # ---------------------------
 
@@ -597,16 +526,22 @@ defmodule Tymeslot.Integrations.Calendar do
           {:ok, term()} | {:error, :not_found | Ecto.Changeset.t()}
   defdelegate set_event_colour(user_id, target, colour), to: ColourOverrides
 
+  @doc "Whether events of `provider` keep a colour of their own (not Outlook's)."
+  @spec host_event_colour?(String.t() | nil) :: boolean()
+  defdelegate host_event_colour?(provider),
+    to: Tymeslot.Integrations.Calendar.ColourWriteBack,
+    as: :host_colour?
+
   @doc "See `Tymeslot.Integrations.Calendar.ColourOverrides.clear_event_colour/2`."
   @spec clear_event_colour(user_id(), colour_target()) :: :ok | {:error, :not_found}
   defdelegate clear_event_colour(user_id, target), to: ColourOverrides
 
   @doc "See `Tymeslot.Integrations.Calendar.ColourOverrides.overrides_for/1`."
-  @spec overrides_for(user_id()) :: %{optional(tuple()) => String.t()}
+  @spec overrides_for(user_id()) :: %{optional(tuple()) => String.t() | nil}
   defdelegate overrides_for(user_id), to: ColourOverrides
 
-  @doc "See `Tymeslot.Integrations.Calendar.ColourOverrides.resolve_event_colour/2`."
-  @spec resolve_event_colour(override :: String.t() | nil, provider_colour :: String.t() | nil) ::
+  @doc "See `Tymeslot.Integrations.Calendar.ColourOverrides.resolve_event_colour/3`."
+  @spec resolve_event_colour(map(), tuple(), provider_colour :: String.t() | nil) ::
           String.t() | nil
-  defdelegate resolve_event_colour(override, provider_colour), to: ColourOverrides
+  defdelegate resolve_event_colour(overrides, target, provider_colour), to: ColourOverrides
 end

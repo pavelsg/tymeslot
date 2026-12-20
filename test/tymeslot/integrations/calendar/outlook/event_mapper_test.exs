@@ -84,6 +84,32 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.EventMapperTest do
 
       assert result["showAs"] == "tentative"
     end
+
+    for show_as <- ~w(oof tentative workingElsewhere) do
+      test "writes back a stored #{show_as} on a busy event" do
+        result = format(timed(%{transparency: "opaque", show_as: unquote(show_as)}))
+
+        assert result["showAs"] == unquote(show_as)
+      end
+    end
+
+    test "free wins over a stored blocking state" do
+      result = format(timed(%{transparency: "transparent", show_as: "oof"}))
+
+      assert result["showAs"] == "free"
+    end
+
+    test "a stored free on an event made busy is busy" do
+      result = format(timed(%{transparency: "opaque", show_as: "free"}))
+
+      assert result["showAs"] == "busy"
+    end
+
+    test "a stored state Graph does not block with is busy" do
+      result = format(timed(%{transparency: "opaque", show_as: "unknown"}))
+
+      assert result["showAs"] == "busy"
+    end
   end
 
   describe "format_event_data/1 — sensitivity (visibility)" do
@@ -359,12 +385,14 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.EventMapperTest do
       refute Map.has_key?(result, "attendees")
     end
 
-    test "the ad-hoc meeting's single attendee is still sent" do
+    # Graph mails every attendee on every write, and Tymeslot already emails
+    # a booking's guest. No key rather than an empty list, which would mail a
+    # cancellation to a guest Graph already lists.
+    test "a booking's guest is not made an attendee" do
       result =
         format(timed_event(%{attendee_email: "ada@example.com", attendee_name: "Ada"}))
 
-      assert [%{"emailAddress" => %{"address" => "ada@example.com", "name" => "Ada"}}] =
-               result["attendees"]
+      refute Map.has_key?(result, "attendees")
     end
 
     test "keeps a cached attendee's label rather than replacing it with the address" do
@@ -404,6 +432,17 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.EventMapperTest do
 
       assert [%{"emailAddress" => %{"address" => "ada@example.com"}}] = result["attendees"]
     end
+  end
+
+  defp timed(attrs) do
+    Map.merge(
+      %{
+        summary: "Away",
+        start_time: ~U[2026-04-18 10:00:00Z],
+        end_time: ~U[2026-04-18 11:00:00Z]
+      },
+      attrs
+    )
   end
 
   # Every payload here has a rule Graph can express, or none.

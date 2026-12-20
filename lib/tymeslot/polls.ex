@@ -28,6 +28,7 @@ defmodule Tymeslot.Polls do
     Voting
   }
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Repo
   alias Tymeslot.Security.EncryptedString
 
@@ -69,6 +70,10 @@ defmodule Tymeslot.Polls do
 
   A host without a calendar connected is refused with `{:error, :no_calendar}`:
   the voting page stays closed until they have one.
+
+  A host already holding their total of drafts and open polls is refused with
+  `{:error, {:total_reached, :open_polls}}` (`Tymeslot.AccountLimits.AccountTotals`),
+  and one creating polls too fast with `{:error, {:throttled, message}}`.
   """
   @spec create_poll(integer(), map()) ::
           {:ok, PollSchema.t()}
@@ -83,6 +88,8 @@ defmodule Tymeslot.Polls do
              | :no_username
              | :no_calendar
              | {:rate_limited, non_neg_integer()}
+             | AccountTotals.refusal()
+             | {:throttled, String.t()}
              | Ecto.Changeset.t()}
   defdelegate create_poll(user_id, attrs), to: Creation
 
@@ -94,7 +101,8 @@ defmodule Tymeslot.Polls do
   held on it (`PollSchema.draft_invitees/1`) rather than invited, and nothing
   is emailed. It needs no calendar or username yet. Its meeting type and
   times are held to the rules `create_poll/2` applies, so a draft never
-  carries a time already past or more times than a poll may have.
+  carries a time already past or more times than a poll may have. It is held
+  to the same total and rate limit as `create_poll/2`.
   """
   @spec create_draft(integer(), map()) ::
           {:ok, PollSchema.t()}
@@ -104,6 +112,8 @@ defmodule Tymeslot.Polls do
              | :location_not_found
              | :too_many_slots
              | :slot_in_past
+             | AccountTotals.refusal()
+             | {:throttled, String.t()}
              | Ecto.Changeset.t()}
   defdelegate create_draft(user_id, attrs), to: Creation
 
@@ -253,8 +263,7 @@ defmodule Tymeslot.Polls do
   someone the host does not want counted: a joke entry, or someone who has
   dropped out. Nobody is emailed about it.
 
-  Written under the poll's row lock, like cancelling and editing, so a
-  removal never lands on a poll confirmed in the meantime. Once the last
+  Written under `Tymeslot.Polls.OpenPollLock`. Once the last
   invitee is gone the poll's reminders are cancelled, with nobody left to
   remind. If everyone still on the poll has voted, the host is nudged to
   pick a time, as the last vote would have done.
@@ -277,8 +286,7 @@ defmodule Tymeslot.Polls do
   someone who lost the email. See `Tymeslot.Polls.Invitations.resend/2` for
   which email goes out and when it is refused.
 
-  Written under the poll's row lock, like removing someone, so it never goes
-  out for a poll confirmed in the meantime, and two clicks send one email.
+  Written under `Tymeslot.Polls.OpenPollLock`, so two clicks send one email.
   An id that is not a confirmed participant of this poll, including one that
   is not a UUID at all, is `{:error, :not_found}`.
   """
@@ -355,9 +363,8 @@ defmodule Tymeslot.Polls do
   open poll and emails each new invitee their link once the invitations have
   committed. See `Tymeslot.Polls.Invitations.insert/2`.
 
-  Written under the poll's row lock, like cancelling and editing, so an
-  invitation never lands on a poll confirmed in the meantime, and the
-  reminders it schedules are for the deadline the poll holds now.
+  Written under `Tymeslot.Polls.OpenPollLock`, so the reminders it schedules
+  are for the deadline the poll holds now.
 
   Returns `{:error, :voting_closed}` for an open poll whose deadline has
   passed (the host can move the deadline to invite more people) and

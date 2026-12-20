@@ -10,13 +10,20 @@ defmodule Tymeslot.Security.FieldValidators.NameValidator do
     * `:required` (default `true`): when `false`, a missing or blank name
       is valid.
     * `:min_length` (default 2) and `:max_length` (default 100), counted
-      on the trimmed name.
+      on the trimmed name. The minimum counts the characters a reader sees;
+      the maximum counts codepoints, as the columns names are stored in do
+      (`Tymeslot.Utils.TextLength`).
 
   An optional display name (the `:full_name` field type in
   `Tymeslot.Security.InputProcessor`) is `required: false, min_length: 1`.
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
+
+  alias Tymeslot.Security.FieldValidators.FieldValidator
+  alias Tymeslot.Utils.TextLength
+
+  @behaviour FieldValidator
 
   @name_min_length 2
   @name_max_length 100
@@ -41,6 +48,7 @@ defmodule Tymeslot.Security.FieldValidators.NameValidator do
       iex> validate("John<script>")
       {:error, "Name contains invalid characters"}
   """
+  @impl FieldValidator
   @spec validate(any(), keyword()) :: :ok | {:error, String.t()}
   def validate(name, opts \\ [])
 
@@ -65,7 +73,7 @@ defmodule Tymeslot.Security.FieldValidators.NameValidator do
            min_length: min_length
          )}
 
-      String.length(trimmed_name) > max_length ->
+      TextLength.count(trimmed_name) > max_length ->
         {:error,
          dgettext("errors_input", "Name is too long (maximum %{max_length} characters)",
            max_length: max_length
@@ -96,7 +104,6 @@ defmodule Tymeslot.Security.FieldValidators.NameValidator do
   end
 
   defp excessive_whitespace?(name) do
-    # Check for more than 2 consecutive spaces
     Regex.match?(~r/\s{3,}/, name)
   end
 

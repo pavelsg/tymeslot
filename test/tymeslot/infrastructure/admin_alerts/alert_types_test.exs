@@ -33,12 +33,12 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
 
       msg =
         AlertTypes.format_message(:configured_email_exhausted, %{
-          template: "refund_processed_template.refund_processed_email",
+          template: "notice_template.notice_email",
           job_id: 81,
           reason_code: :econnrefused
         })
 
-      assert msg =~ "refund_processed_template.refund_processed_email"
+      assert msg =~ "notice_template.notice_email"
       assert msg =~ "job 81"
       assert msg =~ "econnrefused"
     end
@@ -54,50 +54,6 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
 
       assert msg =~ "user 42"
       assert msg =~ "database_unavailable"
-    end
-
-    test ":unhandled_webhook includes event type and ID" do
-      msg =
-        AlertTypes.format_message(:unhandled_webhook, %{
-          event_type: "charge.failed",
-          event_id: "evt_123"
-        })
-
-      assert msg =~ "charge.failed"
-      assert msg =~ "evt_123"
-    end
-
-    test ":refund_processed includes user_id and amount" do
-      msg = AlertTypes.format_message(:refund_processed, %{user_id: 42, total_refunded: 5000})
-      assert msg =~ "42"
-      assert msg =~ "5000"
-    end
-
-    test ":unlinked_refund includes charge_id and amount" do
-      msg =
-        AlertTypes.format_message(:unlinked_refund, %{charge_id: "ch_abc", total_refunded: 3000})
-
-      assert msg =~ "ch_abc"
-      assert msg =~ "3000"
-    end
-
-    test ":dispute_created includes dispute_id, reason, and manual review" do
-      msg =
-        AlertTypes.format_message(:dispute_created, %{
-          dispute_id: "dp_1",
-          reason_code: :dispute_created,
-          reason_message: "fraudulent"
-        })
-
-      assert msg =~ "dp_1"
-      assert msg =~ "fraudulent"
-      assert msg =~ "Manual review"
-    end
-
-    test ":dispute_lost includes dispute_id and user_id" do
-      msg = AlertTypes.format_message(:dispute_lost, %{dispute_id: "dp_2", user_id: 99})
-      assert msg =~ "dp_2"
-      assert msg =~ "99"
     end
 
     test ":calendar_sync_error includes the masked email and reason" do
@@ -209,46 +165,6 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
       assert msg == "New error: RuntimeError in Tymeslot.Bookings.create_booking/2: boom"
     end
 
-    test ":reconciliation_incomplete names how many subscriptions could not be looked up" do
-      assert AlertTypes.format_message(:reconciliation_incomplete, %{unresolved_count: 12}) ==
-               "Payment reconciliation could not look up 12 subscriptions at Stripe, " <>
-                 "so it did not check for subscriptions missing there"
-    end
-
-    test ":reconciliation_discrepancies includes count" do
-      msg =
-        AlertTypes.format_message(:reconciliation_discrepancies, %{discrepancies_count: 3})
-
-      assert msg =~ "3"
-      assert msg =~ "discrepancies"
-    end
-
-    test ":dunning_stalled includes the subscription ID and the days past due" do
-      metadata = %{stripe_subscription_id: "sub_stalled_1", days_past_due: 312}
-      msg = AlertTypes.format_message(:dunning_stalled, metadata)
-
-      assert msg =~ "sub_stalled_1"
-      assert msg =~ "312"
-      assert AlertTypes.dedup_key(:dunning_stalled, metadata) =~ "sub_stalled_1"
-
-      refute AlertTypes.dedup_key(:dunning_stalled, metadata) ==
-               AlertTypes.dedup_key(:dunning_stalled, %{
-                 metadata
-                 | stripe_subscription_id: "sub_stalled_2"
-               })
-    end
-
-    test ":account_deletion_billing_sync_failed names the user and the failure" do
-      msg =
-        AlertTypes.format_message(:account_deletion_billing_sync_failed, %{
-          user_id: 4242,
-          reason_message: "stripe_down"
-        })
-
-      assert msg =~ "4242"
-      assert msg =~ "stripe_down"
-    end
-
     # The daily sweep re-queues a stuck deletion, so each day's final attempt
     # raises this type again, possibly with a different refusal.
     test ":account_deletion_stalled dedups per account, whatever the refusal" do
@@ -287,29 +203,6 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
                AlertTypes.dedup_key(:account_deletion_stalled, held)
     end
 
-    # The daily dunning run raises this type afresh each pass, with the day
-    # count one higher. Keyed on the message, every pass looked new and the
-    # admin was emailed daily about a condition nobody had resolved yet.
-    test ":dunning_stalled dedups across runs as the day count climbs" do
-      key = fn days ->
-        AlertTypes.dedup_key(:dunning_stalled, %{
-          stripe_subscription_id: "sub_stalled_1",
-          days_past_due: days
-        })
-      end
-
-      assert key.(312) == key.(313)
-
-      refute AlertTypes.format_message(:dunning_stalled, %{
-               stripe_subscription_id: "sub_stalled_1",
-               days_past_due: 312
-             }) ==
-               AlertTypes.format_message(:dunning_stalled, %{
-                 stripe_subscription_id: "sub_stalled_1",
-                 days_past_due: 313
-               })
-    end
-
     test ":upload_delete_failed asks for the file to be removed by hand" do
       msg =
         AlertTypes.format_message(:upload_delete_failed, %{
@@ -344,25 +237,6 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
 
       assert key.("avatars/1/a.png", :eacces) == key.("themes/2/1/images/b.jpg", :eacces)
       refute key.("avatars/1/a.png", :eacces) == key.("avatars/1/a.png", :erofs)
-    end
-
-    test ":late_payment_refund_failed names the payment, the job and how to settle it" do
-      metadata = %{booking_payment_id: "bp_late_1", oban_job_id: 4242, reason: :stripe_down}
-      msg = AlertTypes.format_message(:late_payment_refund_failed, metadata)
-
-      assert msg =~ "bp_late_1"
-      assert msg =~ "still owed"
-      assert msg =~ "refund the booking from the host's payments settings"
-      assert msg =~ "retry Oban job 4242"
-    end
-
-    test ":subscription_not_in_database includes stripe subscription ID" do
-      msg =
-        AlertTypes.format_message(:subscription_not_in_database, %{
-          stripe_subscription_id: "sub_abc123"
-        })
-
-      assert msg =~ "sub_abc123"
     end
 
     test ":recipient_email_rejected includes the connect account identifier and reason" do
@@ -495,10 +369,10 @@ defmodule Tymeslot.Infrastructure.AdminAlerts.AlertTypesTest do
     end
 
     test "other types fall back to the formatted message" do
-      metadata = %{event_type: "invoice.paid", event_id: "evt_1"}
+      metadata = %{user_id: 42, reason_code: :timeout}
 
-      assert AlertTypes.dedup_key(:unhandled_webhook, metadata) ==
-               AlertTypes.format_message(:unhandled_webhook, metadata)
+      assert AlertTypes.dedup_key(:user_registered_hook_failed, metadata) ==
+               AlertTypes.format_message(:user_registered_hook_failed, metadata)
     end
 
     # analytics_tracking_anomaly dedup_key/2 — spam-prevention invariant:

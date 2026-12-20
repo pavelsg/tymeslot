@@ -390,7 +390,20 @@ defmodule Tymeslot.ThemeCustomizations do
     spec.tokens(Specs.settings(spec, to_map(customization)), overrides)
   end
 
-  # New orchestrator functions for component interface
+  @doc """
+  The custom colour the organiser chose for the page `profile` presents (its
+  own, or the booking page applied to it), as that page reads it: `nil` when
+  it uses one of the theme's preset schemes, or is not customised.
+  """
+  @spec custom_colour(ProfileSchema.t()) :: String.t() | nil
+  def custom_colour(%ProfileSchema{booking_theme: theme_id} = profile) do
+    customization = profile |> scope_for() |> get_by_profile_and_theme(theme_id)
+
+    theme_id
+    |> Specs.for_theme()
+    |> Specs.settings(to_map(customization))
+    |> Map.get("custom_palette_seed")
+  end
 
   @doc """
   The customisation the dashboard starts from: the saved one, or the theme's
@@ -498,7 +511,6 @@ defmodule Tymeslot.ThemeCustomizations do
     end
   end
 
-  # Helper to get profile by user_id
   @spec get_profile_by_user_id(user_id()) :: ProfileSchema.t() | nil
   defp get_profile_by_user_id(user_id) do
     ThemeCustomizationQueries.get_profile_by_user_id(user_id)

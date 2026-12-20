@@ -12,6 +12,7 @@ defmodule Tymeslot.Auth.UserQueries do
   alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Jobs.ObanJobQueries
+  alias Tymeslot.Locales
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Repo
@@ -171,11 +172,35 @@ defmodule Tymeslot.Auth.UserQueries do
   end
 
   @doc """
+  Records the language the user's browser or session last asked for and
+  returns the user carrying it. It never touches `locale`, the user's own
+  choice.
+
+  Does nothing for `nil`, for a language the interface is not offered in, or
+  for the one already recorded, so it is cheap to call on every page load.
+  Uses `update_all`, as `touch_last_active_at/1` does, so a visit does not
+  bump `updated_at`.
+  """
+  @spec record_detected_locale(UserSchema.t(), String.t() | nil) :: UserSchema.t()
+  def record_detected_locale(%UserSchema{detected_locale: recorded} = user, locale) do
+    case Locales.acceptable(locale, :admin) do
+      unchanged when unchanged in [nil, recorded] ->
+        user
+
+      detected ->
+        query = from(u in UserSchema, where: u.id == ^user.id)
+        Repo.update_all(query, set: [detected_locale: detected])
+        %{user | detected_locale: detected}
+    end
+  end
+
+  @doc """
   Deletes the given user row.
 
   Bare single-table delete. Callers needing the anonymise-then-delete
   transaction (required for tax-record retention, see
-  `Tymeslot.Auth.AccountDeletion`) must use `Tymeslot.Auth.delete_account/1`
+  `Tymeslot.Auth.AccountDeletion.Purge`) must use
+  `Tymeslot.Auth.AccountDeletion.delete_account/1`
   rather than calling this directly.
   """
   @spec delete_user_row(UserSchema.t()) :: {:ok, UserSchema.t()} | {:error, Changeset.t()}
@@ -190,14 +215,15 @@ defmodule Tymeslot.Auth.UserQueries do
   paying subscribers), so a protected account never takes a place in the
   batch.
 
-  An account sent a verification link since `cutoff` is left out, so a link
-  its owner asked for recently still works when it is followed. So is an
-  admin, and so is an account with a meeting still to come that nobody has
-  cancelled: its booking page took that booking from a guest, so it goes only
-  once the meeting is over. Nothing else is spared: no route gives an
-  unverified account a session (a sign-in either verifies it, when a provider
-  vouches for the email, or is refused and sent a fresh link), so one used
-  under older rules is as locked out as one never used.
+  An account sent a verification link since `cutoff` is left out, so a link its
+  owner asked for recently still works when it is followed. So is an admin, an
+  invited account (an admin made it and decides when it goes), and an account
+  with a meeting still to come that nobody has cancelled: its booking page took
+  that booking from a guest, so it goes only once the meeting is over. Nothing
+  else is spared: no route gives an unverified account a session (a sign-in
+  either verifies it, when a provider vouches for the email, or is refused and
+  sent a fresh link), so one used under older rules is as locked out as one
+  never used.
   """
   @spec list_stale_unverified_users(DateTime.t(), pos_integer(), [integer()]) :: [UserSchema.t()]
   def list_stale_unverified_users(%DateTime{} = cutoff, limit, excluded_ids \\ [])
@@ -212,11 +238,10 @@ defmodule Tymeslot.Auth.UserQueries do
 
   @doc """
   Whether user `id` still meets every condition of
-  `list_stale_unverified_users/3` for `cutoff`: still unverified, not an
-  admin, not invited, not sent a fresh link, and with no meeting still to
-  come. Run under
-  the row lock just before a purge deletes the account, it catches one that
-  was verified, promoted or booked since the list was read.
+  `list_stale_unverified_users/3` for `cutoff`: still unverified, not an admin,
+  not invited, not sent a fresh link, and with no meeting still to come. Run
+  under the row lock just before a purge deletes the account, it catches one
+  that was verified, promoted or booked since the list was read.
   """
   @spec stale_unverified_user?(integer(), DateTime.t()) :: boolean()
   def stale_unverified_user?(id, %DateTime{} = cutoff) do
@@ -274,6 +299,26 @@ defmodule Tymeslot.Auth.UserQueries do
     query = from(u in UserSchema, where: u.id == ^user_id)
     Repo.update_all(query, set: [last_active_at: DateTime.utc_now(:second)])
     :ok
+  end
+
+  @doc """
+  Stamps that the user acknowledged how sending from their own email server
+  works, keeping the first time when it is already set, and returns the
+  stored row.
+  """
+  @spec stamp_custom_sender_acknowledged(integer()) ::
+          {:ok, UserSchema.t()} | {:error, :not_found}
+  def stamp_custom_sender_acknowledged(user_id) when is_integer(user_id) do
+    query =
+      from(u in UserSchema,
+        where: u.id == ^user_id and is_nil(u.custom_sender_acknowledged_at),
+        select: u
+      )
+
+    case Repo.update_all(query, set: [custom_sender_acknowledged_at: DateTime.utc_now(:second)]) do
+      {1, [updated]} -> {:ok, updated}
+      {0, []} -> get_user(user_id)
+    end
   end
 
   @doc """

@@ -14,12 +14,15 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
       computed because a selected calendar could not be read, at least
       `:refusals_per_user` times within the window. Their booking pages offer
       nothing, which is the revenue-affecting symptom. Recorded durably by
-      `track_availability/2` from the availability path.
+      `track_availability/2` from the reads that serve a guest. An organiser
+      with a calendar flagged for reconnection since the window began is left
+      out: the organiser has been asked to reconnect, and a burst of such
+      flags is the `"reauth_flags"` signal's to report.
     * `"reauth_flags"`: calendar integrations newly flagged `needs_reauth`
       within the window. A handful a day is churn; a burst in one hour means a
       rotated client secret or a provider outage.
-    * `"auto_pause"`: integrations `Tymeslot.Workers.IntegrationAutoPauseWorker`
-      gave up on in one run. Reported by that worker via
+    * `"auto_pause"`: integrations `Tymeslot.Integrations.HealthCheck.AutoPause`
+      gave up on in one run. Reported by it via
       `report_auto_pauses/2`, as one alert per run.
 
   The first two are evaluated hourly by
@@ -81,6 +84,7 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Clock
   alias Tymeslot.Infrastructure.AdminAlerts
   alias Tymeslot.Infrastructure.Logging.LogFormat
@@ -88,8 +92,6 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
   alias Tymeslot.Integrations.HealthCheck.{AlertStateQueries, AlertStateSchema}
   alias Tymeslot.Integrations.HealthCheck.AvailabilityRefusalQueries
   alias Tymeslot.Repo
-
-  @unavailable_reasons [:some_calendars_unavailable, :all_calendars_unavailable]
 
   @defaults [
     window_hours: 1,
@@ -122,13 +124,13 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
   Returns `result` unchanged, first recording a refusal for `user_id` when it
   says the organiser's calendars could not all be read.
 
-  Wraps the availability path's fetch results. Recording never fails the
-  caller: a refusal that cannot be written is logged and dropped, because the
-  visitor's page matters more than the operator's count.
+  Wraps the availability path's fetch results, where every error, a timeout or
+  a crashed fetch included, left the guest with nothing to book. Recording
+  never fails the caller: a refusal that cannot be written is logged and
+  dropped, because the visitor's page matters more than the operator's count.
   """
   @spec track_availability(result, pos_integer() | nil) :: result when result: term()
-  def track_availability({:error, reason} = result, user_id)
-      when reason in @unavailable_reasons and is_integer(user_id) do
+  def track_availability({:error, _reason} = result, user_id) when is_integer(user_id) do
     record_refusal(user_id)
     result
   end
@@ -303,12 +305,21 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
   end
 
   defp measure(:availability_refusals, window_end, config) do
-    users =
+    from = window_start(window_end, config)
+
+    refused =
       AvailabilityRefusalQueries.users_refused_at_least(
-        window_start(window_end, config),
+        from,
         window_end,
         Keyword.fetch!(config, :refusals_per_user)
       )
+
+    awaiting_reconnect =
+      refused
+      |> Enum.map(&elem(&1, 0))
+      |> CalendarIntegrationQueries.user_ids_flagged_for_reauth(from)
+
+    users = Enum.reject(refused, fn {user_id, _refusals} -> user_id in awaiting_reconnect end)
 
     %{
       count: length(users),
@@ -454,6 +465,6 @@ defmodule Tymeslot.Integrations.HealthCheck.Alerting do
   end
 
   defp config do
-    Keyword.merge(@defaults, Application.get_env(:tymeslot, :integration_health_alerting, []))
+    Keyword.merge(@defaults, AppEnv.get_env(:tymeslot, :integration_health_alerting, []))
   end
 end

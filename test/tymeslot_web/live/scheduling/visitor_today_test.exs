@@ -12,7 +12,7 @@ defmodule TymeslotWeb.Live.Scheduling.VisitorTodayTest do
   run; at every instant one of them is.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :scheduling
   @moduletag :themes
@@ -22,10 +22,9 @@ defmodule TymeslotWeb.Live.Scheduling.VisitorTodayTest do
   import Tymeslot.Factory
   import Tymeslot.Test.ClockHelpers
 
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Availability.Calculate
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Profiles
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.TestMocks
   alias TymeslotWeb.ThemeTestMatrix
 
@@ -33,8 +32,6 @@ defmodule TymeslotWeb.Live.Scheduling.VisitorTodayTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
     TestMocks.setup_all_mocks()
 
     user = insert(:user)
@@ -169,7 +166,7 @@ defmodule TymeslotWeb.Live.Scheduling.VisitorTodayTest do
     {start_date, end_date} = Calculate.display_range(year, month, week_start)
 
     key =
-      AvailabilityCache.availability_range_key(
+      Cache.availability_range_key(
         profile.user_id,
         start_date,
         end_date,
@@ -179,6 +176,6 @@ defmodule TymeslotWeb.Live.Scheduling.VisitorTodayTest do
         nil
       )
 
-    match?({:ok, _map}, AvailabilityCache.get_or_compute_events(key, fn -> {:error, :probe} end))
+    match?({:ok, _map}, Cache.get_or_compute_events(key, fn -> {:error, :probe} end))
   end
 end

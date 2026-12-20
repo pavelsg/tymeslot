@@ -7,19 +7,23 @@ defmodule TymeslotWeb.Hooks.DashboardHooks do
   single hook that runs the others in turn.
   """
 
+  alias Phoenix.Component
   alias Phoenix.LiveView.Socket
+  alias Tymeslot.AppEnv
   alias TymeslotWeb.Hooks.AnnouncementsHook
   alias TymeslotWeb.Hooks.AppLocaleHook
   alias TymeslotWeb.Hooks.AuthLiveSessionHook
   alias TymeslotWeb.Hooks.ClientInfoHook
   alias TymeslotWeb.Hooks.DashboardInitHook
   alias TymeslotWeb.Hooks.FeatureAssignsHook
+  alias TymeslotWeb.Hooks.RecentAuthHook
   alias TymeslotWeb.Hooks.RouteBundleHook
 
   require Logger
 
   @dashboard_hooks [
     {AuthLiveSessionHook, :ensure_authenticated},
+    RecentAuthHook,
     AppLocaleHook,
     ClientInfoHook,
     DashboardInitHook,
@@ -29,6 +33,7 @@ defmodule TymeslotWeb.Hooks.DashboardHooks do
 
   @onboarding_hooks [
     {AuthLiveSessionHook, :ensure_authenticated},
+    RecentAuthHook,
     AppLocaleHook,
     ClientInfoHook
   ]
@@ -37,6 +42,10 @@ defmodule TymeslotWeb.Hooks.DashboardHooks do
   @spec on_mount(:dashboard | :onboarding, map(), map(), Socket.t()) ::
           {:cont, Socket.t()} | {:halt, Socket.t()}
   def on_mount(:dashboard, params, session, socket) do
+    # Live navigation keeps the first page's root layout and viewport meta, so
+    # every page here agrees on `cover` and pads its own safe areas.
+    socket = Component.assign(socket, :viewport_fit, :cover)
+
     hooks =
       @dashboard_hooks ++
         dashboard_additional_hooks() ++
@@ -62,7 +71,7 @@ defmodule TymeslotWeb.Hooks.DashboardHooks do
   @spec dashboard_additional_hooks() :: list()
   def dashboard_additional_hooks do
     :tymeslot
-    |> Application.get_env(:dashboard_additional_hooks, [])
+    |> AppEnv.get_env(:dashboard_additional_hooks, [])
     |> normalise_additional_hooks()
     |> Enum.map(&validate_additional_hook!/1)
   end

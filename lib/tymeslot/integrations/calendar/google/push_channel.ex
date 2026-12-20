@@ -24,10 +24,11 @@ defmodule Tymeslot.Integrations.Calendar.Google.PushChannel do
   require Logger
 
   alias Ecto.UUID
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Defaults
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI
   alias Tymeslot.Integrations.Calendar.HTTP
@@ -44,7 +45,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.PushChannel do
           | {:error, :circuit_open}
           | CalendarAPI.api_error()
   def register_push_channel(%CalendarIntegrationSchema{} = integration) do
-    case Application.get_env(:tymeslot, :webhook_base_url) do
+    case AppEnv.get_env(:tymeslot, :webhook_base_url) do
       nil ->
         {:error, :webhook_base_url_not_configured}
 

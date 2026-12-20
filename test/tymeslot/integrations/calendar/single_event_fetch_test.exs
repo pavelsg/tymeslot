@@ -6,8 +6,7 @@ defmodule Tymeslot.Integrations.Calendar.SingleEventFetchTest do
   not be asked", which they must not: only a 404 or 410 is `:not_found`.
   """
 
-  # Not async: the calendar circuit breakers are VM-wide.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integrations
@@ -361,7 +360,7 @@ defmodule Tymeslot.Integrations.Calendar.SingleEventFetchTest do
 
   test "reports a provider that cannot fetch one event" do
     user = insert(:user)
-    integration = insert(:calendar_integration, user: user, provider: "exchange")
+    integration = insert(:calendar_integration, user: user, provider: "debug")
 
     assert {:error, :unsupported} =
              Operations.fetch_event(%{uid: "grid-6"}, {integration.id, user.id})

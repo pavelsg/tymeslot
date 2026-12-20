@@ -8,15 +8,26 @@ defmodule Tymeslot.FreeBusy do
   calendar events the availability engine treats as blocking, plus the
   profile's time off, so a holiday entered in Tymeslot rather than in a
   calendar is published as busy too.
+
+  The feed also reads live the blocking calendars the event cache does not
+  hold, as the booking page does; `busy_intervals/3`, for the dashboard's
+  quicker reads, takes the cache alone.
+
+  An event counts as the booking page counts it
+  (`Tymeslot.Availability.Bookability.busy_for_bookings?/2`), so the
+  organiser's "Treat as Busy" or "Treat as Free" on an all-day event reaches
+  the feed too.
   """
 
-  alias Tymeslot.Availability.{Events, TimeOff}
+  alias Tymeslot.Availability.{Bookability, Events, TimeOff}
   alias Tymeslot.Clock
   alias Tymeslot.Integrations.Calendar.AvailabilityView
   alias Tymeslot.Integrations.Calendar.CalendarEvent
   alias Tymeslot.Integrations.Calendar.CalendarEventQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.FreebusyGenerator
+  alias Tymeslot.Integrations.Calendar.Outlook.UncachedCalendars
+  alias Tymeslot.Integrations.Calendar.SeriesPreview
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Profiles.ProfileSchema
@@ -75,42 +86,55 @@ defmodule Tymeslot.FreeBusy do
       window_start: window_start,
       window_end: window_end,
       organizer_email: organizer_email(profile),
-      intervals: busy_intervals(profile, window_start, window_end)
+      intervals: busy_intervals(profile, window_start, window_end, :live)
     )
   end
 
   @doc """
   Returns the profile's busy intervals (UTC `{start, end}` pairs) overlapping
-  the window, derived from connected-calendar events that block availability
-  and from the profile's time off.
+  the window, derived from the cached connected-calendar events that block
+  availability and from the profile's time off.
   """
   @spec busy_intervals(ProfileSchema.t(), DateTime.t(), DateTime.t()) ::
           [FreebusyGenerator.interval()]
-  def busy_intervals(%ProfileSchema{} = profile, window_start, window_end) do
-    integrations = CalendarIntegrationQueries.list_active_for_user(profile.user_id)
-    all_busy_ids = MapSet.new(for %{all_events_busy: true, id: id} <- integrations, do: id)
+  def busy_intervals(%ProfileSchema{} = profile, window_start, window_end),
+    do: busy_intervals(profile, window_start, window_end, :cached)
 
+  # `:cached` reads the event cache only, which is quick enough to page
+  # through. The published feed (`:live`) also reads live the blocking
+  # calendars the cache does not hold yet (an Outlook calendar whose own feed
+  # has not been read, `Outlook.UncachedCalendars`), as the booking page
+  # does, so their busy time is not published as free.
+  defp busy_intervals(profile, window_start, window_end, reach) do
+    integrations = CalendarIntegrationQueries.list_active_for_user(profile.user_id)
+    by_id = Map.new(integrations, &{&1.id, &1})
+    overrides = Bookability.for_user(profile.user_id)
+
+    # This reads the event cache directly rather than through
+    # `Ics.Provider.list_events/2`, so it applies a subscription's
+    # `all_events_busy` itself, or a holiday that blocks bookings would be
+    # published as free.
+    ids = Enum.map(integrations, & &1.id)
+    rules = AvailabilityView.rules(integrations)
+
+    # A series written from the calendar is cached as one row until its next
+    # sync, so its later occurrences are previewed from that row.
     event_intervals =
-      integrations
-      |> Enum.map(& &1.id)
-      |> CalendarEventQueries.in_range(
-        {window_start, window_end},
-        AvailabilityView.rules(integrations)
-      )
-      |> Enum.map(&apply_all_events_busy(&1, all_busy_ids))
-      |> Enum.filter(&CalendarEvent.blocking?/1)
+      ids
+      |> CalendarEventQueries.in_range({window_start, window_end}, rules)
+      |> Enum.concat(SeriesPreview.blocking_events(ids, {window_start, window_end}, rules))
+      |> Enum.concat(uncached_events(reach, integrations, {window_start, window_end}))
+      |> Enum.map(&Bookability.as_presented(&1, Map.get(by_id, &1.calendar_integration_id)))
+      |> Enum.filter(&Bookability.busy_for_bookings?(&1, overrides))
       |> Enum.flat_map(&event_interval(&1, Profiles.timezone(profile)))
 
     event_intervals ++ TimeOff.busy_intervals(profile, window_start, window_end)
   end
 
-  # This reads the event cache directly rather than through
-  # `Ics.Provider.list_events/2`, so it applies a subscription's
-  # `all_events_busy` itself, or a holiday that blocks bookings would be
-  # published as free.
-  defp apply_all_events_busy(%CalendarEvent{calendar_integration_id: id} = event, all_busy_ids) do
-    if MapSet.member?(all_busy_ids, id), do: CalendarEvent.as_busy(event), else: event
-  end
+  defp uncached_events(:cached, _integrations, _window), do: []
+
+  defp uncached_events(:live, integrations, window),
+    do: Enum.flat_map(integrations, &UncachedCalendars.events(&1, window))
 
   # An all-day event spans the owner's local day, as it does on the booking
   # page. A profile with no timezone is read as UTC, as its time off is.

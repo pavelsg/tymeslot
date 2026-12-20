@@ -327,6 +327,7 @@ msgstr "Réinitialiser votre mot de passe"
 msgid "Reset your password:"
 msgstr "Réinitialiser votre mot de passe :"
 
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
 #: lib/tymeslot/emails/templates/email_change_notification.ex
 #: lib/tymeslot/emails/templates/no_password_to_reset.ex
 #: lib/tymeslot/emails/templates/password_reset.ex
@@ -597,8 +598,8 @@ msgstr "Comme vous l’avez demandé, votre compte Tymeslot a été supprimé, a
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "As you asked, your Tymeslot account is scheduled for deletion on %{date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
-msgstr "Comme vous l’avez demandé, votre compte Tymeslot sera supprimé le %{date}. D’ici là, il est gelé : votre page de réservation est hors ligne et personne ne peut réserver avec vous. Si vous changez d’avis, connectez-vous avant cette date pour restaurer votre compte."
+msgid "As you asked, your Tymeslot account is scheduled for deletion on %{on_date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
+msgstr "Comme vous l’avez demandé, votre compte Tymeslot sera supprimé le %{on_date}. D’ici là, il est gelé : votre page de réservation est hors ligne et personne ne peut réserver avec vous. Si vous changez d’avis, connectez-vous avant cette date pour restaurer votre compte."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -617,8 +618,8 @@ msgstr "Si vous n’êtes pas à l’origine de cette demande, connectez-vous d�
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "On %{date}."
-msgstr "Le %{date}."
+msgid "On %{on_date}."
+msgstr "Le %{on_date}."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -652,8 +653,8 @@ msgstr "Vos réservations à venir seront supprimées de Tymeslot avec votre com
 
 #: lib/tymeslot/emails/templates/signup_attempt_notice.ex
 #, elixir-autogen, elixir-format
-msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{date}. If it was you, sign in before then to restore that account, or sign up again after that date."
-msgstr "Quelqu’un vient d’essayer de créer un nouveau compte Tymeslot avec cette adresse e-mail. Elle appartient à un compte dont la suppression est prévue le %{date}. Si c’était vous, connectez-vous avant cette date pour restaurer ce compte, ou inscrivez-vous de nouveau après cette date."
+msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{on_date}. If it was you, sign in before then to restore that account, or sign up again after that date."
+msgstr "Quelqu’un vient d’essayer de créer un nouveau compte Tymeslot avec cette adresse e-mail. Elle appartient à un compte dont la suppression est prévue le %{on_date}. Si c’était vous, connectez-vous avant cette date pour restaurer ce compte, ou inscrivez-vous de nouveau après cette date."
 
 #: lib/tymeslot/emails/templates/social_signup_confirmation.ex
 #, elixir-autogen, elixir-format
@@ -798,9 +799,195 @@ msgstr "Votre compte Tymeslot est prêt. Acceptez l’invitation pour vous conne
 #: lib/tymeslot/email_sending.ex
 #, elixir-autogen, elixir-format
 msgid "SMTP sending test"
-msgstr "Test d'envoi SMTP"
+msgstr "Test d’envoi SMTP"
 
 #: lib/tymeslot/email_sending.ex
 #, elixir-autogen, elixir-format
 msgid "Your SMTP server accepted this test message."
 msgstr "Votre serveur SMTP a accepté ce message de test."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Email sending"
+msgstr "Envoi d’e-mails"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "If it wasn't, delete the custom sender under Profile > Email sending, change your Tymeslot password, and revoke the email password or app access you used."
+msgstr "Sinon, supprimez l’expéditeur personnalisé dans Profil > Envoi d’e-mails, changez votre mot de passe Tymeslot et révoquez le mot de passe de messagerie ou l’accès d’application que vous avez utilisé."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "If this was you, there's nothing to do."
+msgstr "Si c’était bien vous, vous n’avez rien à faire."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Open Profile > Email sending to fix it, or switch custom sending off to use Tymeslot's sender."
+msgstr "Ouvrez Profil > Envoi d’e-mails pour corriger le problème, ou désactivez l’envoi personnalisé pour utiliser l’expéditeur de Tymeslot."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Open email sending settings"
+msgstr "Ouvrir les paramètres d’envoi d’e-mails"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was added on %{date}."
+msgstr "L’expéditeur personnalisé de vos e-mails de réservation a été ajouté le %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was deleted on %{date}."
+msgstr "L’expéditeur personnalisé de vos e-mails de réservation a été supprimé le %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was disabled on %{date}."
+msgstr "L’expéditeur personnalisé de vos e-mails de réservation a été désactivé le %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was enabled on %{date}."
+msgstr "L’expéditeur personnalisé de vos e-mails de réservation a été activé le %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was updated on %{date}."
+msgstr "L’expéditeur personnalisé de vos e-mails de réservation a été mis à jour le %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Tymeslot could not send your booking emails through your email server (%{reason})."
+msgstr "Tymeslot n’a pas pu envoyer vos e-mails de réservation via votre serveur de messagerie (%{reason})."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Until this is fixed, your guests will not receive confirmations, reminders or cancellations."
+msgstr "Tant que le problème n’est pas résolu, vos invités ne recevront ni confirmations, ni rappels, ni annulations."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Wasn't you?"
+msgstr "Ce n’était pas vous ?"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking emails are not being sent"
+msgstr "Vos e-mails de réservation ne sont pas envoyés"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Your email sending settings were changed"
+msgstr "Vos paramètres d’envoi d’e-mails ont été modifiés"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "a secure connection to the server could not be made"
+msgstr "impossible d’établir une connexion sécurisée avec le serveur"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved settings are not valid"
+msgstr "les paramètres enregistrés ne sont pas valides"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved settings have not been tested"
+msgstr "les paramètres enregistrés n’ont pas été testés"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved username or password could not be read"
+msgstr "impossible de lire le nom d’utilisateur ou le mot de passe enregistré"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server did not respond in time"
+msgstr "le serveur n’a pas répondu à temps"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server refused the message"
+msgstr "le serveur a refusé le message"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server refused the username or password"
+msgstr "le serveur a refusé le nom d’utilisateur ou le mot de passe"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server stopped responding while sending"
+msgstr "le serveur a cessé de répondre pendant l’envoi"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server's address could not be found"
+msgstr "l’adresse du serveur est introuvable"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server's address is not a public mail server"
+msgstr "l’adresse du serveur n’est pas celle d’un serveur de messagerie public"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "As a security precaution, the operator of this Tymeslot instance removed the stored credentials for your custom sender."
+msgstr "Par mesure de sécurité, l’administrateur de cette instance Tymeslot a supprimé les identifiants enregistrés de votre expéditeur personnalisé."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The credentials for your custom sender were removed"
+msgstr "Les identifiants de votre expéditeur personnalisé ont été supprimés"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "To be safe, change the email password or app password you used, then set up custom sending again."
+msgstr "Par précaution, changez le mot de passe de messagerie ou le mot de passe d’application que vous avez utilisé, puis configurez à nouveau l’envoi personnalisé."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "What to do"
+msgstr "Que faire"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking emails are being sent by Tymeslot's sender for now."
+msgstr "Pour le moment, vos e-mails de réservation sont envoyés par l’expéditeur de Tymeslot."
+
+#: lib/tymeslot/emails/shared/sign_in_provider.ex
+#, elixir-autogen, elixir-format
+msgid "single sign-on"
+msgstr "l’authentification unique"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "A booking on your page was refused"
+msgstr "Une réservation sur votre page a été refusée"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Open your dashboard"
+msgstr "Ouvrir votre tableau de bord"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Sending limit"
+msgstr "Limite d’envoi"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Someone booking on your page wanted to bring guests, but inviting them would have passed your sending limit for invitations, so the booking was refused. They were asked to book again without their guests."
+msgstr "Une personne qui réservait sur votre page souhaitait ajouter des invités, mais les inviter aurait dépassé votre limite d’envoi d’invitations : la réservation a donc été refusée. Il lui a été demandé de réserver à nouveau sans ses invités."
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "The limit counts the invitations sent over the last hour and the last day, so room comes back as they age. Your dashboard shows when."
+msgstr "La limite tient compte des invitations envoyées au cours de la dernière heure et de la dernière journée : de la place se libère donc à mesure qu’elles vieillissent. Votre tableau de bord indique à quel moment."
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Until your limit has room again, bookings that bring guests are refused. Bookings without guests are not affected."
+msgstr "Tant que votre limite n’a pas retrouvé de la place, les réservations avec invités sont refusées. Celles sans invités ne sont pas concernées."

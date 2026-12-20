@@ -492,6 +492,18 @@ defmodule TymeslotWeb.Themes.Shared.PathHandlersTest do
       assert PathHandlers.calendar_ics_path(%{username_context: "", meeting_uid: "abc123"}) == nil
       assert PathHandlers.calendar_ics_path(%{}) == nil
     end
+
+    test "is nil for a series, whose sessions no single entry holds" do
+      series = %{
+        username_context: "hostuser",
+        meeting_uid: "abc123",
+        series: %{},
+        series_meetings: [%{}, %{}]
+      }
+
+      assert PathHandlers.calendar_ics_path(series) == nil
+      assert PathHandlers.google_calendar_path(series) == nil
+    end
   end
 
   describe "facts_path/1" do
@@ -568,10 +580,6 @@ defmodule TymeslotWeb.Themes.Shared.PathHandlersTest do
       assert PathHandlers.facts_query(%{page_query_params: query, reschedule_meeting_uid: nil}) ==
                nil
     end
-  end
-
-  defp query_params(path) do
-    path |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
   end
 
   defp demo_socket(assigns) do

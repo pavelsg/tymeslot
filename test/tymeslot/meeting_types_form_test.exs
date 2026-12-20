@@ -6,7 +6,7 @@ defmodule Tymeslot.MeetingTypesFormTest do
   and paid meetings.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :meeting_types
 
   import Tymeslot.ConfigTestHelpers
@@ -17,7 +17,7 @@ defmodule Tymeslot.MeetingTypesFormTest do
     # When the SaaS app is compiled alongside Core, its config sets the
     # FeatureAccessChecker to one that denies non-paying users. Pin to the
     # Core default so domain-level tests are not affected by SaaS gating.
-    setup_config(:tymeslot, feature_access_checker: Tymeslot.Features.DefaultAccessChecker)
+    with_scoped_config(:tymeslot, feature_access_checker: Tymeslot.Features.DefaultAccessChecker)
     :ok
   end
 
@@ -132,14 +132,14 @@ defmodule Tymeslot.MeetingTypesFormTest do
     end
 
     setup do
-      setup_config(:tymeslot, feature_access_checker: DenyAccessChecker)
+      with_scoped_config(:tymeslot, feature_access_checker: DenyAccessChecker)
       :ok
     end
 
     test "blocks creation when params include non-empty custom_fields" do
       user = insert(:user)
 
-      assert {:error, :insufficient_plan} =
+      assert {:error, :custom_questions_not_allowed} =
                MeetingTypes.create_meeting_type_from_form(
                  user.id,
                  %{
@@ -191,7 +191,7 @@ defmodule Tymeslot.MeetingTypesFormTest do
     test "allows update that omits custom_fields, preserving the existing list" do
       user = insert(:user)
       # Bypass the gate by inserting directly — simulates a meeting type that
-      # was created while the user had a Pro plan.
+      # was created while the user's plan included custom questions.
       {:ok, meeting_type} =
         MeetingTypes.create_meeting_type(%{
           name: "Has Questions",
@@ -229,7 +229,7 @@ defmodule Tymeslot.MeetingTypesFormTest do
     defmodule DenyPaymentsChecker do
       @behaviour Tymeslot.Features.CheckerBehaviour
       @impl Tymeslot.Features.CheckerBehaviour
-      def check_access(_user_id, :meeting_payments), do: {:error, :pro_required}
+      def check_access(_user_id, :meeting_payments), do: {:error, :insufficient_plan}
       def check_access(_user_id, _feature), do: :ok
     end
 
@@ -238,23 +238,23 @@ defmodule Tymeslot.MeetingTypesFormTest do
       @impl Tymeslot.Features.CheckerBehaviour
       def check_access(_user_id, :meeting_payments) do
         Agent.update(__MODULE__, &(&1 + 1))
-        {:error, :pro_required}
+        {:error, :insufficient_plan}
       end
 
       def check_access(_user_id, _feature), do: :ok
     end
 
     setup do
-      setup_config(:tymeslot, feature_access_checker: DenyPaymentsChecker)
+      with_scoped_config(:tymeslot, feature_access_checker: DenyPaymentsChecker)
       :ok
     end
 
     test "checks meeting_payments access exactly once on the denied path" do
       {:ok, _pid} = Agent.start_link(fn -> 0 end, name: CountingDenyPaymentsChecker)
-      setup_config(:tymeslot, feature_access_checker: CountingDenyPaymentsChecker)
+      with_scoped_config(:tymeslot, feature_access_checker: CountingDenyPaymentsChecker)
       user = insert(:user)
 
-      assert {:error, :pro_required} =
+      assert {:error, :meeting_payments_not_allowed} =
                MeetingTypes.create_meeting_type_from_form(
                  user.id,
                  %{
@@ -281,7 +281,7 @@ defmodule Tymeslot.MeetingTypesFormTest do
     test "rejects a forged payment_required=true create when access is denied" do
       user = insert(:user)
 
-      assert {:error, :pro_required} =
+      assert {:error, :meeting_payments_not_allowed} =
                MeetingTypes.create_meeting_type_from_form(
                  user.id,
                  %{

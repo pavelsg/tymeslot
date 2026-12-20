@@ -13,7 +13,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryPinningTest do
   `:req_test_plug` is cleared here: the suite normally routes Req through a
   test plug, which opens no socket and is therefore deliberately never pinned.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :security
   @moduletag :webhooks
@@ -30,10 +30,10 @@ defmodule Tymeslot.Webhooks.HttpDeliveryPinningTest do
   setup :verify_on_exit!
 
   setup do
-    setup_config(:tymeslot, :environment, :prod)
-    setup_config(:tymeslot, :dns_resolver_module, Tymeslot.DnsResolverMock)
-    setup_config(:tymeslot, :req_test_plug, nil)
-    setup_config(:tymeslot, feature_access_checker: Tymeslot.Features.DefaultAccessChecker)
+    with_scoped_config(:tymeslot, :environment, :prod)
+    with_scoped_config(:tymeslot, :dns_resolver_module, Tymeslot.DnsResolverMock)
+    with_scoped_config(:tymeslot, :req_test_plug, nil)
+    with_scoped_config(:tymeslot, feature_access_checker: Tymeslot.Features.DefaultAccessChecker)
     :ok
   end
 
@@ -84,6 +84,29 @@ defmodule Tymeslot.Webhooks.HttpDeliveryPinningTest do
         assert opts[:connect_options][:hostname] == "elsewhere.example.net"
 
         {:ok, %Req.Response{status: 200, body: "", headers: %{}}}
+      end)
+
+      assert {:ok, 200, _body} =
+               HttpDelivery.post("https://example.com/webhook", "{}", [])
+    end
+
+    test "delivers over IPv6 when the server's IPv4 address has no route" do
+      # A dual-stack receiver, and an instance whose host has IPv6 only.
+      stub(Tymeslot.DnsResolverMock, :resolve_public, fn _url, _opts ->
+        {:ok, [@approved, {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1}]}
+      end)
+
+      expect(Tymeslot.HTTPClientMock, :post, 2, fn url, body, _headers, opts ->
+        assert body == "{}"
+        assert opts[:connect_options][:hostname] == "example.com"
+
+        case url do
+          "https://93.184.216.34/webhook" ->
+            {:error, %Req.TransportError{reason: :enetunreach}}
+
+          "https://[2001:db8::1]/webhook" ->
+            {:ok, %Req.Response{status: 200, body: "", headers: %{}}}
+        end
       end)
 
       assert {:ok, 200, _body} =

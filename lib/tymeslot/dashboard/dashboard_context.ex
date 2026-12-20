@@ -1,11 +1,11 @@
 defmodule Tymeslot.Dashboard.DashboardContext do
   @moduledoc """
   Context module for dashboard business logic.
-  Extracted from dashboard_live.ex to improve separation of concerns.
   """
 
   require Logger
 
+  alias Tymeslot.AccountLimits.SendingBudget.RefusedBookings
   alias Tymeslot.Agenda
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailSending
@@ -144,8 +144,9 @@ defmodule Tymeslot.Dashboard.DashboardContext do
   For the `:overview` and `:calendar` actions, builds the live agenda
   (`Agenda.Day`) for the user in their timezone — the merged Today/Tomorrow
   view of bookings and synced calendar events. The calendar uses it for the
-  "Up next" strip above the grid. The settings action loads only the signed-in
-  owner's redacted SMTP view when enabled. Other actions return an empty map.
+  "Up next" strip above the grid. The settings action loads the signed-in
+  owner's redacted sending identity whether or not they may use it, so one
+  who has lost access can still delete it. Other actions return an empty map.
 
   ## Examples
 
@@ -153,24 +154,25 @@ defmodule Tymeslot.Dashboard.DashboardContext do
       %{agenda: %Tymeslot.Agenda.Day{}}
 
       iex> get_dashboard_data_for_action(user, "Europe/Berlin", :settings)
-      %{}
+      %{smtp_settings: nil, smtp_settings_loaded: true}
   """
   @spec get_dashboard_data_for_action(map(), String.t() | nil, atom()) :: map()
-  def get_dashboard_data_for_action(%{email: email} = user, timezone, action)
-      when is_binary(email) and action in [:overview, :calendar] do
+  def get_dashboard_data_for_action(%{email: email, id: id} = user, timezone, :overview)
+      when is_binary(email) do
+    %{agenda: Agenda.day_agenda(user, timezone), refused_bookings: RefusedBookings.notice(id)}
+  end
+
+  def get_dashboard_data_for_action(%{email: email} = user, timezone, :calendar)
+      when is_binary(email) do
     %{agenda: Agenda.day_agenda(user, timezone)}
   end
 
   def get_dashboard_data_for_action(%UserSchema{id: id} = user, _timezone, :settings)
       when is_integer(id) and id > 0 do
-    if EmailSending.enabled?() do
-      case EmailSending.get_settings(user) do
-        {:ok, settings} -> %{smtp_settings: settings, smtp_settings_loaded: true}
-        {:error, :not_found} -> %{smtp_settings: nil, smtp_settings_loaded: true}
-        {:error, _invalid_owner} -> %{}
-      end
-    else
-      %{}
+    case EmailSending.get_settings(user) do
+      {:ok, settings} -> %{smtp_settings: settings, smtp_settings_loaded: true}
+      {:error, :not_found} -> %{smtp_settings: nil, smtp_settings_loaded: true}
+      {:error, _invalid_owner} -> %{}
     end
   end
 

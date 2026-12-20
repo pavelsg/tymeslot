@@ -1,6 +1,6 @@
 defmodule TymeslotWeb.AuthLive.SignupEvents do
   @moduledoc """
-  The signup flow's event handlers, lifted out of `TymeslotWeb.AuthLive`.
+  The signup flow's event handlers.
 
   ## Why a taken address looks like a success
 
@@ -11,12 +11,12 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
 
   ## Why a honeypot submission looks like a success
 
-  A submission caught by the honeypot is answered with the same message, the
-  same state transition and the same redirect as a real one. That is the point:
-  telling a bot it was detected teaches whoever wrote it which field to leave
-  alone next time. The only difference is that no account exists, so the
-  verify-email screen is flagged (`honeypot_signup`) and the resend handler
-  answers it without touching the database.
+  A submission caught by the honeypot, or sent by a browser that declares itself
+  headless, is answered with the same message, the same state transition and the
+  same redirect as a real one. That is the point: telling a bot it was detected
+  teaches whoever wrote it what to change next time. The only difference is that
+  no account exists, so the verify-email screen is flagged (`honeypot_signup`)
+  and the resend handler answers it without touching the database.
   """
 
   use TymeslotWeb, :verified_routes
@@ -27,6 +27,9 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
   alias Tymeslot.Auth
   alias TymeslotWeb.AuthLive.{SecurityHelper, StateHelper}
   alias TymeslotWeb.Helpers.ClientIP
+  alias TymeslotWeb.Live.Shared.SubmitClock
+  alias TymeslotWeb.Plugs.LocalePlug
+  alias TymeslotWeb.Themes.Shared.SecurityFields
 
   @typedoc "A LiveView `handle_event/3` return value."
   @type reply :: {:noreply, Phoenix.LiveView.Socket.t()}
@@ -44,7 +47,7 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
     form_data = Map.merge(socket.assigns[:form_data] || %{}, %{email: email})
 
     errors =
-      case Auth.validate_email(email, metadata) do
+      case Auth.validate_signup_email(email, metadata) do
         {:ok, _sanitized} -> %{}
         {:error, message} -> %{email: message}
       end
@@ -54,7 +57,8 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
 
   @doc """
   Submits the signup form once CSRF passes. The anti-abuse gate (honeypot,
-  rate limit, reCAPTCHA) runs in the domain, as part of registering.
+  headless browser, time to submit, rate limit, bot check) runs in the domain,
+  as part of registering.
   """
   @spec submit(map(), Phoenix.LiveView.Socket.t()) :: reply()
   def submit(%{"user" => user_params} = params, socket) do
@@ -68,7 +72,16 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
   end
 
   defp register(socket, user_params) do
-    case Auth.register_user(user_params, ClientIP.request_opts(socket)) do
+    opts =
+      [
+        form_shown_at: SubmitClock.shown_at(socket),
+        detected_locale: LocalePlug.detected_locale(socket)
+      ] ++ ClientIP.request_opts(socket)
+
+    case Auth.register_user(user_params, opts) do
+      {:ok, %{verified_at: %DateTime{}}, message} ->
+        {:noreply, to_login(socket, message, user_params)}
+
       {:ok, user, message} ->
         {:noreply, answer_signup(socket, message, user_params, %{id: user.id, email: user.email})}
 
@@ -79,12 +92,29 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
         pretend_registered(socket, message, user_params)
 
       {:error, :input, errors} when is_map(errors) ->
-        {:noreply, SecurityHelper.set_errors(socket, errors)}
+        {:noreply, refuse(socket, errors, {:after_check, user_params})}
+
+      {:error, reason, message} when reason in [:too_fast, :rate_limited] ->
+        {:noreply, refuse(socket, %{general: message}, :before_check)}
 
       {:error, _reason, message} ->
-        {:noreply, SecurityHelper.set_errors(socket, %{general: message})}
+        {:noreply, refuse(socket, %{general: message}, {:after_check, user_params})}
     end
   end
+
+  # The form stays up with the errors. Sign-up runs the bot check before it
+  # validates the fields (`Auth.register_user/2`), so every refusal but the
+  # time to submit and the source's rate limit, which come first, has spent
+  # the ALTCHA payload the submit carried: it is accepted once, so the widget
+  # starts again. A submit refused before the check kept its payload, and the
+  # widget keeps it for the next try.
+  defp refuse(socket, errors, {:after_check, user_params}) do
+    socket
+    |> SecurityHelper.set_errors(errors)
+    |> SecurityFields.push_captcha_reset(:signup, user_params)
+  end
+
+  defp refuse(socket, errors, :before_check), do: SecurityHelper.set_errors(socket, errors)
 
   # A new account and a taken address are answered identically; only the
   # binding differs, and it never leaves this process.
@@ -92,6 +122,16 @@ defmodule TymeslotWeb.AuthLive.SignupEvents do
     socket
     |> to_verify_email(:verify_email, message, user_params)
     |> bind_pending_verification(pending)
+  end
+
+  # The install's first account on an instance that discards email is created
+  # verified (`Auth.register_user/2`), so there is no link to wait for.
+  defp to_login(socket, message, user_params) do
+    socket
+    |> StateHelper.transition_state(:login, :signup)
+    |> put_flash(:info, message)
+    |> assign(:form_data, %{email: user_params["email"]})
+    |> push_patch(to: ~p"/auth/login")
   end
 
   # The domain has already spent the verification allowance a real sign-up's

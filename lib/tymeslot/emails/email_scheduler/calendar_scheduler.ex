@@ -1,7 +1,12 @@
 defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
-  @moduledoc "Schedules calendar invitation and event update notification emails via Oban."
+  @moduledoc """
+  Schedules the calendar emails via Oban: invitations and update notices for
+  dashboard events, and the host's notices about what their calendar did to
+  a booking.
+  """
 
   alias Tymeslot.Emails.EmailScheduler.Helpers
+  alias Tymeslot.Emails.Templates.CalendarSyncError
   alias Tymeslot.Workers.EmailWorker
 
   @doc """
@@ -21,7 +26,9 @@ defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
   `SeriesIdentity.to_arg/1` writes them) say which entries in the guest's
   calendar it changes (`Tymeslot.Meetings.AttendeeNotifications.SeriesIdentity`).
   The job carries all it says, so it does not depend on the event still
-  being cached when it runs.
+  being cached when it runs, except the notes of an Exchange event, which it
+  reads from the server where `event_notes` says
+  (`Tymeslot.Meetings.AttendeeNotifications.ExchangeNotes.source/1`).
   """
   @spec schedule_calendar_invitation(map()) :: :ok | {:error, term()}
   def schedule_calendar_invitation(params) do
@@ -50,6 +57,7 @@ defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
       "event_series" => Map.get(params, :series, false),
       "event_removed" => Map.get(params, :removed, false)
     }
+    |> Map.merge(notes_source_args(params))
     |> EmailWorker.new(
       queue: :emails,
       priority: 0,
@@ -87,6 +95,9 @@ defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
   the organiser confirmed that one change; `series` (`:following` or `:all`)
   says how much of the series it changed. `ical_uid` and `other_entries`
   are as on `schedule_calendar_invitation/1`.
+
+  `event_description` is given for an Exchange event only: its notes, which
+  the cached event does not keep.
   """
   @spec schedule_event_update_notification(map()) :: :ok | {:error, term()}
   def schedule_event_update_notification(params) do
@@ -114,8 +125,57 @@ defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
       "sequence" => sequence
     }
     |> Map.merge(snapshot_args(params))
+    |> Map.merge(description_args(params))
     |> EmailWorker.new(queue: :emails, priority: 1)
     |> Helpers.insert(event_uid: params.event_uid)
+    |> Helpers.ok()
+  end
+
+  @doc """
+  Schedules the host's notice that a booking was changed in their external
+  calendar (`discrepancy` is `:deleted` or `:modified`). Unique per meeting
+  and discrepancy for five minutes, so sync runs that see the same change
+  again do not tell the host twice.
+  """
+  @spec schedule_external_booking_change(term(), :deleted | :modified) :: :ok | {:error, term()}
+  def schedule_external_booking_change(meeting_id, discrepancy)
+      when discrepancy in [:deleted, :modified] do
+    %{
+      "action" => "send_external_booking_change",
+      "meeting_id" => meeting_id,
+      "discrepancy" => Atom.to_string(discrepancy)
+    }
+    |> EmailWorker.new(
+      queue: :emails,
+      priority: 1,
+      unique: [period: 300, fields: [:args, :queue], keys: [:action, :meeting_id, :discrepancy]]
+    )
+    |> Helpers.insert(meeting_id: meeting_id, discrepancy: discrepancy)
+    |> Helpers.ok()
+  end
+
+  @doc """
+  Schedules the owner's notice that a booking's calendar event could not be
+  written. The job carries `error_reason` in its stored form
+  (`CalendarSyncError.storable_reason/1`), since an arbitrary term does not
+  survive the job's JSON args and a provider's error can quote credentials or
+  addresses that have no place in `oban_jobs`. Unique per meeting
+  for five minutes, so the two ways a create can be given up on cannot both
+  send it.
+  """
+  @spec schedule_calendar_sync_error(term(), term()) :: :ok | {:error, term()}
+  def schedule_calendar_sync_error(meeting_id, error_reason) do
+    %{
+      "action" => "send_calendar_sync_error",
+      "meeting_id" => meeting_id,
+      "error_reason" => CalendarSyncError.storable_reason(error_reason)
+    }
+    |> EmailWorker.new(
+      queue: :emails,
+      priority: 1,
+      unique: [period: 300, fields: [:args, :queue], keys: [:action, :meeting_id]]
+    )
+    |> Helpers.insert(meeting_id: meeting_id)
     |> Helpers.ok()
   end
 
@@ -123,4 +183,10 @@ defmodule Tymeslot.Emails.EmailScheduler.CalendarScheduler do
     do: %{"event" => event, "series" => Atom.to_string(series)}
 
   defp snapshot_args(_params), do: %{}
+
+  defp notes_source_args(%{event_notes: %{} = source}), do: %{"event_notes" => source}
+  defp notes_source_args(_params), do: %{}
+
+  defp description_args(%{event_description: notes}), do: %{"event_description" => notes}
+  defp description_args(_params), do: %{}
 end

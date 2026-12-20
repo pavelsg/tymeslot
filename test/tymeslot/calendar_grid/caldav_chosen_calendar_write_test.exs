@@ -9,15 +9,16 @@ defmodule Tymeslot.CalendarGrid.CalDAVChosenCalendarWriteTest do
   module points the seam back at the runtime module, so the write travels the
   whole way down and the URL the server receives can be read.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventCreation
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -25,16 +26,7 @@ defmodule Tymeslot.CalendarGrid.CalDAVChosenCalendarWriteTest do
   setup :verify_on_exit!
 
   setup do
-    previous_module = Application.get_env(:tymeslot, :calendar_module)
-    Application.put_env(:tymeslot, :calendar_module, Operations)
-
-    on_exit(fn ->
-      if previous_module do
-        Application.put_env(:tymeslot, :calendar_module, previous_module)
-      else
-        Application.delete_env(:tymeslot, :calendar_module)
-      end
-    end)
+    with_scoped_config(:tymeslot, :calendar_module, Operations)
 
     user = insert(:user)
 
@@ -121,7 +113,7 @@ defmodule Tymeslot.CalendarGrid.CalDAVChosenCalendarWriteTest do
       end)
 
       assert {:ok, %{uid: uid}} =
-               CalendarGrid.move_event(user.id, event, %{
+               Changes.move_event(user.id, event, %{
                  integration: integration,
                  calendar_id: "/cal/projects/"
                })

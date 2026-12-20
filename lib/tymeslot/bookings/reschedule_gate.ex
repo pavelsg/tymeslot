@@ -19,19 +19,15 @@ defmodule Tymeslot.Bookings.RescheduleGate do
   # the reschedule *is* a new request, so the whole approval record is reset
   # rather than partially updated: a stale `approval_resolved_at` would make
   # the new request look answered, a stale `approval_nudge_sent_at` would
-  # suppress the nudge for a window that has not been nudged, and a stale
-  # `announced_at` would leave `Events.meeting_created/1`'s once-per-meeting
-  # claim (`Tymeslot.Meetings.MeetingDeliveryQueries.claim_announcement/1`) already spent — the host's
-  # second approval would then win the DB transition but lose the fan-out,
-  # so the invitee gets no reminders for the new time and the integration
-  # channels never hear that it moved. Clearing it costs nothing that is
-  # needed later: `first_announced_at` keeps the permanent record that this
-  # booking was once a live meeting, which is what `Approval` reads when it
-  # decides whether releasing the request refunds it, and what the claim reads
-  # to announce the approval to webhooks, Telegram and Slack as
-  # `meeting.rescheduled` rather than a second `meeting.created`. The
-  # deadline is computed from now and capped at the new start time, exactly
-  # as an original booking's is.
+  # suppress its nudge, and a stale `announced_at` would leave
+  # `Events.meeting_created/1`'s once-per-meeting claim
+  # (`Tymeslot.Meetings.MeetingDeliveryQueries.claim_announcement/1`) spent,
+  # so the host's approval would win the transition but lose the fan-out.
+  # Clearing it loses nothing: `first_announced_at` keeps the record that
+  # the booking was once live, which `Approval` reads to decide the refund
+  # and the claim reads to announce `meeting.rescheduled` rather than a
+  # second `meeting.created`. The deadline is computed from now and capped
+  # at the new start time, as an original booking's is.
   #
   # A meeting type can also stop requiring approval while one of its bookings
   # is still held. Moving that booking must not leave it stranded in the
@@ -51,7 +47,7 @@ defmodule Tymeslot.Bookings.RescheduleGate do
     gate_type = gate_meeting_type(meeting_type, meeting)
 
     cond do
-      Approval.required?(gate_type) and reenters_gate?(meeting) ->
+      reenters_gate?(gate_type, meeting) ->
         requested_at = DateTime.truncate(Clock.utc_now(), :second)
 
         %{
@@ -92,13 +88,23 @@ defmodule Tymeslot.Bookings.RescheduleGate do
   defp gate_meeting_type(_meeting_type, %{meeting_type_id: nil}), do: nil
   defp gate_meeting_type(meeting_type, _meeting), do: meeting_type
 
-  # Only these two statuses mean the invitee is expecting a decision from the
-  # host: `:confirmed` (the host already agreed, and the reschedule asks
-  # again) or `:awaiting_approval` (a held request being moved before anyone
-  # has answered). `:awaiting_payment` never reached the host in the first
-  # place, and `:expired` already lapsed and was refunded by
-  # `Meetings.Approval` — reviving either into the gate would let the host
+  # A held request that resolves no type would read as an ad-hoc booking,
+  # and so as ungated. It is not one: ad-hoc and poll meetings are always
+  # created confirmed, so a held meeting without a type is one whose type was
+  # deleted, and its host never answered it. Confirming it would let the
+  # booker approve their own request, so it re-enters the gate on the
+  # default window. This tests the resolved type, not `meeting_type_id`,
+  # which is still set on a meeting read before its type was deleted.
+  defp reenters_gate?(nil, %{status: :awaiting_approval}), do: true
+
+  # On a gated type, only these two statuses mean the invitee is expecting a
+  # decision from the host: `:confirmed` (the host already agreed, and the
+  # reschedule asks again) or `:awaiting_approval` (a held request being
+  # moved before anyone has answered). `:awaiting_payment` never reached the
+  # host in the first place, and `:expired` already lapsed and was refunded
+  # by `Meetings.Approval` — reviving either into the gate would let the host
   # approve a booking nobody paid for, or one the invitee was already given
   # their money back for.
-  defp reenters_gate?(%{status: status}), do: status in [:confirmed, :awaiting_approval]
+  defp reenters_gate?(gate_type, %{status: status}),
+    do: Approval.required?(gate_type) and status in [:confirmed, :awaiting_approval]
 end

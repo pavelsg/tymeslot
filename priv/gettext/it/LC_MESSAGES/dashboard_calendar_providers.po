@@ -264,7 +264,6 @@ msgstr "Sincronizza i calendari dal tuo account mailbox.org"
 msgid "Testing..."
 msgstr "Verifica in corso..."
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "Unnamed Calendar"
@@ -576,7 +575,6 @@ msgid "This calendar stays read-only: bookings are never written to it. Choose a
 msgstr "Questo calendario resta di sola lettura: le prenotazioni non vengono mai scritte qui. Scegli un altro calendario come destinazione delle prenotazioni."
 
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_reconnect_modal.ex
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Your booking calendar always blocks your availability."
 msgstr "Il tuo calendario di prenotazione blocca sempre la tua disponibilità."
@@ -663,3 +661,113 @@ msgstr "In Accesso e sicurezza, scegli Password specifiche per le app e creane u
 #, elixir-autogen, elixir-format
 msgid "iCloud needs an app-specific password, not your Apple ID password."
 msgstr "iCloud richiede una password specifica per l'app, non la password del tuo ID Apple."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Exchange reports busy times for %{owner}'s whole mailbox from this calendar."
+msgstr "Exchange segnala gli orari occupati di tutta la casella di posta di %{owner} tramite questo calendario."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add"
+msgstr "Aggiungi"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add a mailbox"
+msgstr "Aggiungi una casella di posta"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Checking..."
+msgstr "Verifica in corso..."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Mailboxes updated"
+msgstr "Caselle di posta aggiornate"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
+#, elixir-autogen, elixir-format
+msgid "One address per line. Add the mailboxes whose calendars you manage, such as a manager's. Their owner must have shared their calendar with you in Outlook."
+msgstr "Un indirizzo per riga. Aggiungi le caselle di posta di cui gestisci i calendari, ad esempio quella di un tuo responsabile. Il titolare deve averti condiviso il suo calendario in Outlook."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#: lib/tymeslot_web/live/dashboard/calendar_settings/config_view_component.ex
+#, elixir-autogen, elixir-format
+msgid "Other people's mailboxes"
+msgstr "Caselle di posta di altre persone"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/exchange_config.ex
+#, elixir-autogen, elixir-format
+msgid "Other people's mailboxes (optional)"
+msgstr "Caselle di posta di altre persone (facoltativo)"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "Remove %{address}"
+msgstr "Rimuovi %{address}"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "The mailboxes could not be updated. Please try again."
+msgstr "Impossibile aggiornare le caselle di posta. Riprova."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "The main calendar of each mailbox is listed below with its owner's address. Its owner must have shared that calendar with you in Outlook."
+msgstr "Qui sotto trovi il calendario principale di ogni casella di posta, con l'indirizzo del titolare. Il titolare deve averti condiviso quel calendario in Outlook."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/delegated_mailboxes_section.ex
+#, elixir-autogen, elixir-format
+msgid "%{names} books into this mailbox's calendar. Choose another calendar for it first."
+msgid_plural "%{names} book into this mailbox's calendar. Choose another calendar for them first."
+msgstr[0] "Il tipo di riunione %{names} aggiunge le prenotazioni al calendario di questa casella di posta. Scegli prima un altro calendario per le sue prenotazioni."
+msgstr[1] "I tipi di riunione %{names} aggiungono le prenotazioni al calendario di questa casella di posta. Scegli prima un altro calendario per le loro prenotazioni."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "%{count} meeting type books into this calendar."
+msgid_plural "%{count} meeting types book into this calendar."
+msgstr[0] "%{count} tipo di riunione salva le prenotazioni in questo calendario."
+msgstr[1] "%{count} tipi di riunione salvano le prenotazioni in questo calendario."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Choose a calendar per meeting type"
+msgstr "Scegli un calendario per ogni tipo di riunione"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Default for bookings"
+msgstr "Predefinito per le prenotazioni"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "It always blocks your availability."
+msgstr "Blocca sempre la tua disponibilità."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that name no calendar book into this one."
+msgstr "I tipi di riunione che non indicano un calendario salvano le prenotazioni in questo."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that name no calendar book into your default booking calendar."
+msgstr "I tipi di riunione che non indicano un calendario salvano le prenotazioni nel tuo calendario di prenotazione predefinito."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use %{calendar} for bookings"
+msgstr "Usa %{calendar} per le prenotazioni"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use for bookings"
+msgstr "Usa per le prenotazioni"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/calendar_selection_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Use for bookings makes another calendar the default for their future bookings. Meetings already booked stay where they are, and the previous default keeps blocking your availability until you change it."
+msgstr "«Usa per le prenotazioni» rende un altro calendario quello predefinito per le loro prenotazioni future. Le riunioni già prenotate restano dove sono e il calendario predefinito precedente continua a bloccare la tua disponibilità finché non lo modifichi."

@@ -17,26 +17,29 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
   @moduletag :integration
   @moduletag :integrations
   @moduletag :video
+  @moduletag sync: [:meck, :app_env]
 
   import Ecto.Query, only: [from: 2]
   import Mox
   import Tymeslot.AuthTestHelpers, only: [log_in_user: 2]
   import Tymeslot.AvailabilityTestHelpers
   import Tymeslot.OAuthFlowHelpers
+  import Tymeslot.WorkerTestHelpers, only: [insert_unhealthy_health_row: 3]
 
   alias Phoenix.Flash
   alias Tymeslot.Bookings.Orchestrator
   alias Tymeslot.Factory
   alias Tymeslot.HTTPClientMock
-  alias Tymeslot.Infrastructure.DashboardCache
+  alias Tymeslot.Integrations.HealthCheck
   alias Tymeslot.Integrations.Shared.OAuth.GoogleOAuthHelper
   alias Tymeslot.Integrations.Video.Teams.TeamsOAuthHelper
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
   alias Tymeslot.Integrations.Video.Zoom.ZoomOAuthHelper
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
+  alias Tymeslot.Workers.IntegrationHealthWorker
   alias Tymeslot.Workers.VideoRoomWorker
 
   setup :verify_on_exit!
@@ -78,8 +81,6 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
   }
 
   setup %{conn: conn} do
-    RateLimiter.clear_all()
-
     helpers = [GoogleOAuthHelper, TeamsOAuthHelper, ZoomOAuthHelper]
 
     for mod <- helpers do
@@ -101,11 +102,6 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
       :video_providers,
       Map.put(originals.video_providers || %{}, :zoom, enabled: true)
     )
-
-    case Process.whereis(DashboardCache) do
-      nil -> DashboardCache.start_link([])
-      _pid -> :ok
-    end
 
     on_exit(fn ->
       Enum.each(helpers, &safe_unload/1)
@@ -150,6 +146,36 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
         assert decrypted.refresh_token == "refresh-1"
       end
 
+      test "reports a new account as connected and the same account again as reconnected", %{
+        conn: conn,
+        user: user
+      } do
+        ref =
+          TelemetryCapture.attach([
+            [:tymeslot, :video, :connected],
+            [:tymeslot, :integration, :reconnected]
+          ])
+
+        callback(conn, user, @provider, "access-1", "refresh-1")
+
+        provider = Atom.to_string(@provider)
+
+        assert_received {[:tymeslot, :video, :connected], ^ref, %{count: 1},
+                         %{provider: ^provider}}
+
+        refute_received {[:tymeslot, :integration, :reconnected], ^ref, _, _}
+
+        build_conn()
+        |> setup_session()
+        |> log_in_user(user)
+        |> callback(user, @provider, "access-2", "refresh-2")
+
+        assert_received {[:tymeslot, :integration, :reconnected], ^ref, %{count: 1},
+                         %{kind: :video, provider: @provider}}
+
+        refute_received {[:tymeslot, :video, :connected], ^ref, _, _}
+      end
+
       test "a second callback for the same account updates the row, not a new one", %{
         conn: conn,
         user: user
@@ -172,6 +198,28 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
         decrypted = VideoIntegrationSchema.decrypt_credentials(second)
         assert decrypted.access_token == "access-2"
         assert decrypted.refresh_token == "refresh-2"
+      end
+
+      # The reconnect proves the grant, so the badge the probe raised clears at
+      # once rather than when a scheduled probe next passes, up to an hour on.
+      test "a reconnect clears the unhealthy badge and queues a probe", %{conn: conn, user: user} do
+        callback(conn, user, @provider, "access-1", "refresh-1")
+        assert [row] = rows_for(user, @provider)
+        insert_unhealthy_health_row(user, :video, row.id)
+        assert attention_status(user, row) == :unhealthy
+
+        build_conn()
+        |> setup_session()
+        |> log_in_user(user)
+        |> callback(user, @provider, "access-2", "refresh-2", integration_id: row.id)
+
+        assert [reconnected] = rows_for(user, @provider)
+        assert attention_status(user, reconnected) == :ok
+
+        assert_enqueued(
+          worker: IntegrationHealthWorker,
+          args: %{"type" => "video", "integration_id" => row.id}
+        )
       end
     end
   end
@@ -252,7 +300,9 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
 
   # -- helpers ---------------------------------------------------------------
 
-  defp callback(conn, user, provider, access_token, refresh_token) do
+  # `opts` go to `flow_state/4`; an `:integration_id` makes the callback the
+  # reconnect of that integration, as its Reconnect button starts it.
+  defp callback(conn, user, provider, access_token, refresh_token, opts \\ []) do
     config = Map.fetch!(@providers, provider)
 
     tokens =
@@ -274,11 +324,17 @@ defmodule TymeslotWeb.VideoOAuthCallbackPersistenceTest do
       {:ok, tokens}
     end)
 
-    state = flow_state(user.id, provider, Map.fetch!(@secrets, config.secret))
+    state = flow_state(user.id, provider, Map.fetch!(@secrets, config.secret), opts)
     get(conn, config.path, %{"code" => "auth-code", "state" => state})
   end
 
   defp account_id(provider), do: "#{provider}-account-1"
+
+  # What the dashboard's integration row shows for `integration`.
+  defp attention_status(user, integration) do
+    health = HealthCheck.health_states_for_user(user.id).video[integration.id]
+    HealthCheck.attention_status(integration, health)
+  end
 
   defp rows_for(user, provider) do
     Repo.all(

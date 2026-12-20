@@ -20,6 +20,10 @@ config :tymeslot,
   # as `%{var:, value:, accepted:}` maps. Filled by config/runtime.exs and
   # logged as warnings at boot.
   env_unrecognised_settings: [],
+  # Deprecated environment variables that are in effect, as
+  # `%{var:, replacement:}` maps. Filled by config/runtime.exs and logged as
+  # warnings at boot.
+  env_deprecated_vars: [],
   # Controls whether the self-host admin UI is mounted. SaaS overrides this
   # to false so the /admin scope 404s in the cloud deployment.
   enable_admin_ui: true,
@@ -30,10 +34,32 @@ config :tymeslot,
   # matching any one, matched as a prefix; `false` keeps the request out of the
   # log entirely (routes carrying a capability token in the path).
   extra_request_log_suppressed_paths: [],
+  # Usernames nobody may choose beyond the built-in ones, for routes an overlay
+  # adds: a username is the first segment of its host's booking links.
+  extra_reserved_usernames: [],
+  # Whether a new username that passes for a well-known brand (`paypal`,
+  # `dhl-support`) is refused; see `Tymeslot.Profiles.ReservedPaths.reserved?/1`.
+  # On, since anyone can sign up on a public instance; an instance whose users
+  # are all known may turn it off.
+  reserve_brand_usernames: true,
+  # Whether a throwaway email address is refused at sign-up and on an email
+  # change; see `Tymeslot.Auth.DisposableEmail`.
+  block_disposable_emails: true,
+  # Whether the signup form turns away a browser whose user agent declares it
+  # headless (`HeadlessChrome`), answering as if it had signed up; see
+  # `Tymeslot.Auth.SignupSecurity`.
+  refuse_headless_signups: true,
   # Whether meeting payments (booker pays at booking time) is enabled.
   # Self-hosters opt in by setting :meeting_payments_enabled to true.
   # A downstream overlay may override this in its own config.
   meeting_payments_enabled: false,
+  # Whether users may send booking emails from their own email server.
+  # An admin setting (Tymeslot.AppSettings), pinned by CUSTOM_SENDER_ENABLED.
+  custom_sender_enabled: false,
+  # How long after signing in, or confirming their identity, a user may change
+  # where their mail, bookings or credentials go (custom sender, calendar and
+  # video connections) without confirming again. See Tymeslot.Auth.RecentAuth.
+  recent_auth_window_minutes: 15,
   # Application fee charged on top of meeting payments, in basis points
   # (1 bp = 0.01%). 0 = no fee. SaaS may override per environment.
   payment_application_fee_bp: 0,
@@ -48,16 +74,6 @@ config :tymeslot,
 
   # Navigation: Where the logo/home link points to
   site_home_path: "/dashboard",
-  contact_url: nil,
-  about_url: nil,
-  features_url: nil,
-  pricing_url: nil,
-  # Optional "Enterprise" marketing page, surfaced as a footer link when set.
-  # nil by default so Core standalone omits it entirely; a deployment that ships
-  # an enterprise page overrides it with that route.
-  enterprise_url: nil,
-  privacy_policy_url: nil,
-  terms_and_conditions_url: nil,
   # Base URL for documentation articles. Self-hosted instances link to the public SaaS docs.
   docs_article_base_url: "https://tymeslot.app/docs",
 
@@ -67,14 +83,9 @@ config :tymeslot,
 
   # Default email settings for standalone use
   email_adapter_default: "smtp",
-  # Opt-in user-owned SMTP identities and dashboard controls for scheduling notifications.
-  user_smtp_enabled: false,
-  trial_ending_reminder_template: nil,
-  refund_processed_template: nil,
-  dispute_alert_template: nil,
-  # Further templates `Tymeslot.Workers.SendConfiguredEmail` may send, as
-  # `%{config_key => [template_function, ...]}`; the payment templates above
-  # are always allowed.
+  # Templates `Tymeslot.Workers.SendConfiguredEmail` may send, as
+  # `%{config_key => [template_function, ...]}`; none by default. Each key's
+  # module is configured under the key itself.
   extra_configured_email_templates: %{},
 
   # Theme protection plugs - empty by default (external layers can add restrictions)
@@ -108,8 +119,10 @@ config :tymeslot,
   # Demo provider - no-op by default (can be provided by external layers)
   demo_provider: Tymeslot.Demo.NoOp,
 
-  # Subscription manager - nil by default (can be provided by external layers)
-  subscription_manager: nil,
+  # Which users' outgoing material is branded when `show_branding` is on -
+  # nobody's by default. An external layer can provide a module implementing
+  # Tymeslot.Branding.Policy.
+  branding_policy: Tymeslot.Branding.NoBranding,
 
   # Account-deletion hook - nil by default. An external layer (e.g. SaaS billing)
   # can provide a module implementing Tymeslot.Auth.Behaviours.AccountDeletionHook
@@ -128,7 +141,7 @@ config :tymeslot,
   # The Oban crontab, one definition for every environment that runs the cron
   # service (dev and production; test does not). The environment's Oban
   # config only switches the service on with `cron: []`, and
-  # Tymeslot.Infrastructure.ObanCron.extend/1 fills this in at startup.
+  # Tymeslot.Application.ObanCron.extend/1 fills this in at startup.
   oban_crontab: [
     # Run every 30 minutes for Oban maintenance
     {"*/30 * * * *", Tymeslot.Workers.ObanMaintenanceWorker},
@@ -147,7 +160,7 @@ config :tymeslot,
     {"45 3 * * *", Tymeslot.Workers.OrphanedVideoRoomScanWorker},
     # Run daily at 04:15 UTC to delete video rooms that outlived their meeting
     {"15 4 * * *", Tymeslot.Workers.ExpiredVideoRoomCleanupWorker},
-    # Run daily at 03:15 UTC
+    # Run daily at 03:15 UTC to delete expired sessions
     {"15 3 * * *", Tymeslot.Workers.ExpiredSessionCleanupWorker},
     # Run daily at 02:00 UTC to renew expiring webhook channels
     {"0 2 * * *", Tymeslot.Workers.RenewWebhookChannelsWorker},
@@ -161,36 +174,56 @@ config :tymeslot,
     {"0 */6 * * *", Tymeslot.Workers.DeadChannelAlertWorker},
     # Run daily at 03:30 UTC to prune old/inactive calendar event cache
     {"30 3 * * *", Tymeslot.Workers.CalendarCachePruneWorker},
+    # Archive the one-off events whose sessions are over
+    {"20 4 * * *", Tymeslot.Workers.OneOffEventArchiveWorker},
     # Run daily at 05:30 UTC to flag Zoom grants missing a scope Tymeslot needs
     {"30 5 * * *", Tymeslot.Workers.ZoomScopeAuditWorker},
     # Run daily at 05:00 UTC to auto-pause integrations stuck unhealthy past the configured cutoff
     {"0 5 * * *", Tymeslot.Workers.IntegrationAutoPauseWorker},
     # Run every 15 min to reconcile awaiting_payment meetings whose webhook never arrived
     {"*/15 * * * *", Tymeslot.MeetingPayments.Workers.ReconcileAwaitingPayments},
+    # Run every 5 min to settle paid seat holds whose payment outcome never arrived
+    {"*/5 * * * *", Tymeslot.Meetings.Workers.ExpireSeatHolds},
+    # Run every 15 min to give refunds left pending without a job a new one
+    {"*/15 * * * *", Tymeslot.MeetingPayments.Workers.SweepPendingRefunds},
     # Run daily at 04:30 UTC to cross-check booking analytics against bookings
     {"30 4 * * *", Tymeslot.Workers.AnalyticsReconciliationWorker},
     # Run every 15 min to release approval requests whose deadline passed
     # and whose per-meeting expiry job never fired
     {"*/15 * * * *", Tymeslot.Meetings.Workers.ApprovalSweepWorker},
+    # Run every 15 min to expire reschedule requests the attendee never
+    # answered and whose per-meeting expiry job never fired
+    {"*/15 * * * *", Tymeslot.Bookings.Workers.RescheduleRequestSweepWorker},
+    # Run every 5 min to release unverified bookings whose expiry job never fired
+    {"*/5 * * * *", Tymeslot.Meetings.Workers.EmailVerificationSweepWorker},
     # Run daily at 03:05 UTC to resolve quiet errors and prune old ones
     {"5 3 * * *", Tymeslot.Workers.ErrorTrackerMaintenanceWorker},
     # Run daily at 07:00 UTC to email the digest of info-severity admin alerts
     {"0 7 * * *", Tymeslot.Workers.AdminAlertDigestWorker},
     # Run daily at 04:20 UTC to queue any account deletion that is overdue
     # because its own job was lost or gave up
-    {"20 4 * * *", Tymeslot.Workers.AccountDeletionSweepWorker}
+    {"20 4 * * *", Tymeslot.Workers.AccountDeletionSweepWorker},
+    # Hourly: delete expired spent ALTCHA challenges (a missed run only
+    # lets a small table grow)
+    {"17 * * * *", Tymeslot.Workers.AltchaSpentChallengePurgeWorker}
   ],
 
   # Additional Oban crontab entries - none by default. An external layer adds
   # its periodic workers here; they are appended to the crontab at startup
-  # (see Tymeslot.Infrastructure.ObanCron.extend/1).
+  # (see Tymeslot.Application.ObanCron.extend/1).
   oban_additional_crontab: [],
 
-  # Payment-event handler - nil by default. An external layer can provide a
-  # module implementing Tymeslot.Payments.Behaviours.PaymentEventHandler to
-  # receive subscription, dispute, refund and trial events durably: an error
-  # from it makes Stripe redeliver the webhook.
-  payment_event_handler: nil,
+  # Handlers for events on the platform's own Stripe account - nil by default,
+  # which means there is no platform webhook endpoint (/webhooks/stripe). An
+  # external layer can provide a module implementing
+  # Tymeslot.Payments.Behaviours.WebhookRegistry. Read at compile time by the
+  # router. Booking payments use the separate Connect endpoint.
+  platform_webhook_registry: nil,
+
+  # Financial records kept beyond Core's own - none by default. Modules
+  # implementing Tymeslot.FinancialRetention.Provider, run in the transaction
+  # that anonymises a deleted host's records and the one that purges them.
+  financial_retention_providers: [],
 
   # Registration hook - nil by default. An external layer can provide a module
   # implementing Tymeslot.Auth.Behaviours.UserRegisteredHook, run from a
@@ -200,9 +233,20 @@ config :tymeslot,
   # Admin alerts — disabled by default. Self-hosters can enable via the
   # ADMIN_ALERTS_ENABLED env var (set true) plus a valid ADMIN_ALERT_EMAIL.
   # A downstream overlay may override admin_alerts_enabled in its own config.
-  admin_alerts_impl: Tymeslot.Infrastructure.AdminAlerts.EmailNotifier,
+  admin_alerts_impl: Tymeslot.AdminAlertDelivery.EmailNotifier,
   admin_alerts_enabled: false,
   admin_alert_email: nil,
+  # Modules implementing Tymeslot.Infrastructure.AdminAlerts.AlertTypeProvider,
+  # for a downstream overlay that raises alert types of its own.
+  admin_alert_type_providers: [],
+
+  # Abuse reports (`Tymeslot.AbuseReports`): the "Report this page" link on
+  # booking and poll pages and in guest emails, and the form behind it. Off
+  # by default: on an instance whose only host is its operator, a report
+  # would only reach the person reported. Set ABUSE_REPORTS_ENABLED=true to
+  # offer it; it stays off until admin alerts are on with a recipient, who
+  # receives the reports.
+  abuse_reports_enabled: false,
 
   # Repos whose connection pool `PoolPressureMonitor` watches. A downstream
   # overlay with its own repo adds it here.
@@ -236,6 +280,7 @@ config :tymeslot, :feature_assigns,
   automations_allowed: true,
   custom_questions_allowed: true,
   group_bookings_allowed: true,
+  recurring_bookings_allowed: true,
   analytics_allowed: true,
   booking_pages_allowed: true,
   meeting_payments: false
@@ -260,7 +305,6 @@ config :tymeslot, :feature_access_checker, Tymeslot.Features.DefaultAccessChecke
 config :tymeslot, :oban_queues,
   default: 10,
   # Email sending (confirmations, reminders, auth emails)
-  # Concurrency increased from 5 to 10 to handle higher email volume
   # Note: Monitor SMTP provider rate limits. Most providers (Gmail, Postmark, etc.)
   # handle this concurrency well, but adjust if you encounter rate limiting.
   emails: 10,
@@ -270,7 +314,7 @@ config :tymeslot, :oban_queues,
   telegram_messages: 10,
   # Slack message delivery
   slack_messages: 10,
-  # Payment processing (used by SaaS)
+  # Payment processing
   payments: 5,
   # Video room creation and management
   video_rooms: 3,
@@ -321,7 +365,6 @@ config :tymeslot, :webhook_idempotency,
 # INTERNATIONALIZATION (I18N) CONFIGURATION
 # =============================================================================
 
-# Configure Gettext default locale
 config :tymeslot, TymeslotWeb.Gettext, default_locale: "en"
 
 # Locale configuration (single source of truth)
@@ -334,7 +377,7 @@ config :tymeslot, TymeslotWeb.Gettext, default_locale: "en"
 #   1. A catalogue for every domain in priv/gettext/, plus a
 #      GLOSSARY.<code>.md settling register and terminology.
 #   2. The per-locale formatting code: month and weekday names, date order and
-#      number separators in `TymeslotWeb.Helpers.LocaleFormat`, the clock in
+#      number separators in `Tymeslot.Utils.LocaleFormat`, the clock in
 #      `Tymeslot.Utils.DateTimeUtils.TimeFormat`, the checkout language in
 #      `Tymeslot.MeetingPayments.CheckoutSessions.stripe_locale/1`, and the flag
 #      in `TymeslotWeb.Components.FlagHelpers`.
@@ -344,9 +387,24 @@ config :tymeslot, TymeslotWeb.Gettext, default_locale: "en"
 #      new code before it lands here, or that build fails.
 #   4. Only then, the entry below.
 #
-# The code is a bare language subtag ("pt", never "pt_BR"): `LocalePlug` reduces
-# every request locale to its primary subtag, so a regional code would be listed
-# in the switcher and never selected. Name the variant in `name` instead, and see
+# A booking-only locale is offered on public booking pages and in guest-facing
+# email, never as an interface language, so it takes the same list minus what
+# no guest reads: catalogues for every gettext domain a guest can see (not the
+# dashboard, account, admin or onboarding ones) and its glossary, the
+# per-locale formatting code of step 2, and none of the marketing content an
+# application keeps per locale. It is listed under `booking_only:`, never under
+# `supported:` as well, and cannot be the `default:`.
+#
+# The code is a bare language subtag ("pt", never "pt_BR"), except for a
+# regional variant written as a language of its own, listed as
+# `<language>_<REGION>` ("pt_PT"), the form Gettext's directories take. It is
+# an independent locale with a complete catalogue: nothing falls back from
+# "pt_PT" to "pt", or the other way. `LocalePlug` keeps a request tag's region
+# only when that exact pair is registered here (`pt-PT` selects "pt_PT"); any
+# other region is dropped (`de-AT` selects "de", `pt-BR` selects "pt"). Where a
+# code leaves Elixir (HTML `lang`, JavaScript, embed snippets, ICS) it is
+# written as a BCP 47 tag through `Tymeslot.Locales.bcp47/1`, and `embed.js`
+# keys its strings by that tag (`'pt-pt'`). Name the variant in `name`, and see
 # priv/gettext/TRANSLATING.md for the translator-facing side.
 config :tymeslot, :locales,
   supported: [
@@ -359,8 +417,11 @@ config :tymeslot, :locales,
     %{code: "it", name: "Italiano", country_code: :ita},
     %{code: "pl", name: "Polski", country_code: :pol},
     %{code: "pt", name: "Português (Brasil)", country_code: :bra},
+    %{code: "pt_PT", name: "Português (Portugal)", country_code: :prt},
     %{code: "uk", name: "Українська", country_code: :ukr}
   ],
+  # Booking-only locales; see the comment above this block.
+  booking_only: [%{code: "nl", name: "Nederlands", country_code: :nld}],
   default: "en"
 
 # Pseudo-localisation ("pseudo" locale) is a dev coverage tool that rewrites
@@ -372,10 +433,12 @@ config :tymeslot, :pseudo_locale_enabled, false
 # SHARED INFRASTRUCTURE CONFIGURATION
 # =============================================================================
 
-# Configures the endpoint
 config :tymeslot, TymeslotWeb.Endpoint,
   url: [host: "localhost", scheme: "http"],
   adapter: Bandit.PhoenixAdapter,
+  # Merged into the address and port each environment sets. The endpoint's
+  # LiveView sockets take the same number as their `max_frame_size`.
+  http: [websocket_options: [max_fragmented_message_size: 1_000_000]],
   render_errors: [
     formats: [html: TymeslotWeb.ErrorHTML, json: TymeslotWeb.ErrorJSON],
     layout: false
@@ -385,8 +448,8 @@ config :tymeslot, TymeslotWeb.Endpoint,
 # Configures the mailer
 config :tymeslot, Tymeslot.Mailer, adapter: Swoosh.Adapters.Local
 
-# Configure Swoosh API client
-config :swoosh, :api_client, Swoosh.ApiClient.Hackney
+# Swoosh's API-based adapters send through the app's Finch pool, like Req.
+config :swoosh, api_client: Swoosh.ApiClient.Finch, finch_name: Tymeslot.Finch
 
 # Resolve the deps directory for esbuild's NODE_PATH.
 # config/ is at project_root/config/ and deps at project_root/deps/ → ../deps
@@ -416,6 +479,16 @@ config :esbuild,
   iframe_embed: [
     args:
       ~w(js/iframe_embed.js --bundle --target=es2017 --outfile=../priv/static/assets/iframe_embed.js),
+    cd: Path.expand("../assets", __DIR__),
+    env: %{"NODE_PATH" => esbuild_node_path}
+  ],
+  # The vendored ALTCHA widget, its stylesheet and its proof-of-work worker,
+  # loaded on demand by the Altcha hook (never part of a page bundle). The
+  # worker is a file of its own on this origin, which `script-src 'self'`
+  # already allows.
+  altcha: [
+    args:
+      ~w(altcha=js/altcha.js altcha=vendor/altcha/altcha.css altcha-argon2id-worker=vendor/altcha/argon2id-worker.js --bundle --target=es2017 --outdir=../priv/static/assets),
     cd: Path.expand("../assets", __DIR__),
     env: %{"NODE_PATH" => esbuild_node_path}
   ]
@@ -478,6 +551,10 @@ config :phoenix, :json_library, Jason
 # when Stripe sends them back would otherwise log the OAuth callback's code and
 # state inside it.
 #
+# "series_uid" is the bearer of a booking series' page
+# (`/:username/series/:series_uid`): whoever holds it may cancel every
+# session of the series.
+#
 # This lives in compile-time config rather than runtime.exs so it holds at every
 # log level and in every environment. Production pins the level to :info, where
 # the "Parameters:" line is not emitted at all, but dev runs at :debug and a
@@ -498,7 +575,8 @@ config :phoenix, :filter_parameters, [
   "value",
   "code",
   "state",
-  "redirect_to"
+  "redirect_to",
+  "series_uid"
 ]
 
 # Precompressed siblings written by `mix phx.digest`, replacing the stock
@@ -537,16 +615,17 @@ config :tymeslot, :auth,
   success_redirect_path: "/dashboard",
   login_path: "/auth/login"
 
-# Input validation configuration. Core has no reader of its own; the key is
-# consumed by projects depending on this one as a path dependency, to cap
-# free-text form input. Those readers carry their own compile-time default
-# matching this value, so the cap holds even without this key — but keep it
-# here, or a "no reader in Core" sweep will delete a value something reads.
-config :tymeslot, :field_validation, universal_max_length: 10_000
-
 # Social Authentication Configuration moved to runtime.exs (needs runtime env vars)
 
 config :tymeslot, :transcoder, Tymeslot.Media.Transcoder
+
+# The modules `Tymeslot.Infrastructure.Config` hands out; config/test.exs
+# replaces them with mocks.
+config :tymeslot,
+  user_queries_module: Tymeslot.Auth.UserQueries,
+  email_service_module: Tymeslot.Emails.EmailService,
+  google_calendar_api_module: Tymeslot.Integrations.Calendar.Google.CalendarAPI,
+  outlook_calendar_api_module: Tymeslot.Integrations.Calendar.Outlook.CalendarAPI
 
 # Provider enable/disable switches
 config :tymeslot, :video_providers, %{
@@ -556,12 +635,13 @@ config :tymeslot, :video_providers, %{
   kmeet: [enabled: true],
   jitsi: [enabled: true],
   nextcloud_talk: [enabled: true],
+  whereby: [enabled: true],
   custom: [enabled: true]
 }
 
 # Days after a meeting ends before Tymeslot deletes its video room, for
-# providers whose rooms otherwise stay on the organiser's server (Nextcloud
-# Talk). Overridden by VIDEO_ROOM_RETENTION_DAYS in config/runtime.exs.
+# providers that otherwise keep the room (Nextcloud Talk, Whereby). Overridden
+# by VIDEO_ROOM_RETENTION_DAYS in config/runtime.exs.
 config :tymeslot, :video_room_retention_days, 7
 
 # Whether this deployment's Zoom Marketplace app is configured for
@@ -588,16 +668,25 @@ config :tymeslot, :calendar_providers, %{
   debug: [enabled: false]
 }
 
-# Pin the Stripe API version instead of inheriting stripity_stripe's built-in
-# default, which travels with the library: upgrading the dependency would move
-# the wire contract without any change here. This matches the version the
-# locked stripity_stripe generates its structs from; the consumers of the
+# Stripe API integration (`Tymeslot.Integrations.Stripe`), read at runtime.
+#
+# `api_version` pins the wire contract: every request names it, so Stripe never
+# moves the shape of what it returns behind our back. The consumers of the
 # fields that moved in 2025-03-31.basil (billing periods on subscription
-# items, invoice subscription reference under parent, charges without
-# invoice links) accept both the old and new shapes. Webhook payload shape
-# follows the endpoint version configured in the Stripe dashboard, not this
-# pin — keep the two in step.
-config :stripity_stripe, api_version: "2025-11-17.clover"
+# items, invoice subscription reference under parent, charges without invoice
+# links) accept both the old and new shapes. Webhook payload shape follows the
+# endpoint version configured in the Stripe dashboard, not this pin; keep the
+# two in step.
+#
+# `retry_base_ms` is the first retry delay, `req_options` are merged into every
+# Req request, and `tag_requests` adds the operation name as a header for test
+# stubs.
+config :tymeslot, Tymeslot.Integrations.Stripe,
+  api_version: "2025-11-17.clover",
+  base_url: "https://api.stripe.com",
+  retry_base_ms: 250,
+  req_options: [],
+  tag_requests: false
 
 # Payment rate limiting configuration
 config :tymeslot, :payment_rate_limits,
@@ -611,6 +700,19 @@ config :tymeslot, :payment_rate_limits,
 config :tymeslot, :invitation_limits,
   per_host_hour: 60,
   per_host_day: 300
+
+# The most of each kind one account may hold at once (see
+# Tymeslot.AccountLimits.AccountTotals). A deployment raises any of them in its own
+# config, e.g. `config :tymeslot, :account_totals, meeting_types: 500`, and
+# `nil` turns one off. Read at runtime.
+config :tymeslot, :account_totals,
+  meeting_types: 100,
+  # Drafts and polls still open for votes
+  open_polls: 200,
+  calendar_integrations: 20,
+  video_integrations: 20,
+  # Invitation links not yet revoked, expired or booked
+  invitations: 100
 
 # Poll email rate limits, counted per address emailed (see
 # Tymeslot.Polls.EmailLimits). A deployment overrides any key in its own
@@ -626,24 +728,39 @@ config :tymeslot, :poll_email_limits,
   # Voting-link requests on one poll, from anyone
   link_requests_per_poll_hour: 30
 
-# Payment amount bounds in cents to prevent extreme charges
-config :tymeslot, :payment_amount_limits,
-  min_cents: 50,
-  max_cents: 1_000_000_00
+# How many days an account stays `:new` to Tymeslot.AccountLimits.AccountStanding,
+# with the tightest sending budget and per-address limit. 0, so no account is
+# new: a deployment open to public signups sets a number of days, such as 7.
+# Read at run time.
+config :tymeslot, :new_account_days, 0
 
-# Refund handling configuration. The revocation threshold is read by Core's
-# refund webhook handler (Tymeslot.Payments.Webhooks.RefundHandler), so it stays
-# in Core even though only paid deployments exercise it.
-config :tymeslot,
-  # Percentage threshold for revoking access after refund (0-100)
-  # Access is revoked only if total refunds >= this percentage of original charge
-  refund_revocation_threshold_percent: 90.0
+# Whether a `:new` account (Tymeslot.AccountLimits.AccountStanding) may only point
+# a video link or server at a well-known meeting service
+# (Tymeslot.Integrations.Video.JoinHostRestriction). Off by default: a
+# self-hosted install's own Jitsi or MiroTalk server is its usual video
+# service. Read at run time.
+config :tymeslot, :restrict_new_account_video_hosts, false
+
+# The invitations an account makes the platform send to addresses it types
+# (calendar events, quick-add meetings, guests added to a booking, guests a
+# visitor brings to a booking on its pages), counted per address (see
+# Tymeslot.AccountLimits.SendingBudget). Each account standing
+# (Tymeslot.AccountLimits.AccountStanding) has its own hourly and daily budget
+# (`per_hour`, `per_day`), and its own limit on how many such invitations
+# one address may have had, whoever sent them, for the account to invite it
+# (`per_recipient_hour`, `per_recipient_day`). A deployment overrides any
+# key in its own config, e.g.
+# `config :tymeslot, :sending_budget, established: [per_day: 2_000]`.
+# Read at run time.
+config :tymeslot, :sending_budget,
+  new: [per_hour: 30, per_day: 100, per_recipient_hour: 5, per_recipient_day: 20],
+  established: [per_hour: 200, per_day: 1_000, per_recipient_hour: 20, per_recipient_day: 100],
+  trusted: [per_hour: 500, per_day: 3_000, per_recipient_hour: 20, per_recipient_day: 100]
 
 # Data retention windows for the cross-domain pruning worker
 # (Tymeslot.Workers.DataRetentionWorker), read via Application.compile_env. Because
 # compile_env requires identical compile-time and runtime values, this key must
-# have a single owner — keep only retention here. An external overlay that adds a
-# dunning schedule must use its own separate config key, never extend :payments.
+# have a single owner — keep only retention here.
 config :tymeslot, :payments,
   retention: [
     outgoing_webhook_days: 60,
@@ -654,11 +771,19 @@ config :tymeslot, :payments,
     # after their meeting or poll ends, before it is anonymised. The meeting
     # rows themselves stay for statistics. See Tymeslot.InviteeData.
     invitee_data_days: 730,
-    # Statutory retention for financial records (booking payments, payment
-    # transactions, subscription invoices), in years counted from the end of
-    # the financial year a record belongs to. Ten is the longest period common
-    # in EU and Swiss commercial law; set the period your jurisdiction
-    # requires. See Tymeslot.MeetingPayments.DataRetention.
+    # What a booker gave while paying for a seat, kept for a month after the
+    # hold converted or lapsed, for payment questions. The participant row
+    # keeps a paid booker's details; see Tymeslot.InviteeData.
+    seat_hold_days: 30,
+    # Which addresses each account was charged to email about each calendar
+    # event, kept about 13 months so that a notice about an event that old
+    # charges its guests again. See Tymeslot.AccountLimits.SendingBudget.
+    sending_budget_record_days: 395,
+    # Statutory retention for financial records (booking payments, and any
+    # kept by a :financial_retention_providers module), in years counted from
+    # the end of the financial year a record belongs to. Ten is the longest
+    # period common in EU and Swiss commercial law; set the period your
+    # jurisdiction requires. See Tymeslot.MeetingPayments.DataRetention.
     financial_record_years: 10,
     # The month the financial year starts in (1 = the calendar year).
     financial_year_start_month: 1
@@ -700,6 +825,15 @@ config :tymeslot, :trust_private_client_ips, false
 # it for the LiveView socket path and hands the endpoint's RemoteIp plug its
 # `proxies:` list from it for the conn path.
 config :tymeslot, :trusted_proxies, []
+
+# Whether a connection from a private address may name the visitor it forwards
+# for. On, because a reverse proxy on the same host or container network
+# connects from one. An operator who publishes the container port straight to
+# visitors sets TRUST_PRIVATE_PEERS=false, which config/runtime.exs turns into
+# this key: Docker's userland proxy connects from the private bridge gateway as
+# well, and relays forwarded headers the visitor made up. Loopback and
+# :trusted_proxies peers may forward either way.
+config :tymeslot, :trust_private_peers, true
 
 # Slack notifications — credentials supplied via env at runtime
 config :tymeslot,
@@ -744,7 +878,7 @@ config :error_tracker,
 # New-error and regression alerts: the first `immediate_per_window` of a
 # rolling window are emailed at once; the rest wait for one roll-up email at
 # the end of the window, listing the newest `listed` of them
-# (`Tymeslot.Infrastructure.AdminAlerts.ErrorBurst`). Read on every alert.
+# (`Tymeslot.AdminAlertDelivery.ErrorBurst`). Read on every alert.
 config :tymeslot, :error_alert_burst,
   immediate_per_window: 3,
   window_seconds: 3_600,

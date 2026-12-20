@@ -37,7 +37,8 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
       a call to `Tymeslot.Test.LogCapture.attach/1` or `.with_capture/2` whose
       options contain a `:logger_level` key.
     * Asserts the *absence* of a log: `refute_receive` or `refute_received`
-      whose pattern mentions `:captured_log`.
+      whose pattern mentions `:captured_log`, unless every `LogCapture.attach`
+      and `with_capture` call in the module passes `scope: :test` (below).
     * Adds or removes a `:logger` handler: `:logger.add_handler/3` or
       `:logger.remove_handler/1`. `:logger`'s server computes the handler list
       for a removal when the request arrives but writes it back later, so a
@@ -46,6 +47,12 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
       handler throughout every run, so an async module doing the same corrupts
       `capture_log` for the rest of the suite. `Tymeslot.Test.LogCapture`
       explains the race.
+    * Changes the database schema: a `query` or `query!` call whose SQL
+      literal creates, alters or drops a table, trigger, index, function or
+      constraint, or renames one. The change is rolled back with the test's
+      sandbox transaction, but the table lock it takes is held until then, so
+      every concurrent test writing that table (`oban_jobs`, for a trigger
+      that refuses a job) waits behind it, and two such tests can deadlock.
 
   ## The deliberate carve-out
 
@@ -56,6 +63,13 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
   process; only lowering the primary level or asserting on absence reaches
   outside the calling test.
 
+  Asserting on absence is safe too when the module captures only with
+  `scope: :test`: every `LogCapture.attach/1` and `with_capture/2` call in it
+  states `scope: :test` in its literal options, so the handler forwards only
+  what the test's own processes log and a concurrent test's line cannot
+  reach the mailbox. A module with no capture call of its own (one capturing
+  through a helper elsewhere) is not given the benefit of the doubt.
+
   ## Inheriting through a case template
 
   Credo analyses one file at a time and cannot follow `use` or `import`, so
@@ -63,8 +77,8 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
   under `test/support/` currently put Mox into global mode from their own
   `setup`, and are the check's default `:templates` param:
 
-    * `TymeslotWeb.BrowserCase` — Wallaby drives the app from a separate OS
-      process, so Mox expectations must be visible to it.
+    * `TymeslotWeb.BrowserCase` — the browser drives the app from a separate
+      OS process, so Mox expectations must be visible to it.
     * `Tymeslot.Integrations.HealthCheckTestSetup` — `HealthCheck` dispatches
       across Oban workers and GenServer calls that may cross process
       boundaries.
@@ -283,8 +297,9 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
       template = used_template(body, templates) -> {:ok, {:template, template}}
       call = mox_global_call(body) -> {:ok, {:mox_global, call}}
       call = lowered_log_level_call(body) -> {:ok, {:log_capture, call}}
-      macro = refute_absence_call(body) -> {:ok, {:refute_absence, macro}}
+      macro = unscoped_refute_absence_call(body) -> {:ok, {:refute_absence, macro}}
       call = logger_handler_call(body) -> {:ok, {:logger_handler, call}}
+      statement = schema_change_call(body) -> {:ok, {:schema_change, statement}}
       true -> :none
     end
   end
@@ -368,6 +383,34 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
 
   defp logger_level_opt?(_args), do: false
 
+  defp unscoped_refute_absence_call(body) do
+    unless test_scoped_capture?(body), do: refute_absence_call(body)
+  end
+
+  # True when the module has at least one capture call and every one of them
+  # states `scope: :test`. A first argument that is not a literal list
+  # (`attach()`, `with_capture(fun)`, a variable) states no scope.
+  defp test_scoped_capture?(body) do
+    {_ast, scoped} =
+      Macro.prewalk(body, [], fn
+        {{:., _dot, [{:__aliases__, _am, segments}, fun]}, _meta, args} = node, acc
+        when fun in @log_capture_functions ->
+          if log_capture_module?(segments),
+            do: {node, [test_scope_opt?(args) | acc]},
+            else: {node, acc}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    scoped != [] and Enum.all?(scoped)
+  end
+
+  defp test_scope_opt?([opts | _rest]) when is_list(opts),
+    do: Keyword.keyword?(opts) and Keyword.get(opts, :scope) == :test
+
+  defp test_scope_opt?(_args), do: false
+
   @refute_macros [:refute_receive, :refute_received]
 
   defp refute_absence_call(body) do
@@ -398,6 +441,69 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
 
     found
   end
+
+  @ddl ~r/\b(?:(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|TRIGGER|INDEX|FUNCTION|CONSTRAINT)|RENAME\s+TO)\b/i
+
+  # The SQL reaches `query`/`query!` as a literal, a sigil, or through a
+  # variable or module attribute bound to one elsewhere in the module.
+  defp schema_change_call(body) do
+    bound = sql_bindings(body)
+
+    {_ast, found} =
+      Macro.prewalk(body, nil, fn
+        {{:., _dot, [_module, fun]}, _meta, args} = node, nil when fun in [:query, :query!] ->
+          {node, Enum.find_value(args, &ddl_statement(resolve(&1, bound)))}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    found
+  end
+
+  # Variables (`sql = "..."`) and module attributes (`@sql "..."`) bound to a
+  # literal, by name. Names are not scoped per test: a name bound to DDL in
+  # one test flags a query passing that name in any test of the module.
+  defp sql_bindings(body) do
+    {_ast, bound} =
+      Macro.prewalk(body, %{}, fn
+        {:=, _meta, [{name, _var_meta, context}, value]} = node, acc
+        when is_atom(name) and is_atom(context) ->
+          {node, Map.put(acc, {:var, name}, value)}
+
+        {:@, _meta, [{name, _attr_meta, [value]}]} = node, acc when is_atom(name) ->
+          {node, Map.put(acc, {:attr, name}, value)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    bound
+  end
+
+  defp resolve({:@, _meta, [{name, _attr_meta, context}]}, bound)
+       when is_atom(name) and is_atom(context),
+       do: Map.get(bound, {:attr, name})
+
+  defp resolve({name, _meta, context}, bound) when is_atom(name) and is_atom(context),
+    do: Map.get(bound, {:var, name})
+
+  defp resolve(arg, _bound), do: arg
+
+  defp ddl_statement(sql) when is_binary(sql) do
+    case Regex.run(@ddl, sql) do
+      [statement] -> String.upcase(statement)
+      nil -> nil
+    end
+  end
+
+  defp ddl_statement({:<<>>, _meta, parts}),
+    do: parts |> Enum.filter(&is_binary/1) |> Enum.join() |> ddl_statement()
+
+  defp ddl_statement({sigil, _meta, [string, _modifiers]}) when sigil in [:sigil_s, :sigil_S],
+    do: ddl_statement(string)
+
+  defp ddl_statement(_arg), do: nil
 
   defp captured_log_pattern?(args) do
     {_ast, found} =
@@ -450,6 +556,18 @@ defmodule CredoChecks.TestGlobalStateRequiresSync do
           ":logger handler is global — a concurrent test's log can satisfy or defeat the " <>
           "assertion. Declare async: false, or opt out with " <>
           "`# credo:global-state-safe — <reason>`.",
+      line_no: line_no,
+      trigger: "async: true"
+    )
+  end
+
+  defp build_issue(issue_meta, line_no, {:schema_change, statement}) do
+    format_issue(issue_meta,
+      message:
+        "Test module is async: true and runs #{statement} in the database. The table lock " <>
+          "it takes is held until the test's transaction rolls back, so concurrent tests " <>
+          "writing that table wait behind it or deadlock. Declare async: false with " <>
+          "sync: :migrations, or opt out with `# credo:global-state-safe: <reason>`.",
       line_no: line_no,
       trigger: "async: true"
     )

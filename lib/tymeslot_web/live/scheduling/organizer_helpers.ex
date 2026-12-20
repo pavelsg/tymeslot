@@ -14,6 +14,7 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
   alias Phoenix.Component
   alias Tymeslot.Availability.Schedules
   alias Tymeslot.BookingPages
+  alias Tymeslot.BookingSeries
   alias Tymeslot.ContentTranslations
   alias Tymeslot.ContentTranslations.Languages
   alias Tymeslot.Demo
@@ -21,9 +22,7 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.OrganizerContext
   alias Tymeslot.Profiles.ProfileSchema
-  alias Tymeslot.Security.InputProcessor
   alias TymeslotWeb.Helpers.ClientIP
-  alias TymeslotWeb.Live.Scheduling.BookingConfig
 
   import Component, only: [assign: 3]
 
@@ -127,18 +126,20 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
 
   @doc """
   Assigns a public page's language among the ones the organiser offers
-  (`Languages.visitor_locale/2`): the visitor's own pick (`:locale_choice`),
-  else the language the meeting was `booked` in, else the first of the
-  browser's languages (`:browser_locales`) offered, else the organiser's
-  original; a pick the organiser does not offer gives the original.
+  (`Languages.visitor_locale/2`): the URL's `?locale=` (`:locale_param`),
+  else the visitor's remembered choice (`:locale_choice`), else the language
+  the meeting was `booked` in, else the first of the browser's languages
+  (`:browser_locales`) offered, else the organiser's original. A pick the
+  organiser does not offer gives the original, as does a remembered
+  interface language they do not offer.
 
   Also assigns `:offered_locales`, which the language switcher lists,
   `:content_locale`, the language the organiser's texts are shown in (nil
-  for the original), and `:stale_locale_param`, whether the pick set aside
-  was the URL's own `?locale=` (`:locale_param`), which
-  `TymeslotWeb.Themes.Shared.LocaleHandler` replaces by reloading. A
-  remembered pick set aside is left as it is: the session's choice is shared
-  by every organiser's pages, and another organiser may offer it.
+  for the original), and `:stale_locale_param`, whether the URL's own
+  `?locale=` was set aside, which `TymeslotWeb.Themes.Shared.LocaleHandler`
+  replaces by reloading. A remembered choice set aside is left as it is: the
+  session's choice is shared by every organiser's pages, and another
+  organiser may offer it.
   """
   @spec assign_page_language(Phoenix.LiveView.Socket.t(), map(), String.t() | nil) ::
           Phoenix.LiveView.Socket.t()
@@ -153,40 +154,31 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
     |> assign(:locale, locale)
     |> assign(:offered_locales, Languages.offered(profile))
     |> assign(:content_locale, Languages.content_locale(profile, locale))
-    |> assign(:stale_locale_param, stale_param?(socket, profile, preferences[:picked]))
-  end
-
-  defp stale_param?(socket, profile, picked) do
-    picked != nil and picked == socket.assigns[:locale_param] and
-      Languages.stale_pick?(profile, picked)
+    |> assign(:stale_locale_param, Languages.stale_pick?(profile, preferences[:picked]))
   end
 
   # A socket mounted without `TymeslotWeb.Hooks.LocaleHook` has only its
   # locale to go on.
   defp language_preferences(socket, booked) do
     [
-      picked: socket.assigns[:locale_choice],
+      picked: socket.assigns[:locale_param],
+      remembered: socket.assigns[:locale_choice],
       booked: booked,
       browser: socket.assigns[:browser_locales] || List.wrap(socket.assigns[:locale])
     ]
   end
 
-  # Built again in the page's language, with the page's translated name. A
-  # demo persona's context brings its own.
-  defp page_title(%ProfileSchema{} = profile, context) do
-    if Demo.demo_profile?(profile),
-      do: context.page_title,
-      else: OrganizerContext.page_title(profile)
-  end
-
-  defp page_title(_demo_profile, context), do: context.page_title
+  # Built again in the page's language, with the page's translated name. An
+  # organiser a demo provider describes as a plain map brings their own.
+  defp page_title(%ProfileSchema{} = profile, _context), do: OrganizerContext.page_title(profile)
+  defp page_title(_plain_map, context), do: context.page_title
 
   # The currency the organiser's paid meeting types are priced in, for the
   # steps that show a price (`BookingText.price_label/3`): the currency
   # checkout charges (`MeetingPayments.charge_currency/1`), even one outside
   # the allowlist that new prices can no longer be set in. Looked up only when
   # one of them is paid, so a page without a paid type costs no query. A demo
-  # persona's meeting types are plain maps without the field.
+  # provider's meeting types may be plain maps without the field.
   defp host_currency(%{user_id: user_id, meeting_types: meeting_types}) do
     if Enum.any?(meeting_types, &(Map.get(&1, :payment_required) == true)) do
       MeetingPayments.charge_currency(user_id)
@@ -205,8 +197,8 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
   navigation, and a meeting type (or its schedule) may open a *longer* window
   than the default, whose dates would then be unreachable.
 
-  Demo organisers are plain maps supplied by the overlay rather than persisted
-  profiles, so they carry no schedule and are answered by the demo provider.
+  Demo organisers are supplied by the overlay rather than persisted, so they
+  carry no schedule and are answered by the demo provider.
   """
   @spec booking_window_days(map() | nil, map() | nil) :: pos_integer()
   def booking_window_days(profile, meeting_type \\ nil)
@@ -227,19 +219,24 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
   Re-reads the booking window for whatever meeting type is now selected.
 
   Call after assigning `:meeting_type`; the window is first assigned at mount,
-  when no meeting type has been picked yet.
+  when no meeting type has been picked yet. A reschedule of a series session
+  reaches as far as the series does.
   """
   @spec assign_booking_window(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def assign_booking_window(socket) do
-    assign(
-      socket,
-      :booking_window_days,
-      booking_window_days(
-        socket.assigns[:organizer_profile],
-        socket.assigns[:meeting_type]
-      )
-    )
+    days =
+      socket.assigns[:organizer_profile]
+      |> booking_window_days(socket.assigns[:meeting_type])
+      |> BookingSeries.reach_days(series_reach(socket.assigns))
+
+    assign(socket, :booking_window_days, days)
   end
+
+  # Moving a session of a series, the page reaches as far as the series
+  # does (`BookingSeries.window_until/1`), past the booking window.
+  defp series_reach(%{seat_move_context: %{window_until: until}}), do: until
+  defp series_reach(%{reschedule_context: %{window_until: until}}), do: until
+  defp series_reach(_assigns), do: nil
 
   @doc "Initialises form, touched-field, validation-error, and saving assigns."
   @spec setup_form_state(Phoenix.LiveView.Socket.t(), map(), keyword()) ::
@@ -291,17 +288,4 @@ defmodule TymeslotWeb.Live.Scheduling.OrganizerHelpers do
 
     assign(socket, :client_ip, ip)
   end
-
-  @doc """
-  Validates if form is complete and valid.
-  """
-  @spec form_valid?(Phoenix.HTML.Form.t()) :: boolean()
-  def form_valid?(%{source: source}) when is_map(source) do
-    case InputProcessor.validate_form(source, BookingConfig.booking_field_spec()) do
-      {:ok, _result} -> true
-      {:error, _reason} -> false
-    end
-  end
-
-  def form_valid?(_form), do: false
 end

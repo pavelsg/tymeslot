@@ -30,18 +30,19 @@ defmodule Tymeslot.CalendarGrid.EventVideoRoomExpiry do
     * Found and ending later, or recurring: kept, and the room follows it.
     * Found and still over: deleted.
     * Not found (a 404 or 410, or for Google and Outlook a cancelled event):
-      deleted. Outlook changes an event's id when it moves to another
-      calendar, so it confirms a 404 by the iCalendar UID the event's cached
-      row carries, and without one the event is kept.
+      deleted. Outlook and Exchange change an event's id when it moves to
+      another calendar, so they confirm a 404 by the iCalendar UID the
+      event's cached row carries, and without one the event is kept.
     * Any error, timeout or refused credentials: kept, and the next scan asks
       again.
-    * A provider that cannot fetch one event (Exchange, and the read-only
-      subscription and demo calendars): deleted only when the cache still
-      holds the event as ended, and otherwise kept.
+    * A provider that cannot fetch one event (the read-only subscription
+      and demo calendars): deleted only when the cache still holds the event
+      as ended, and otherwise kept.
   """
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.CalendarGrid.EventVideoRooms
   alias Tymeslot.CalendarGrid.EventVideoRoomSchema
@@ -194,7 +195,7 @@ defmodule Tymeslot.CalendarGrid.EventVideoRoomExpiry do
 
   # Read at run time: `config/runtime.exs` sets it from the environment.
   defp retention_seconds,
-    do: Application.fetch_env!(:tymeslot, :video_room_retention_days) * @seconds_per_day
+    do: AppEnv.fetch_env!(:tymeslot, :video_room_retention_days) * @seconds_per_day
 
   # Names the outcome for the log line. `fetch_event/2` answers `{:ok, events}`
   # or `{:error, reason}`, and every shape but an empty list and an atom reason

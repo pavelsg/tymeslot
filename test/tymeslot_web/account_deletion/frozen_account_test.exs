@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.AccountDeletion.FrozenAccountTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :auth
@@ -9,16 +9,13 @@ defmodule TymeslotWeb.AccountDeletion.FrozenAccountTest do
   import Tymeslot.AuthTestHelpers
   import Tymeslot.Factory
 
-  alias Tymeslot.Auth.{UserQueries, UserSchema}
-  alias Tymeslot.Infrastructure.PubSub
+  alias Tymeslot.Auth.{Events, UserQueries, UserSchema}
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Workers.AccountDeletionWorker
 
   @password "Password123!"
 
   setup do
-    RateLimiter.clear_all()
     user = insert(:user, onboarding_completed_at: DateTime.utc_now(:second))
 
     insert(:profile,
@@ -51,7 +48,7 @@ defmodule TymeslotWeb.AccountDeletion.FrozenAccountTest do
             "/dashboard/account",
             "/dashboard/settings",
             "/onboarding",
-            "/api/slack/oauth/start"
+            "/api/slack/oauth/callback"
           ] do
         conn =
           build_conn() |> init_test_session(%{}) |> log_in_user(pending) |> get(path)
@@ -110,7 +107,7 @@ defmodule TymeslotWeb.AccountDeletion.FrozenAccountTest do
       pending = freeze(user)
       conn = conn |> log_in_user(pending) |> delete(~p"/auth/logout")
 
-      assert redirected_to(conn) == "/"
+      assert redirected_to(conn) == "/auth/login?signed_out=1"
       assert Repo.get(UserSchema, user.id).deletion_scheduled_at
     end
   end
@@ -193,7 +190,7 @@ defmodule TymeslotWeb.AccountDeletion.FrozenAccountTest do
        %{conn: conn, user: user} do
     {:ok, view, _html} = conn |> log_in_user(user) |> live(~p"/dashboard/account")
 
-    PubSub.broadcast_account_deletion_requested(user.id)
+    Events.broadcast_account_deletion_requested(user.id)
 
     assert_redirect(view, "/auth/login")
   end

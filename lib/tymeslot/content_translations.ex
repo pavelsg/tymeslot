@@ -35,7 +35,7 @@ defmodule Tymeslot.ContentTranslations do
   alias Tymeslot.Locales
   alias Tymeslot.MeetingTypes.LocationSelection
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
-  alias Tymeslot.MeetingTypes.Slugs
+  alias Tymeslot.MeetingTypes.SlugRules
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Validation.Constraints
   alias Tymeslot.Venues.VenueSchema
@@ -122,11 +122,6 @@ defmodule Tymeslot.ContentTranslations do
     }
   end
 
-  @doc "Whether `record` is one whose texts can be translated."
-  @spec translatable?(term()) :: boolean()
-  def translatable?(%module{}), do: Map.has_key?(field_table(), module)
-  def translatable?(_record), do: false
-
   @doc """
   Every translatable text of `record`, in display order: its top-level
   fields, then (for a meeting type) each question's texts in question order
@@ -209,7 +204,7 @@ defmodule Tymeslot.ContentTranslations do
               base <> "/details",
               :location_details,
               location.details,
-              500,
+              Constraints.location_details_max_length(),
               true,
               location.label
             )
@@ -252,9 +247,9 @@ defmodule Tymeslot.ContentTranslations do
   end
 
   @doc """
-  The text at `path` of `record` in `locale`: the translation when there is a
-  non-blank one written against the current original, which is not blank,
-  otherwise the original.
+  The text at `path` of `record` in `locale`: the translation when one is
+  stored against the current original and is not blank, otherwise the
+  original.
   """
   @spec text(struct(), path(), String.t() | nil) :: String.t() | nil
   def text(record, path, locale) do
@@ -367,7 +362,7 @@ defmodule Tymeslot.ContentTranslations do
   @spec prune(map(), struct()) :: map()
   def prune(translations, record) do
     paths = record |> fields() |> MapSet.new(& &1.path)
-    supported = Locales.supported_codes()
+    supported = Locales.supported_codes(:booking)
 
     translations
     |> Enum.filter(fn {locale, entries} -> locale in supported and is_map(entries) end)
@@ -416,7 +411,7 @@ defmodule Tymeslot.ContentTranslations do
   def put_copied(%Ecto.Changeset{} = changeset, nil), do: changeset
 
   defp errors(translations, caps) do
-    supported = Locales.supported_codes()
+    supported = Locales.supported_codes(:booking)
 
     Enum.flat_map(translations, fn
       {locale, entries} when is_map(entries) ->
@@ -456,7 +451,7 @@ defmodule Tymeslot.ContentTranslations do
   booking page's; a meeting type's name, description, questions with their
   options, and locations; a venue's.
 
-  A nil locale, a plain map (a demo persona), or a struct without
+  A nil locale, a plain map, or a struct without
   translations comes back unchanged.
   """
   @spec localise(term(), String.t() | nil) :: term()
@@ -480,7 +475,7 @@ defmodule Tymeslot.ContentTranslations do
     # A type without a custom slug is addressed by its name's slug: pinned
     # here, so the translated name does not move its address.
     meeting_type
-    |> Map.put(:slug, Slugs.effective_slug(meeting_type))
+    |> Map.put(:slug, SlugRules.effective(meeting_type))
     |> replace_fields(entries, [:name, :description])
     |> Map.put(
       :custom_fields,

@@ -73,7 +73,7 @@ msgstr "Connexion…"
 msgid "Could not disconnect Stripe. Please try again."
 msgstr "Impossible de déconnecter Stripe. Veuillez réessayer."
 
-#: lib/tymeslot_web/controllers/dashboard/payments_controller.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/stripe_consent.ex
 #, elixir-autogen, elixir-format
 msgid "Could not start Stripe connection. Please try again."
 msgstr "Impossible de démarrer la connexion à Stripe. Veuillez réessayer."
@@ -93,11 +93,6 @@ msgstr "Devise non prise en charge."
 msgid "Currency updated."
 msgstr "Devise mise à jour."
 
-#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Currency updated. Paid event-type prices have been reset."
-msgstr "Devise mise à jour. Les prix des types d’événements payants ont été réinitialisés."
-
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #: lib/tymeslot_web/live/dashboard/payments_settings/payments_table.ex
 #, elixir-autogen, elixir-format
@@ -110,12 +105,12 @@ msgid "Default currency"
 msgstr "Devise par défaut"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_modal.ex
-#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_zone.ex
 #, elixir-autogen, elixir-format
 msgid "Disconnect Stripe"
 msgstr "Déconnecter Stripe"
 
-#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_zone.ex
 #, elixir-autogen, elixir-format
 msgid "Disconnect your Stripe account from Tymeslot. Existing payments remain visible. New paid bookings will fail until you reconnect."
 msgstr "Déconnectez votre compte Stripe de Tymeslot. Les paiements existants restent visibles. Les nouvelles réservations payantes échoueront jusqu’à ce que vous vous reconnectiez."
@@ -130,6 +125,7 @@ msgstr "Déconnecter votre compte Stripe de Tymeslot ? Les paiements existants r
 msgid "Disconnected"
 msgstr "Déconnecté"
 
+#: lib/tymeslot_web/components/dashboard/meetings/participant_payment_pill.ex
 #: lib/tymeslot_web/live/dashboard/payments_settings/payments_table.ex
 #, elixir-autogen, elixir-format
 msgid "Disputed"
@@ -160,12 +156,12 @@ msgstr "Remboursement intégral"
 msgid "Issue refund"
 msgstr "Émettre le remboursement"
 
-#: lib/tymeslot_web/controllers/dashboard/payments_controller.ex
+#: lib/tymeslot_web/helpers/payments_access_message.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting payments are not enabled for this account."
 msgstr "Les paiements de réunion ne sont pas activés pour ce compte."
 
-#: lib/tymeslot_web/controllers/dashboard/payments_controller.ex
+#: lib/tymeslot_web/helpers/payments_access_message.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting payments require an upgraded plan."
 msgstr "Les paiements de réunion nécessitent un forfait supérieur."
@@ -262,6 +258,7 @@ msgstr "Rembourser le paiement"
 msgid "Refund type"
 msgstr "Type de remboursement"
 
+#: lib/tymeslot_web/components/dashboard/meetings/participant_payment_pill.ex
 #: lib/tymeslot_web/live/dashboard/payments_settings/lifetime_stats.ex
 #: lib/tymeslot_web/live/dashboard/payments_settings/payments_table.ex
 #, elixir-autogen, elixir-format
@@ -343,13 +340,6 @@ msgstr "Ce paiement fait l’objet d’un litige et doit être traité depuis vo
 msgid "Total received"
 msgstr "Total reçu"
 
-#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_modal.ex
-#, elixir-autogen, elixir-format
-msgid "You have %{count} pending booking awaiting payment. Disconnecting will cancel it."
-msgid_plural "You have %{count} pending bookings awaiting payment. Disconnecting will cancel them."
-msgstr[0] "Vous avez %{count} réservation en attente de paiement. La déconnexion l’annulera."
-msgstr[1] "Vous avez %{count} réservations en attente de paiement. La déconnexion les annulera."
-
 #: lib/tymeslot_web/live/dashboard/payments_settings/status_card.ex
 #, elixir-autogen, elixir-format
 msgid "Your Stripe account is disconnected. Reconnect to accept payments again."
@@ -359,11 +349,6 @@ msgstr "Votre compte Stripe est déconnecté. Reconnectez-vous pour accepter à 
 #, elixir-autogen, elixir-format
 msgid "Refund %{attendee} for %{meeting_type}."
 msgstr "Rembourser %{attendee} pour %{meeting_type}."
-
-#: lib/tymeslot_web/live/dashboard/payments_settings/currency_selector.ex
-#, elixir-autogen, elixir-format
-msgid "Changing the currency will reset every paid event type to free - existing prices are recorded in the previous currency and would otherwise be charged at the new one."
-msgstr "Changer de devise rendra gratuits tous les types d’événements payants : les prix existants sont enregistrés dans l’ancienne devise et seraient sinon facturés dans la nouvelle."
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
@@ -383,7 +368,7 @@ msgstr "Remboursements en attente"
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
 msgid "These bookings were cancelled while you still held the attendee's money. Cancelling never refunds on its own."
-msgstr "Ces réservations ont été annulées alors que vous déteniez encore l'argent du participant. Une annulation ne rembourse jamais d'elle-même."
+msgstr "Ces réservations ont été annulées alors que vous déteniez encore l’argent du participant. Une annulation ne rembourse jamais d’elle-même."
 
 #: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
 #, elixir-autogen, elixir-format
@@ -418,8 +403,8 @@ msgstr "Votre compte Stripe n’est pas connecté ; ces remboursements doivent d
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
-msgid "Cancelled %{date}"
-msgstr "Annulée le %{date}"
+msgid "Cancelled %{on_date}"
+msgstr "Annulée le %{on_date}"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
@@ -428,23 +413,23 @@ msgstr "Expirée"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
-msgid "Expired, paid %{date}"
-msgstr "Expirée, payée le %{date}"
+msgid "Expired, paid %{on_date}"
+msgstr "Expirée, payée le %{on_date}"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
 msgid "Expired bookings were paid for but never confirmed, for example because the payment arrived after the slot was taken. Their refund is issued automatically; if one is still listed later, refund it here or in Stripe."
-msgstr "Les réservations expirées ont été payées mais jamais confirmées, par exemple parce que le paiement est arrivé après l'attribution du créneau. Leur remboursement est émis automatiquement ; si l'une d'elles figure encore dans cette liste plus tard, remboursez-la ici ou dans Stripe."
+msgstr "Les réservations expirées ont été payées mais jamais confirmées, par exemple parce que le paiement est arrivé après l’attribution du créneau. Leur remboursement est émis automatiquement ; si l’une d’elles figure encore dans cette liste plus tard, remboursez-la ici ou dans Stripe."
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
-msgid "Declined %{date}"
-msgstr "Refusée le %{date}"
+msgid "Declined %{on_date}"
+msgstr "Refusée le %{on_date}"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
 #, elixir-autogen, elixir-format
 msgid "You declined these bookings, but their automatic refund didn't go through. Refund them here or in Stripe."
-msgstr "Vous avez refusé ces réservations, mais leur remboursement automatique n'a pas abouti. Remboursez-les ici ou dans Stripe."
+msgstr "Vous avez refusé ces réservations, mais leur remboursement automatique n’a pas abouti. Remboursez-les ici ou dans Stripe."
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/currency_selector.ex
 #, elixir-autogen, elixir-format
@@ -466,7 +451,7 @@ msgstr "Les paiements ne peuvent pas être acceptés dans la devise de votre com
 msgid "Prices can no longer be set in your Stripe account's currency, %{currency}. Bookings are still charged their current prices; choose one of the currencies below to change them."
 msgstr "Il n’est plus possible de définir des prix dans la devise de votre compte Stripe, %{currency}. Les réservations restent facturées aux prix actuels. Pour modifier ces prix, choisissez l’une des devises ci-dessous."
 
-#: lib/tymeslot_web/controllers/dashboard/payments_controller.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/stripe_consent.ex
 #, elixir-autogen, elixir-format
 msgid "A Stripe account is already connected."
 msgstr "Un compte Stripe est déjà connecté."
@@ -501,7 +486,7 @@ msgstr "Connexion à Stripe annulée."
 msgid "Stripe could not complete the connection. Please try again."
 msgstr "Stripe n’a pas pu finaliser la connexion. Veuillez réessayer."
 
-#: lib/tymeslot_web/controllers/dashboard/payments_controller.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/stripe_consent.ex
 #, elixir-autogen, elixir-format
 msgid "Stripe payments are not fully set up on this server. Please contact the administrator."
 msgstr "Les paiements Stripe ne sont pas entièrement configurés sur ce serveur. Veuillez contacter l’administrateur."
@@ -528,10 +513,135 @@ msgstr "Trop de requêtes. Veuillez réessayer plus tard."
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/status_card.ex
 #, elixir-autogen, elixir-format
-msgid "Your Stripe account is connected, but Stripe still needs some details before it can take payments. Finish setup in Stripe, then reload this page."
-msgstr "Votre compte Stripe est connecté, mais Stripe a encore besoin de quelques informations avant de pouvoir accepter des paiements. Terminez la configuration dans Stripe, puis rechargez cette page."
+msgid "Your Stripe account is not connected yet. Connect it to start accepting payments."
+msgstr "Votre compte Stripe n’est pas encore connecté. Connectez-le pour commencer à accepter des paiements."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_modal.ex
+#, elixir-autogen, elixir-format
+msgid "%{count} checkout still in progress will be cancelled when you disconnect."
+msgid_plural "%{count} checkouts still in progress will be cancelled when you disconnect."
+msgstr[0] "%{count} paiement en cours sera annulé lors de la déconnexion."
+msgstr[1] "%{count} paiements en cours seront annulés lors de la déconnexion."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "A checkout is in progress in your current currency. Try again in a few minutes."
+msgstr "Un paiement est en cours dans votre devise actuelle. Réessayez dans quelques minutes."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
+#: lib/tymeslot_web/live/dashboard/payments_settings/refund_modal.ex
+#, elixir-autogen, elixir-format
+msgid "%{amount} being processed"
+msgstr "%{amount} en cours de traitement"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "A refund for this payment is already being processed."
+msgstr "Un remboursement est déjà en cours pour ce paiement."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
+#, elixir-autogen, elixir-format
+msgid "Refund processing"
+msgstr "Remboursement en cours"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Refund submitted. Stripe has not confirmed it yet; Tymeslot keeps trying and emails the attendee once it goes through."
+msgstr "Demande de remboursement envoyée. Stripe ne l’a pas encore confirmée ; Tymeslot continue d’essayer et enverra un e-mail au participant dès que le remboursement aura abouti."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe declined this refund. Check the payment in your Stripe dashboard."
+msgstr "Stripe a refusé ce remboursement. Vérifiez le paiement dans votre tableau de bord Stripe."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/refund_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Lost in a dispute:"
+msgstr "Perdu lors d’un litige :"
 
 #: lib/tymeslot_web/live/dashboard/payments_settings/status_card.ex
 #, elixir-autogen, elixir-format
-msgid "Your Stripe account is not connected yet. Connect it to start accepting payments."
-msgstr "Votre compte Stripe n’est pas encore connecté. Connectez-le pour commencer à accepter des paiements."
+msgid "Check again"
+msgstr "Vérifier à nouveau"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/status_card.ex
+#, elixir-autogen, elixir-format
+msgid "Checking…"
+msgstr "Vérification…"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Could not reach Stripe to check your account. Please try again."
+msgstr "Impossible de joindre Stripe pour vérifier votre compte. Veuillez réessayer."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe still needs some details. Finish setup in Stripe, then check again."
+msgstr "Stripe a encore besoin de quelques informations. Terminez la configuration dans Stripe, puis vérifiez à nouveau."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/status_card.ex
+#, elixir-autogen, elixir-format
+msgid "Your Stripe account is connected, but Stripe still needs some details before it can take payments. Finish setup in Stripe, then choose Check again."
+msgstr "Votre compte Stripe est connecté, mais Stripe a encore besoin de quelques informations avant de pouvoir accepter des paiements. Terminez la configuration dans Stripe, puis cliquez sur Vérifier à nouveau."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/payments_table.ex
+#, elixir-autogen, elixir-format
+msgid "%{count} seat"
+msgid_plural "%{count} seats"
+msgstr[0] "%{count} place"
+msgstr[1] "%{count} places"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/payments_table.ex
+#, elixir-autogen, elixir-format
+msgid "%{type} · %{date}"
+msgstr "%{type} · %{date}"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
+#, elixir-autogen, elixir-format
+msgid "Left %{on_date}"
+msgstr "Place libérée le %{on_date}"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
+#, elixir-autogen, elixir-format
+msgid "Not booked, paid %{on_date}"
+msgstr "Payé le %{on_date}, sans réservation"
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/currency_selector.ex
+#, elixir-autogen, elixir-format
+msgid "Changing the currency will reset every paid meeting type to free - existing prices are recorded in the previous currency and would otherwise be charged at the new one."
+msgstr "Changer de devise rendra gratuits tous les types de réunion payants : les prix existants sont enregistrés dans l’ancienne devise et seraient sinon facturés dans la nouvelle."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Currency updated. Paid meeting-type prices have been reset."
+msgstr "Devise mise à jour. Les prix des types de réunion payants ont été réinitialisés."
+
+#: lib/tymeslot_web/helpers/payments_access_message.ex
+#, elixir-autogen, elixir-format
+msgid "Unable to verify subscription status. Please try again."
+msgstr "Impossible de vérifier le statut de l’abonnement. Veuillez réessayer."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/outstanding_refunds.ex
+#, elixir-autogen, elixir-format
+msgid "These bookings were confirmed, then expired when a request to move them went unanswered. They are not refunded automatically: refund them here or in Stripe."
+msgstr "Ces réservations avaient été confirmées, puis ont expiré faute de réponse à une demande de report. Elles ne sont pas remboursées automatiquement : remboursez-les ici ou dans Stripe."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/settle_only.ex
+#, elixir-autogen, elixir-format
+msgid "You can still refund the payments you have taken and disconnect Stripe."
+msgstr "Vous pouvez encore rembourser les paiements déjà reçus et déconnecter Stripe."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_zone.ex
+#, elixir-autogen, elixir-format
+msgid "Disconnect your Stripe account from Tymeslot. Your payments stay in your Stripe dashboard, but you cannot connect Stripe again until meeting payments are available to you."
+msgstr "Déconnectez votre compte Stripe de Tymeslot. Vos paiements restent dans votre tableau de bord Stripe, mais vous ne pourrez pas reconnecter Stripe tant que vous n’aurez pas accès aux paiements de réunion."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/disconnect_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Disconnect your Stripe account from Tymeslot? Your payments stay in your Stripe dashboard, but you cannot connect Stripe again until meeting payments are available to you."
+msgstr "Déconnecter votre compte Stripe de Tymeslot ? Vos paiements restent dans votre tableau de bord Stripe, mais vous ne pourrez pas reconnecter Stripe tant que vous n’aurez pas accès aux paiements de réunion."
+
+#: lib/tymeslot_web/live/dashboard/payments_settings/settle_only.ex
+#, elixir-autogen, elixir-format
+msgid "You can still disconnect Stripe."
+msgstr "Vous pouvez toutefois déconnecter Stripe."

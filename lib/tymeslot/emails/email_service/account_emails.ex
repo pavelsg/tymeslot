@@ -1,7 +1,9 @@
 defmodule Tymeslot.Emails.EmailService.AccountEmails do
   @moduledoc """
   Account management emails: email change verification, notification, and
-  confirmation. Each template builds its own email; this module delivers it.
+  confirmation, the notices about the account's custom email sender, and
+  the one about bookings its sending limit refused.
+  Each template builds its own email; this module delivers it.
   """
 
   require Logger
@@ -10,6 +12,9 @@ defmodule Tymeslot.Emails.EmailService.AccountEmails do
   alias Tymeslot.Emails.Delivery
 
   alias Tymeslot.Emails.Templates.{
+    BookingsRefusedBySendingLimit,
+    CustomSenderChanged,
+    CustomSenderFailing,
     EmailChangeConfirmed,
     EmailChangeNotification,
     EmailChangeVerification
@@ -83,5 +88,51 @@ defmodule Tymeslot.Emails.EmailService.AccountEmails do
     )
 
     {old_result, new_result}
+  end
+
+  @doc """
+  Tells the owner that their custom sender is failing, with the fixed status
+  `category`. Sent through the platform mailer, never the failing identity.
+  """
+  @spec send_custom_sender_failing(Tymeslot.Emails.EmailService.user_map(), String.t()) ::
+          {:ok, any()} | {:error, any()}
+  def send_custom_sender_failing(user, category) do
+    Logger.info("Sending custom sender failing notice", user_id: user.id, category: category)
+
+    user
+    |> CustomSenderFailing.render(category)
+    |> Delivery.deliver()
+  end
+
+  @doc """
+  Tells the owner that a booking on their pages was refused by their
+  sending limit.
+  """
+  @spec send_bookings_refused_by_sending_limit(Tymeslot.Emails.EmailService.user_map()) ::
+          {:ok, any()} | {:error, any()}
+  def send_bookings_refused_by_sending_limit(user) do
+    Logger.info("Sending refused bookings notice", user_id: user.id)
+
+    user
+    |> BookingsRefusedBySendingLimit.render()
+    |> Delivery.deliver()
+  end
+
+  @doc """
+  Tells the owner that their custom sender was changed at `changed_at`
+  (`change` is one of `CustomSenderChanged.changes/0`). Sent through the
+  platform mailer.
+  """
+  @spec send_custom_sender_changed(
+          Tymeslot.Emails.EmailService.user_map(),
+          String.t(),
+          DateTime.t()
+        ) :: {:ok, any()} | {:error, any()}
+  def send_custom_sender_changed(user, change, changed_at) do
+    Logger.info("Sending custom sender changed notice", user_id: user.id, change: change)
+
+    user
+    |> CustomSenderChanged.render(change, changed_at)
+    |> Delivery.deliver()
   end
 end

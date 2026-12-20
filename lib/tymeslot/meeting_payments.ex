@@ -2,11 +2,14 @@ defmodule Tymeslot.MeetingPayments do
   @moduledoc """
   Main entry point for meeting-payments operations.
 
-  Provides a high-level interface covering Stripe Connect onboarding,
-  booking payments, refunds, currency management, and data retention.
-  All external callers (web, workers, email templates, cross-domain
-  modules, SaaS) must interact with this module — never with submodules
-  directly.
+  Covers the Stripe Connect account's lifecycle and status, refunds, and
+  the host's currency. Two public siblings carry the rest of the domain:
+  `Tymeslot.MeetingPayments.Checkout`, for taking a payment (opening,
+  abandoning and reading the outcome of a checkout, and releasing a booking
+  held while it was open), and `Tymeslot.MeetingPayments.BookingPayments`,
+  for reading payment records. External callers (web, workers, email
+  templates, cross-domain modules) use this module or those two; every
+  other submodule is internal.
 
   ## Public struct types
 
@@ -32,33 +35,25 @@ defmodule Tymeslot.MeetingPayments do
 
   alias Tymeslot.Features
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Integrations.Stripe
   alias Tymeslot.MeetingPayments.AccountCurrency
-  alias Tymeslot.MeetingPayments.BookingPaymentQueries
+  alias Tymeslot.MeetingPayments.ApplicationFee
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.MeetingPayments.CheckoutOutcome
-  alias Tymeslot.MeetingPayments.CheckoutSessions
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
   alias Tymeslot.MeetingPayments.ConnectAccountRetirement
   alias Tymeslot.MeetingPayments.ConnectAccounts
   alias Tymeslot.MeetingPayments.ConnectAccountSchema
   alias Tymeslot.MeetingPayments.Currency
-  alias Tymeslot.MeetingPayments.HeldMeetings
+  alias Tymeslot.MeetingPayments.OutstandingRefundQueries
+  alias Tymeslot.MeetingPayments.RefundedTotal
+  alias Tymeslot.MeetingPayments.RefundQueries
   alias Tymeslot.MeetingPayments.Refunds
-  alias Tymeslot.MeetingPayments.StripeAdapter
+  alias Tymeslot.MeetingPayments.RefundSchema
+  alias Tymeslot.MeetingPayments.SeatPaymentQueries
   alias Tymeslot.MeetingPayments.Workers.ResyncConnectAccount
-  alias Tymeslot.Meetings.MeetingSchema
-  alias Tymeslot.Payments.Config, as: PaymentsConfig
 
   @type account :: ConnectAccountSchema.t()
   @type booking_payment :: BookingPaymentSchema.t()
-
-  @typedoc """
-  How many refunds a host still owes, and how much of each currency.
-  """
-  @type outstanding_refunds_summary :: %{
-          count: non_neg_integer(),
-          totals: [%{currency: String.t(), amount_cents: non_neg_integer()}]
-        }
 
   @typedoc """
   What a disconnect walked away from: the pending bookings it cancelled, and
@@ -77,13 +72,19 @@ defmodule Tymeslot.MeetingPayments do
   Starts connecting a host's Stripe account through OAuth.
 
   Enforces the meeting-payments feature gate and returns the Stripe URL to
-  send the host to. On failure: a `Tymeslot.Features.check_access/2` reason,
-  `:oauth_not_configured`, or `:already_connected`.
+  send the host to. Needs a recent sign-in, proved by `opts[:session_token]`
+  (`Tymeslot.Auth.RecentAuth`). On failure: a
+  `Tymeslot.Features.check_access/2` reason, `:oauth_not_configured`,
+  `:reauthentication_required`, or `:already_connected`.
   """
-  @spec start_onboarding(user :: %{id: integer()}) ::
+  @spec start_onboarding(user :: %{id: integer()}, opts :: keyword()) ::
           {:ok, %{url: String.t(), account: account()}}
-          | {:error, :oauth_not_configured | :already_connected | term()}
-  defdelegate start_onboarding(user), to: ConnectAccounts
+          | {:error,
+             :oauth_not_configured
+             | :reauthentication_required
+             | :already_connected
+             | term()}
+  defdelegate start_onboarding(user, opts), to: ConnectAccounts
 
   @doc """
   Completes a Stripe connection when the host returns from Stripe with a code.
@@ -105,11 +106,23 @@ defmodule Tymeslot.MeetingPayments do
   defdelegate complete_oauth_callback(user, code, state), to: ConnectAccounts
 
   @doc """
-  Soft-deletes the host's Stripe Connect account row.
+  Ends a Stripe connection attempt that came back with an error.
+
+  See `Tymeslot.MeetingPayments.ConnectAccounts.cancel_oauth/2`.
   """
-  @spec disconnect(user :: %{id: integer()}) ::
+  @spec cancel_oauth(user :: %{id: integer()}, state :: String.t()) :: :ok
+  defdelegate cancel_oauth(user, state), to: ConnectAccounts
+
+  @doc """
+  Soft-deletes the host's Stripe Connect account row.
+
+  `report: false` keeps the disconnect out of telemetry, for a caller
+  disconnecting on the host's behalf; see
+  `Tymeslot.MeetingPayments.ConnectAccountRetirement.disconnect/2`.
+  """
+  @spec disconnect(user :: %{id: integer()}, opts :: [report: boolean()]) ::
           {:ok, disconnect_result()} | {:error, term()}
-  defdelegate disconnect(user), to: ConnectAccountRetirement
+  defdelegate disconnect(user, opts \\ []), to: ConnectAccountRetirement
 
   @doc """
   Expires the host's open Stripe Checkout sessions and cancels their pending
@@ -119,35 +132,6 @@ defmodule Tymeslot.MeetingPayments do
   @spec cancel_pending_checkouts(user :: %{id: integer()}) ::
           {:ok, non_neg_integer()} | {:error, term()}
   defdelegate cancel_pending_checkouts(user), to: ConnectAccountRetirement
-
-  # ---------------------------------------------------------------------------
-  # Bookings held for payment
-  # ---------------------------------------------------------------------------
-
-  @doc """
-  The PubSub topic carrying a meeting's payment status changes. Subscribers
-  receive the bare atoms `:paid` and `:expired`.
-  """
-  @spec payment_topic(String.t()) :: String.t()
-  defdelegate payment_topic(meeting_id), to: HeldMeetings, as: :topic
-
-  @doc """
-  Releases a booking held for payment, inside the caller's transaction and
-  after its payment has been locked or claimed. See
-  `Tymeslot.MeetingPayments.HeldMeetings.expire/1`.
-  """
-  @spec expire_held_meeting(String.t() | nil) ::
-          {:ok, :expired, MeetingSchema.t()}
-          | {:ok, :unchanged}
-          | {:error, Ecto.Changeset.t()}
-  defdelegate expire_held_meeting(meeting_id), to: HeldMeetings, as: :expire
-
-  @doc """
-  After the transaction that released a held booking has committed, offers
-  its slot again and tells the waiting attendee it expired.
-  """
-  @spec announce_expired(MeetingSchema.t()) :: :ok
-  defdelegate announce_expired(meeting), to: HeldMeetings
 
   @doc """
   Fetches a Connect account by its row ID, or `nil` if not found.
@@ -173,47 +157,44 @@ defmodule Tymeslot.MeetingPayments do
     end
   end
 
-  @doc """
-  Maps a Connect account (or `nil`) to its onboarding display state.
-
-  This is the single source of truth for "where is this account in the Stripe
-  Connect lifecycle?" — consumed both by the payments status banner
-  (`TymeslotWeb.Dashboard.PaymentsSettings.StatusCard`) and the integrations
-  hub summary. `nil` (no account) reads as `:not_connected`.
-
-  Two submitted states are distinct on purpose: `:incomplete` is onboarding
-  that was never submitted (Stripe stamps a brand-new account with
-  `requirements.past_due`, so `disabled_reason` must not be read until
-  `details_submitted` is true), while `:pending_review` is a submitted account
-  Stripe is still reviewing.
-
-  An account that is otherwise ready but carries a currency payments cannot
-  charge at all (`Currency.support/1` is `:unsupported`) reads as
-  `:unsupported_currency`, since it takes no payments until its host picks a
-  supported one.
+  @typedoc """
+  How much of the payments screen a host may use (`payments_access/2`).
   """
-  @spec connect_display_state(map() | nil) ::
-          :not_connected
-          | :incomplete
-          | :pending_review
-          | :ready
-          | :unsupported_currency
-          | :restricted
-          | :deleted
-  def connect_display_state(nil), do: :not_connected
-  def connect_display_state(%{deleted_at: dt}) when is_struct(dt, DateTime), do: :deleted
-  def connect_display_state(%{details_submitted: true} = account), do: submitted_state(account)
-  def connect_display_state(_account), do: :incomplete
+  @type payments_access :: :full | :settle_only | :none
 
-  defp submitted_state(%{disabled_reason: reason}) when is_binary(reason), do: :restricted
+  @doc """
+  How much of the payments screen a host may use, given whether
+  `Tymeslot.Features.meeting_payments_allowed?/1` allows them meeting
+  payments (`payments_allowed?`).
 
-  defp submitted_state(%{charges_enabled: true, payouts_enabled: true} = account) do
-    if Currency.support(Map.get(account, :default_currency)) == :unsupported,
-      do: :unsupported_currency,
-      else: :ready
+  A host allowed payments may use all of it (`:full`). One who is not, their
+  plan lapsed or their operator switched payments off, but who still has a
+  Connect account or owes refunds may only settle the payments already taken
+  (`:settle_only`): the refunds they owe and their recent payments, refunding
+  them, and disconnecting Stripe. Losing access stops new payments, not what
+  the host owes, and only a refund through Tymeslot returns the platform fee
+  with it. Nothing that takes a payment or changes a price is open to them.
+  Any other host has no payments screen (`:none`).
+  """
+  @spec payments_access(integer(), boolean()) :: payments_access()
+  def payments_access(_user_id, true = _payments_allowed?), do: :full
+
+  def payments_access(user_id, false = _payments_allowed?) do
+    if settling?(user_id), do: :settle_only, else: :none
   end
 
-  defp submitted_state(_account), do: :pending_review
+  defp settling?(user_id),
+    do:
+      not is_nil(get_connect_account_for_user(user_id)) or
+        OutstandingRefundQueries.any_for_host?(user_id)
+
+  @doc """
+  Maps a Connect account (or `nil`) to its onboarding display state, the
+  single source of truth for where an account is in the Stripe Connect
+  lifecycle. See `ConnectAccounts.display_state/1`.
+  """
+  @spec connect_display_state(map() | nil) :: ConnectAccounts.display_state()
+  defdelegate connect_display_state(account), to: ConnectAccounts, as: :display_state
 
   @doc """
   Returns `true` when the instance has a real Stripe platform API key
@@ -224,12 +205,19 @@ defmodule Tymeslot.MeetingPayments do
   """
   @spec platform_configured?() :: boolean()
   def platform_configured? do
-    case PaymentsConfig.stripe_api_key() do
+    case Stripe.secret_key() do
       nil -> false
       "sk_test_fake" -> false
       _real -> true
     end
   end
+
+  @doc """
+  The platform fee charged on each payment at booking, in basis points
+  (100 bp = 1%). See `Tymeslot.MeetingPayments.ApplicationFee.configured_bp/0`.
+  """
+  @spec application_fee_bp() :: non_neg_integer()
+  defdelegate application_fee_bp(), to: ApplicationFee, as: :configured_bp
 
   @doc """
   Returns `true` if the user's Connect account has charges enabled, in a
@@ -291,207 +279,126 @@ defmodule Tymeslot.MeetingPayments do
   end
 
   # ---------------------------------------------------------------------------
-  # Booking payments
+  # Refunds
   # ---------------------------------------------------------------------------
 
-  @doc """
-  Lists recent booking payments for a host, newest first.
-  """
-  @spec list_payments_for_host(integer(), keyword()) :: [booking_payment()]
-  def list_payments_for_host(host_user_id, opts \\ []),
-    do: BookingPaymentQueries.for_host(host_user_id, opts)
+  @doc "Fetches a recorded refund by id, or `nil`. Unscoped, as `BookingPayments.get_payment/1` is."
+  @spec get_refund(term()) :: RefundSchema.t() | nil
+  def get_refund(id), do: RefundQueries.get(id)
 
   @doc """
-  Lists the host's cancelled bookings that still hold the attendee's money,
-  and expired ones paid after their slot was taken. Oldest first, by when
-  the booking was cancelled, or by when it was paid for one that never was
-  (an expired booking), with ties broken by payment id.
-
-  Not bounded by `list_payments_for_host/2`'s recent-payments window, so an
-  older unrefunded cancellation stays visible instead of scrolling out of
-  sight.
+  What was refunded at Stripe, in cents, without what a lost dispute took
+  back; see `RefundedTotal.stripe_refunded_cents/1`. The figure to show as
+  "refunded".
   """
-  @spec list_outstanding_refunds_for_host(integer(), keyword()) :: [booking_payment()]
-  def list_outstanding_refunds_for_host(host_user_id, opts \\ []),
-    do: BookingPaymentQueries.outstanding_refunds_for_host(host_user_id, opts)
+  @spec stripe_refunded_cents(booking_payment()) :: non_neg_integer()
+  defdelegate stripe_refunded_cents(payment), to: RefundedTotal
 
-  @doc """
-  Summarises the host's outstanding refunds: how many there are, and how much
-  is owed in each currency.
-
-  Unbounded, unlike `list_outstanding_refunds_for_host/2`, so a caller can say
-  "showing 50 of 63" instead of truncating in silence, and so the disconnect
-  confirmation can name what the host is about to walk away from.
-  """
-  @spec outstanding_refunds_summary_for_host(integer()) :: outstanding_refunds_summary()
-  def outstanding_refunds_summary_for_host(host_user_id),
-    do: BookingPaymentQueries.outstanding_refunds_summary_for_host(host_user_id)
-
-  @doc """
-  Returns the total count of pending booking payments for a host.
-
-  Unlike `list_payments_for_host/2`, this is not bounded by any pagination
-  limit and always reflects the true pending count across all rows.
-  """
-  @spec count_pending_payments_for_host(integer()) :: non_neg_integer()
-  def count_pending_payments_for_host(host_user_id),
-    do: BookingPaymentQueries.count_pending_for_host(host_user_id)
-
-  @doc """
-  Returns lifetime payment totals for a host, one entry per currency.
-  """
-  @spec lifetime_stats_for_host(integer()) :: [
-          %{
-            currency: String.t(),
-            received: integer(),
-            refunded: integer(),
-            platform_fee: integer()
-          }
-        ]
-  def lifetime_stats_for_host(host_user_id),
-    do: BookingPaymentQueries.lifetime_stats(host_user_id)
-
-  @doc """
-  Fetches a booking payment by ID, or `nil` if not found.
-
-  Unscoped: for workers and system rules only. A lookup driven by a signed-in
-  user must use `get_payment_for_host/2`.
-  """
-  @spec get_payment(Ecto.UUID.t()) :: booking_payment() | nil
-  def get_payment(id), do: BookingPaymentQueries.get(id)
-
-  @doc """
-  Fetches a booking payment by ID only if `host_user_id` took it.
-
-  Another host's payment, an unknown id and a malformed id all return
-  `{:error, :not_found}`, so the answer discloses nothing about payments the
-  caller does not own.
-  """
-  @spec get_payment_for_host(term(), integer()) ::
-          {:ok, booking_payment()} | {:error, :not_found}
-  def get_payment_for_host(id, host_user_id) do
-    case BookingPaymentQueries.get_for_host(id, host_user_id) do
-      nil -> {:error, :not_found}
-      payment -> {:ok, payment}
-    end
-  end
-
-  @doc """
-  Fetches the booking payment for a given meeting, or `nil`.
-
-  Unscoped: for system rules only. A lookup on behalf of a signed-in user must
-  use `payment_for_meeting/2`.
-  """
-  @spec payment_for_meeting(Ecto.UUID.t()) :: booking_payment() | nil
-  def payment_for_meeting(meeting_id), do: BookingPaymentQueries.by_meeting_id(meeting_id)
-
-  @doc """
-  Fetches the booking payment for a meeting only if `host_user_id` took it,
-  or `nil`.
-
-  Someone else who can see the meeting (its attendee, for instance) gets `nil`,
-  exactly as for an unpaid meeting: the payment is the host's business.
-  """
-  @spec payment_for_meeting(term(), integer()) :: booking_payment() | nil
-  def payment_for_meeting(meeting_id, host_user_id),
-    do: BookingPaymentQueries.by_meeting_id_for_host(meeting_id, host_user_id)
-
-  @doc """
-  Returns the remaining refundable balance in cents for a booking payment.
-
-  Computes `max(amount_cents - refunded_amount_cents, 0)`.
-  """
+  @doc "The balance in cents still refundable; see `Refunds.refundable_remaining_cents/1`."
   @spec refundable_remaining_cents(booking_payment()) :: non_neg_integer()
   defdelegate refundable_remaining_cents(payment), to: Refunds
 
   @doc """
-  Returns `true` when the payment still owes the attendee money and was paid
-  within the 60-day refund window.
+  What a host's cancellation of one booking refunds unless the host says
+  otherwise; see `Refunds.default_cancellation_refund_cents/1`.
+  """
+  @spec default_cancellation_refund_cents(booking_payment()) :: non_neg_integer()
+  defdelegate default_cancellation_refund_cents(payment), to: Refunds
+
+  @doc """
+  Why `payment` cannot be refunded at all (`:not_paid`,
+  `:outside_refund_window`, `:under_dispute`), or `:ok`; see
+  `Refunds.refusal/1`.
+  """
+  @spec refund_refusal(booking_payment()) ::
+          :ok | {:error, :not_paid | :outside_refund_window | :under_dispute}
+  defdelegate refund_refusal(payment), to: Refunds, as: :refusal
+
+  @doc """
+  Returns `true` when the payment can still be refunded in-app; see
+  `Refunds.refundable?/1`.
   """
   @spec refundable?(booking_payment() | nil) :: boolean()
   defdelegate refundable?(payment), to: Refunds
 
   @doc """
+  Whether `refundable?/1` would hold were none of the payment's refunds
+  pending: a payment whose pending refunds hold its whole balance is still
+  one Tymeslot can refund, just with nothing left to submit.
+  """
+  @spec refundable_ignoring_pending?(booking_payment() | nil) :: boolean()
+  def refundable_ignoring_pending?(nil), do: false
+  def refundable_ignoring_pending?(payment), do: refundable?(%{payment | pending_refund_cents: 0})
+
+  @doc """
+  What the attendee is still owed, in cents, pending refunds included: the
+  amount paid less what was refunded or a lost dispute took back.
+  """
+  @spec refund_owed_cents(booking_payment()) :: non_neg_integer()
+  def refund_owed_cents(payment), do: RefundedTotal.refundable_cents(payment, 0)
+
+  @doc """
   Returns `true` when the host still holds money the attendee has not been
-  given back, regardless of whether the 60-day window has passed.
+  given back, whether or not the refund window has passed; see
+  `Refunds.refund_outstanding?/1`.
   """
   @spec refund_outstanding?(booking_payment() | nil) :: boolean()
   defdelegate refund_outstanding?(payment), to: Refunds
 
   @doc """
-  Parses raw refund-form params into a validated `{:ok, pos_integer()}` or
-  a tagged `{:error, atom()}`.
-
-  Accepts the standard `"refund_type"` param shape used by the payments UI.
-  Error atoms: `:choose_type`, `:invalid_amount`, `:exceeds_remaining`.
+  Parses raw refund-form params into `{:ok, cents}` or a tagged
+  `{:error, atom()}`; see `Refunds.parse_refund_amount/2`.
   """
   @spec parse_refund_amount(booking_payment(), map()) ::
-          {:ok, pos_integer()} | {:error, :invalid_amount | :exceeds_remaining | :choose_type}
+          {:ok, non_neg_integer()}
+          | {:error, :invalid_amount | :exceeds_remaining | :choose_type | :refund_in_progress}
   defdelegate parse_refund_amount(payment, params), to: Refunds
 
+  @doc "What the payment's pending refunds add up to; see `Refunds.pending_refund_cents/1`."
+  @spec pending_refund_cents(booking_payment()) :: non_neg_integer()
+  defdelegate pending_refund_cents(payment), to: Refunds
+
+  @doc "Whether a refund of the payment is still pending; see `Refunds.refund_pending?/1`."
+  @spec refund_pending?(booking_payment()) :: boolean()
+  defdelegate refund_pending?(payment), to: Refunds
+
+  @doc "Records a refund and the job that makes it; see `Refunds.request_refund/4`."
+  @spec request_refund(booking_payment(), pos_integer(), Refunds.refund_source(), keyword()) ::
+          {:ok, RefundSchema.t()} | {:error, Refunds.refusal()}
+  defdelegate request_refund(payment, amount_cents, source, opts \\ []), to: Refunds
+
   @doc """
-  Issues a full or partial refund for a booking payment, whoever took it.
-
-  Unscoped: for system rules that refund with no acting user, such as
-  releasing the payment for a request that was never approved. A refund a
-  signed-in user asks for must go through `refund_payment_for_host/4`.
+  Locks a payment and records a refund of whatever it has left, held back
+  until its dispute closes when it is disputed; see
+  `Refunds.request_remaining_refund_locked/3`.
   """
-  @spec issue_refund(booking_payment(), pos_integer(), String.t() | nil) ::
-          {:ok, booking_payment()} | {:error, Refunds.refund_error()}
-  defdelegate issue_refund(payment, amount_cents, reason \\ nil), to: Refunds
-
-  @doc """
-  Refunds a booking payment on behalf of the host who took it.
-
-  Only that host may refund it. Ownership is decided under the payment's row
-  lock, in the same transaction as the refund itself. Another host's payment,
-  an unknown id and a malformed id all return `{:error, :not_found}`.
-  """
-  @spec refund_payment_for_host(term(), integer(), pos_integer(), String.t() | nil) ::
-          {:ok, booking_payment()} | {:error, :not_found | Refunds.refund_error()}
-  defdelegate refund_payment_for_host(payment_id, host_user_id, amount_cents, reason \\ nil),
+  @spec request_remaining_refund(Ecto.UUID.t(), integer(), Refunds.refund_source()) ::
+          {:ok, RefundSchema.t() | :none} | {:error, Refunds.refusal()}
+  defdelegate request_remaining_refund(payment_id, host_user_id, source),
     to: Refunds,
-    as: :issue_host_refund
+    as: :request_remaining_refund_locked
 
-  # ---------------------------------------------------------------------------
-  # Checkout
-  # ---------------------------------------------------------------------------
-
-  @doc """
-  Creates a Stripe Checkout Session for an `awaiting_payment` meeting.
-
-  Returns the Stripe-hosted checkout URL and the persisted `booking_payment` row.
-  """
-  @spec create_checkout_session(MeetingSchema.t()) ::
-          {:ok, CheckoutSessions.create_result()} | {:error, term()}
-  defdelegate create_checkout_session(meeting),
-    to: CheckoutSessions,
-    as: :create_session_for_booking
+  @doc "Records a refund and makes it at once; see `Refunds.refund_now/4`."
+  @spec refund_now(booking_payment(), pos_integer(), Refunds.refund_source(), keyword()) ::
+          Refunds.attempt_result()
+  defdelegate refund_now(payment, amount_cents, source, opts \\ []), to: Refunds
 
   @doc """
-  Whether a checkout-cancelled page's `return_token` proves the visitor came
-  back from the checkout of the meeting `meeting_id`. See
-  `CheckoutSessions.returned_from_checkout?/2`.
+  Moves the payment of the seat `old_participant_id` to the seat it was
+  moved to (`new_participant` on `new_meeting`), keeping its status,
+  amount and refunds: a moved seat keeps its payment, and no price
+  difference is charged or refunded. A free seat has no payment, and
+  nothing changes. Inside the move's transaction, under its meeting locks,
+  so the payment row is locked after them (see
+  `SeatPaymentQueries.move_to_participant/3` for why that order is safe).
   """
-  @spec returned_from_checkout?(String.t(), String.t() | nil) :: boolean()
-  defdelegate returned_from_checkout?(meeting_id, return_token), to: CheckoutSessions
+  @spec move_seat_payment(binary(), %{id: binary()}, %{id: binary()}) :: :ok
+  def move_seat_payment(old_participant_id, new_participant, new_meeting) do
+    _moved =
+      SeatPaymentQueries.move_to_participant(old_participant_id, new_participant, new_meeting)
 
-  @doc """
-  Expires the open Stripe Checkout of a booking its guest has just left, so
-  its hold ends now rather than at the checkout's timeout. See
-  `CheckoutSessions.abandon_checkout/1`.
-  """
-  @spec abandon_checkout(String.t()) :: :ok | {:error, term()}
-  defdelegate abandon_checkout(meeting_id), to: CheckoutSessions
-
-  @doc """
-  What an attendee returning from Stripe Checkout should be told about their
-  booking: still `:processing`, `:failed`, `:awaiting_approval`, `:declined`,
-  `:expired`, `:confirmed` or `:cancelled`. See `CheckoutOutcome` for the rules.
-  """
-  @spec checkout_outcome(booking_payment() | nil, MeetingSchema.t() | nil) ::
-          CheckoutOutcome.t()
-  defdelegate checkout_outcome(payment, meeting), to: CheckoutOutcome, as: :classify
+    :ok
+  end
 
   # ---------------------------------------------------------------------------
   # Currency
@@ -526,12 +433,6 @@ defmodule Tymeslot.MeetingPayments do
   defdelegate currency_support(currency), to: Currency, as: :support
 
   @doc """
-  Returns `true` if the given currency code is in the supported allowlist.
-  """
-  @spec currency_allowed?(String.t()) :: boolean()
-  defdelegate currency_allowed?(currency), to: Currency, as: :allowed?
-
-  @doc """
   Returns the minimum charge amount in cents for a currency.
   """
   @spec currency_minimum_cents(String.t()) :: pos_integer()
@@ -547,27 +448,4 @@ defmodule Tymeslot.MeetingPayments do
           | {:error, :unsupported_currency | :pending_payments_exist}
           | {:error, term()}
   defdelegate change_default_currency(account, currency), to: AccountCurrency
-
-  # ---------------------------------------------------------------------------
-  # Stripe receipt URL
-  # ---------------------------------------------------------------------------
-
-  @doc """
-  Fetches the Stripe-hosted receipt URL for a charge via the Connect API.
-
-  Returns `{:ok, url}` when a URL is present, `{:ok, nil}` when the charge
-  has no receipt URL, or `{:error, reason}` when the Stripe call fails.
-  """
-  @spec retrieve_charge_receipt_url(charge_id :: String.t(), account_id :: String.t()) ::
-          {:ok, String.t() | nil} | {:error, term()}
-  def retrieve_charge_receipt_url(charge_id, account_id) do
-    # The adapter normalises every read response to a string-keyed map, so the
-    # receipt URL lives under the "receipt_url" string key regardless of whether
-    # the production stripity struct or a Mox stub produced it.
-    case StripeAdapter.retrieve_charge(charge_id, connect_account: account_id) do
-      {:ok, %{"receipt_url" => url}} when is_binary(url) and url != "" -> {:ok, url}
-      {:ok, _other} -> {:ok, nil}
-      {:error, reason} -> {:error, reason}
-    end
-  end
 end

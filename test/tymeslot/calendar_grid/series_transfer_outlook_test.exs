@@ -1,7 +1,7 @@
 defmodule Tymeslot.CalendarGrid.SeriesTransferOutlookTest do
   @moduledoc """
   Moving an Outlook recurring series to another calendar through
-  `CalendarGrid.move_event/3`, down to the HTTP client.
+  `Changes.move_event/3`, down to the HTTP client.
 
   Graph has no move for events, so within one integration and across two
   alike the master is read on the source, created in the destination
@@ -9,16 +9,17 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferOutlookTest do
   different access tokens, so every request shows which integration sent
   it.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
@@ -103,9 +104,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferOutlookTest do
   @copy %{"id" => "copy-1", "iCalUId" => "040000008200E00074C5B7101A82E009"}
 
   setup do
-    previous = Application.get_env(:tymeslot, :outlook_calendar_api_module)
-    Application.put_env(:tymeslot, :outlook_calendar_api_module, OutlookAPI)
-    on_exit(fn -> Application.put_env(:tymeslot, :outlook_calendar_api_module, previous) end)
+    with_scoped_config(:tymeslot, :outlook_calendar_api_module, OutlookAPI)
 
     user = insert(:user)
     source = outlook_integration(user, "source-token")
@@ -248,7 +247,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferOutlookTest do
   end
 
   defp move(user, event, integration, calendar_id) do
-    CalendarGrid.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
+    Changes.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
   end
 
   defp insert_room(user, integration) do

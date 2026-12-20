@@ -17,6 +17,9 @@ defmodule TymeslotWeb do
   those modules here.
   """
 
+  # Browser tests only: see `TymeslotWeb.Hooks.TestScopeHook`.
+  @test_scope_hook Application.compile_env(:tymeslot, :process_scoped_test_state, false)
+
   # favicon.ico sits at the root rather than being linked from <head>. Chrome
   # downloads a linked .ico on every page load even alongside an SVG icon it
   # prefers, and even when the link carries `type`; served from the well-known
@@ -60,6 +63,28 @@ defmodule TymeslotWeb do
         plug TymeslotWeb.Plugs.LocalePlug, prefer_user_locale: true, surface: :admin
         # After LocalePlug, so a stale token's retry flash is in the visitor's
         # language. The plugs above only read the session or tidy it.
+        plug :protect_from_forgery
+        plug TymeslotWeb.Plugs.RecordDetectedLocalePlug
+      end
+
+      # The token pages a guest opens from a link: one in an email (booking
+      # verification, guest responses, seat cancel and reschedule) or a host's
+      # personal invitation to book. Identical to `:browser` but for the
+      # locale: it resolves on the booking surface, so a guest can read them in
+      # a booking-only language, and ignores the signed-in user's interface
+      # language, which belongs to whoever is logged in rather than to the
+      # guest.
+      pipeline :guest_browser do
+        plug :accepts, ["html"]
+        plug :fetch_session
+        plug :fetch_live_flash
+        plug :put_root_layout, html: {TymeslotWeb.Layouts, :root}
+        plug :put_secure_browser_headers
+        plug TymeslotWeb.Plugs.SecurityHeadersPlug
+        plug TymeslotWeb.Plugs.FetchCurrentUser
+        plug TymeslotWeb.Plugs.SetLoggerMetadata
+        plug TymeslotWeb.Plugs.LocalePlug, surface: :booking
+        # After LocalePlug, as in :browser.
         plug :protect_from_forgery
       end
 
@@ -129,6 +154,15 @@ defmodule TymeslotWeb do
         plug TymeslotWeb.Plugs.SetLoggerMetadata
       end
 
+      # Public, unauthenticated redirects a browser follows from a page or an
+      # email: no session and no layout; a controller that cannot redirect
+      # sets its own layout for the page it answers with instead.
+      pipeline :public_redirect do
+        plug :accepts, ["html"]
+        plug TymeslotWeb.Plugs.SecurityHeadersPlug
+        plug TymeslotWeb.Plugs.SetLoggerMetadata
+      end
+
       pipeline :require_authenticated_user do
         plug TymeslotWeb.Plugs.RequireAuthPlug
       end
@@ -154,10 +188,15 @@ defmodule TymeslotWeb do
       use Phoenix.LiveView,
         layout: {TymeslotWeb.Layouts, :app}
 
+      unquote(test_scope_hook())
       on_mount TymeslotWeb.Hooks.LoggerMetadataHook
 
       unquote(html_helpers())
     end
+  end
+
+  defp test_scope_hook do
+    if @test_scope_hook, do: quote(do: on_mount(TymeslotWeb.Hooks.TestScopeHook))
   end
 
   @spec live_component() :: Macro.t()

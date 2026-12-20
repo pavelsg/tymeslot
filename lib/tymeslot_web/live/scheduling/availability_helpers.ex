@@ -9,9 +9,12 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   """
 
   alias Phoenix.Component
+  alias Tymeslot.AppEnv
   alias Tymeslot.Availability.{Calculate, Offer, Schedules}
   alias Tymeslot.Demo
   alias Tymeslot.Infrastructure.Tasks
+  alias TymeslotWeb.Live.Scheduling.PreviewMode
+  alias TymeslotWeb.Live.Scheduling.SlotReads
   alias TymeslotWeb.Themes.Shared.ChosenLength
   alias TymeslotWeb.Themes.Shared.Components.SessionList
 
@@ -23,7 +26,9 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   The `Tymeslot.Availability.Offer` request for what this page is showing.
 
   Built once here so the month fetch and the slot fetch cannot describe the
-  page differently. A plain map, so a fetch task can capture it without
+  page differently. The organiser's own look at their page (a preview, or
+  signed in as them) is `organiser_view`, so a calendar refusing it is not
+  counted as a guest turned away. A plain map, so a fetch task can capture it without
   capturing the socket.
   """
   @spec request(Phoenix.LiveView.Socket.t()) :: Offer.request()
@@ -36,7 +41,8 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
       reschedule: socket.assigns[:reschedule_context],
       reschedule_seat_token: socket.assigns[:reschedule_seat_token],
       seat_move: socket.assigns[:seat_move_context],
-      demo_mode?: Demo.demo_mode?(socket)
+      demo_mode?: Demo.demo_mode?(socket),
+      organiser_view: PreviewMode.organiser_viewing?(socket)
     }
   end
 
@@ -63,7 +69,8 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
 
   @doc """
   Safely initiates an asynchronous month availability fetch if all requirements are met.
-  Cancels any existing fetch task before starting a new one.
+  Cancels any existing fetch task before starting a new one (see
+  `ensure_month_availability/1` for the exception).
   """
   @spec fetch_month_availability_async(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def fetch_month_availability_async(socket) do
@@ -152,30 +159,24 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   end
 
   # The fetch runs in a linked task, or inline under the deterministic
-  # harness, but *both modes deliver the result identically*: a
+  # harness, and both modes deliver the result identically: a
   # `{ref, {:ok, map}}` / `{ref, {:error, reason}}` message that
   # `TymeslotWeb.Themes.Shared.InfoHandlers` finalises after `mount` and
-  # `handle_params/3` have run. The ref match, the loaded/error
-  # transitions, the landing on the first bookable day and its refetch
-  # hop are therefore one code path with one ordering, whichever mode is
-  # selected — the divergence the two-branch fetch used to introduce was
-  # not the concurrency, it was the second finaliser and the second
-  # ordering that came with it.
+  # `handle_params/3` have run. There is one finaliser and one ordering
+  # whichever mode is selected.
   #
   # `:async_availability_fetch` picks the mode. It defaults to `true`;
   # `config/test.exs` sets it `false` so the result is owned by the test
   # process: a task still in flight when a test ends is killed mid-query
-  # and takes the checked-out sandbox connection down with it, failing
-  # every test that follows. It is a named behavioural flag rather than
-  # an `:environment` comparison so a test can opt *back into* the task
-  # path (`AvailabilityAsyncFetchTest` does) instead of the whole suite
-  # being locked out of the branch that ships.
+  # and takes the checked-out sandbox connection down with it. It is a
+  # named flag rather than an `:environment` comparison so a test can opt
+  # back into the task path.
   #
   # `Task.async/1` links, so the task's lifetime is exactly the
   # LiveView's: a booker who closes the tab cannot leave a calendar fetch
-  # running behind them. The cost of the link is that a fetch which
-  # *raises* takes the page down with it rather than arriving as a
-  # `:DOWN` — which is why `InfoHandlers` has no `:DOWN` handler.
+  # running behind them. The cost is that a fetch which raises takes the
+  # page down with it rather than arriving as a `:DOWN`, which is why
+  # `InfoHandlers` has no `:DOWN` handler.
   defp start_availability_task(socket) do
     # Build the request and the range up front so the closure captures plain
     # values, never the socket.
@@ -184,22 +185,32 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
     fetch = fn -> Offer.days_in_range(request, start_date, end_date, duration_minutes) end
     socket = assign(socket, :availability_fetch_key, key)
 
-    if async_fetch?() do
-      task = Tasks.async(fetch)
+    case SlotReads.charge(socket, :month) do
+      {:ok, socket} ->
+        if async_fetch?() do
+          task = Tasks.async(fetch)
 
-      socket
-      |> assign(:availability_task, task)
-      |> assign(:availability_task_ref, task.ref)
-    else
-      # Same message, same mailbox, same arrival point — just computed
-      # by this process instead of a task it would have to wait for.
-      ref = make_ref()
-      send(self(), {ref, fetch.()})
+          socket
+          |> assign(:availability_task, task)
+          |> assign(:availability_task_ref, task.ref)
+        else
+          # Same message, same mailbox, same arrival point — just computed
+          # by this process instead of a task it would have to wait for.
+          deliver(socket, fetch.())
+        end
 
-      socket
-      |> assign(:availability_task, nil)
-      |> assign(:availability_task_ref, ref)
+      {:error, socket} ->
+        deliver(socket, {:error, :rate_limited})
     end
+  end
+
+  defp deliver(socket, result) do
+    ref = make_ref()
+    send(self(), {ref, result})
+
+    socket
+    |> assign(:availability_task, nil)
+    |> assign(:availability_task_ref, ref)
   end
 
   # What a month fetch asks: the request, the range on display and the
@@ -215,7 +226,7 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
     {request(socket), start_date, end_date, duration_minutes(socket)}
   end
 
-  defp async_fetch?, do: Application.get_env(:tymeslot, :async_availability_fetch, true)
+  defp async_fetch?, do: AppEnv.get_env(:tymeslot, :async_availability_fetch, true)
 
   @doc """
   The meeting length the flow is operating on, in minutes.

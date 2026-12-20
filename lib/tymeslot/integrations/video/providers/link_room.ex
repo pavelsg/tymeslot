@@ -39,13 +39,11 @@ defmodule Tymeslot.Integrations.Video.Providers.LinkRoom do
   # this counter follows (`hops_left < 0` refuses, so 3 means three follows).
   @max_redirects 3
 
-  # Each request was previously bounded per-hop only (3s connect + 3s receive),
-  # so the worst case grew with every added hop: up to `@max_redirects + 1`
-  # hops, two requests each (HEAD then a GET fallback), was ~48s with no
-  # overall bound. This caps the whole probe (HEAD, GET fallback and every
-  # redirect hop together) at the original single-hop worst case, shrinking
-  # each subsequent request's own timeout to whatever budget remains rather
-  # than handing out a fresh 3s per hop.
+  # Budget for the whole probe (HEAD, GET fallback and every redirect hop
+  # together). Each request's own timeout shrinks to whatever budget remains
+  # rather than getting a fresh 3s per hop; bounding hops individually would
+  # let up to `@max_redirects + 1` hops of two requests each (HEAD then a GET
+  # fallback) run to ~48s.
   @overall_budget_ms 12_000
 
   @doc """
@@ -118,9 +116,9 @@ defmodule Tymeslot.Integrations.Video.Providers.LinkRoom do
 
   ## Options
 
-    * `:https` — `:for_public` refuses plain http to a public host (one on
-      localhost, a private network or, once private video addresses are
-      allowed, an internal name stays allowed); `:never`, the default,
+    * `:https` — `:for_public` refuses plain http to a public host; a host on
+      localhost or a private network stays allowed, and so does an internal
+      name once private video addresses are allowed. `:never`, the default,
       accepts either.
     * `:private` — `:switch`, the default, refuses a local or private
       address unless the operator allows them; `:unchecked` leaves the
@@ -277,7 +275,9 @@ defmodule Tymeslot.Integrations.Video.Providers.LinkRoom do
 
   A URL whose scheme is not http or https is refused before any request is
   made. Returns the final 2xx status, or the status of a 3xx whose target
-  cannot be followed, since that is still a host that answered. Every failure,
+  cannot be followed or names a port the integration port rule refuses
+  (`Tymeslot.Security.SsrfGuard.validate_port/2`), since that is still a host
+  that answered; such a target is never requested. Every failure,
   the scheme refusal included, carries a user-facing message.
   """
   @spec probe(String.t()) :: {:ok, non_neg_integer()} | {:error, String.t()}
@@ -394,9 +394,16 @@ defmodule Tymeslot.Integrations.Video.Providers.LinkRoom do
 
   defp classify_probe(%{status: status} = response, url, hops_left, deadline)
        when status in 300..399 do
-    case RedirectLocation.next_url(Map.get(response, :headers, %{}), url) do
-      # A 3xx we cannot follow is still a host that answered, so the probe
-      # reports the status rather than calling the URL unreachable.
+    case RedirectLocation.next_integration_url(
+           Map.get(response, :headers, %{}),
+           url,
+           allow_private: SsrfGuard.allow_private_for_video?()
+         ) do
+      # A 3xx we cannot or may not follow (a target on a port the integration
+      # port rule refuses) is still a host that answered, so the probe reports
+      # the status rather than calling the URL unreachable. The background
+      # health check runs this probe on saved links, and a server that
+      # redirects to such a port must not be reported to its owner as broken.
       {:error, _unfollowable} -> {:ok, status}
       {:ok, target} -> check_reachable(target, hops_left - 1, deadline)
     end

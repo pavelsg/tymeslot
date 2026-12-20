@@ -17,6 +17,8 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI
+  alias Tymeslot.Integrations.Calendar.Outlook.CalendarOwner
+  alias Tymeslot.Integrations.Calendar.Outlook.EventAddress
   alias Tymeslot.Integrations.Calendar.Outlook.EventNormaliser
   alias Tymeslot.Integrations.Calendar.Outlook.SeriesExceptions
   alias Tymeslot.Integrations.Calendar.Outlook.SeriesPatch
@@ -25,6 +27,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   alias Tymeslot.Integrations.Calendar.Recurrence.SeriesSplit, as: RecurrenceSplit
   alias Tymeslot.Integrations.Calendar.Shared.{ErrorHandler, MultiCalendarFetch, ProviderCommon}
   alias Tymeslot.Integrations.Calendar.Shared.FetchAggregate.Outcome
+  alias Tymeslot.Integrations.Shared.MicrosoftConfig
 
   require Logger
 
@@ -42,6 +45,67 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
            required(:response_status) => String.t() | nil,
            required(:transparency) => String.t()
          }
+
+  @doc """
+  Returns true when an Outlook integration's granted scope lacks
+  `Calendars.ReadWrite.Shared`, without which Graph lists none of the
+  calendars other people share with or delegate to the account. Such an
+  integration still books into its own calendars; the upgrade only widens
+  what it can reach. An unknown (nil) scope gives nothing to act on, and a
+  personal Microsoft account (`personal_account?/1`) is never granted the
+  scope, so it is not offered the upgrade.
+  """
+  @spec needs_scope_upgrade?(term()) :: boolean()
+  def needs_scope_upgrade?(
+        %CalendarIntegrationSchema{provider: "outlook", oauth_scope: scope} = integration
+      )
+      when is_binary(scope) do
+    not shared_calendars_granted?(scope) and not personal_account?(integration)
+  end
+
+  def needs_scope_upgrade?(_integration), do: false
+
+  @doc """
+  Whether an Outlook integration is connected to a personal Microsoft
+  account (Outlook.com, Hotmail, Live) rather than a work or school one: its
+  tenant, recorded at connection, is Microsoft's consumer tenant. False
+  while the tenant is unknown.
+  """
+  @spec personal_account?(CalendarIntegrationSchema.t()) :: boolean()
+  def personal_account?(%CalendarIntegrationSchema{provider_tenant_id: tenant}),
+    do: tenant == MicrosoftConfig.consumer_tenant_id()
+
+  @doc """
+  The scope a reconnect of `integration` asks for: `MicrosoftConfig.calendar_scope/0`
+  when it was granted shared calendars, else `MicrosoftConfig.scope/0`, so a
+  reconnect keeps what the host chose and asks for nothing new. The stored
+  scope is not replayed as it stands: what Microsoft reports as granted can
+  leave out `offline_access` and the OpenID scopes, without which a reconnect
+  gets no refresh token and no id token.
+  """
+  @spec reconnect_scope(CalendarIntegrationSchema.t()) :: String.t()
+  def reconnect_scope(%CalendarIntegrationSchema{oauth_scope: scope}) do
+    if shared_calendars_granted?(scope),
+      do: MicrosoftConfig.calendar_scope(),
+      else: MicrosoftConfig.scope()
+  end
+
+  @doc """
+  Whether `scope` includes `Calendars.ReadWrite.Shared`. Microsoft reports a
+  granted scope as the full URI or the bare name, depending on the flow, so
+  only the part after the last `/` is compared.
+  """
+  @spec shared_calendars_granted?(String.t() | nil) :: boolean()
+  def shared_calendars_granted?(nil), do: false
+
+  def shared_calendars_granted?(scope) do
+    scope
+    |> String.split()
+    |> Enum.any?(fn granted ->
+      granted |> String.split("/") |> List.last() |> String.downcase() ==
+        "calendars.readwrite.shared"
+    end)
+  end
 
   # Required callbacks for OAuth base
 
@@ -174,12 +238,18 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   @impl OAuthProvider
   @spec call_update_event(CalendarIntegrationSchema.t(), String.t(), map()) ::
           {:ok, map()} | {:error, atom(), String.t()} | {:error, term()}
-  def call_update_event(integration, _event_id, %{occurrence: %{scope: scope} = edit})
+  def call_update_event(integration, _event_id, %{occurrence: %{scope: scope} = edit} = attrs)
       when scope in [:all, :following] do
-    with {:ok, master} <- api_module().get_event(integration, edit.master_id, body: :stored) do
+    address = EventAddress.calendar(integration, attrs[:calendar_id])
+
+    with {:ok, master} <-
+           api_module().get_event(integration, edit.master_id,
+             body: :stored,
+             calendar_id: address
+           ) do
       if scope == :all,
-        do: patch_series(integration, master, edit),
-        else: split_series(integration, master, edit)
+        do: patch_series({integration, address}, master, edit),
+        else: split_series({integration, address}, master, edit)
     end
   end
 
@@ -195,11 +265,13 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
     end
   end
 
-  defp patch_series(integration, master, edit) do
+  # Each series call names `address`, the calendar the series is reached
+  # through (`Outlook.EventAddress`).
+  defp patch_series({integration, address}, master, edit) do
     with {:ok, body} <- SeriesPatch.build(master, edit) do
       if body == %{},
         do: {:ok, master},
-        else: api_module().patch_event(integration, edit.master_id, body)
+        else: api_module().patch_event(integration, address, edit.master_id, body)
     end
   end
 
@@ -207,32 +279,32 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   # written: the tail would carry its attendees from this account, so Graph
   # would invite them all afresh to a series this account now organises,
   # leaving the real organiser off it.
-  defp split_series(_integration, %{"isOrganizer" => false}, _edit), do: {:error, :not_organiser}
+  defp split_series(_target, %{"isOrganizer" => false}, _edit), do: {:error, :not_organiser}
 
   # The tail goes into the calendar Graph says holds the master: the cached
   # row's calendar can read "primary" for a series in another calendar, and
   # a tail created there would move the following occurrences with it. A
   # calendar that cannot be read refuses the split before anything is
   # written.
-  defp split_series(integration, master, edit) do
+  defp split_series({integration, address} = target, master, edit) do
     case SeriesSplit.build(master, edit) do
       {:ok, %{tail: tail, head: head}} ->
         api = api_module()
 
-        with {:ok, calendar_id} <- api.get_event_calendar_id(integration, edit.master_id),
-             {:ok, carries} <- SeriesExceptions.plan(api, integration, master, edit),
+        with {:ok, calendar_id} <- api.get_event_calendar_id(integration, address, edit.master_id),
+             {:ok, carries} <- SeriesExceptions.plan(api, target, master, edit),
              {:ok, created} <-
                RecurrenceSplit.write(
                  fn -> api.insert_event(integration, calendar_id, tail) end,
-                 fn -> api.patch_event(integration, edit.master_id, head) end,
-                 &api.delete_event(integration, &1["id"])
+                 fn -> api.patch_event(integration, address, edit.master_id, head) end,
+                 &api.delete_event(integration, address, &1["id"])
                ) do
-          SeriesExceptions.carry(api, integration, master, created["id"], carries)
+          SeriesExceptions.carry(api, target, master, created["id"], carries)
           {:ok, %{tail: %{uid: created["iCalUId"], id: created["id"]}}}
         end
 
       :first_occurrence ->
-        patch_series(integration, master, edit)
+        patch_series(target, master, edit)
 
       error ->
         error
@@ -240,21 +312,29 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   end
 
   @doc """
-  Fetches one event by the Graph event id in `provider_event_id`, whichever
-  calendar holds it.
+  Fetches one event by the Graph event id in `provider_event_id`: in the
+  calendar `calendar_id` names when that is a calendar another person shares
+  with the account, which only the calendar's own address reaches, else
+  wherever the account's own mailbox holds it.
 
   Graph gives an event a new id when it moves to another calendar, so a 404
   alone cannot tell a moved event from a deleted one. The event is then looked
   up by the iCalendar UID in `ical_uid`, which a move keeps, and it is
   `{:error, :not_found}` only when no calendar holds it. Without an
   `ical_uid` the absence is unconfirmed.
+
+  An occurrence (`series_master_id`) is gone when its master is still where
+  it was. When the master is not, the series is looked up by the master's
+  iCalendar UID, and answered in the occurrence's place once found.
   """
   @impl Tymeslot.Integrations.Calendar.Provider
   def fetch_event(integration, %{provider_event_id: event_id} = ref)
       when is_binary(event_id) and event_id != "" do
+    calendar_id = Map.get(ref, :calendar_id)
+
     fetched =
-      case get_live_event(integration, event_id) do
-        {:error, :not_found} -> find_by_ical_uid(integration, Map.get(ref, :ical_uid))
+      case get_live_event(integration, calendar_id, event_id) do
+        {:error, :not_found} -> find_moved(integration, calendar_id, ref)
         other -> other
       end
 
@@ -263,8 +343,21 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
 
   def fetch_event(_integration, _ref), do: {:error, :unaddressable}
 
-  defp get_live_event(integration, event_id) do
-    case api_module().get_event(integration, event_id) do
+  # An occurrence lives in its master's calendar.
+  defp find_moved(integration, calendar_id, %{series_master_id: master_id} = ref)
+       when is_binary(master_id) do
+    case get_live_event(integration, calendar_id, master_id) do
+      {:ok, _master} -> {:error, :not_found}
+      {:error, :not_found} -> find_by_ical_uid(integration, Map.get(ref, :ical_uid))
+      error -> error
+    end
+  end
+
+  defp find_moved(integration, _calendar_id, ref),
+    do: find_by_ical_uid(integration, Map.get(ref, :ical_uid))
+
+  defp get_live_event(integration, calendar_id, event_id) do
+    case read_event(integration, calendar_id, event_id) do
       {:ok, %{"isCancelled" => true}} -> {:error, :not_found}
       {:ok, raw} -> {:ok, raw}
       {:error, type, _message} when type in [:not_found, :gone] -> {:error, :not_found}
@@ -273,12 +366,22 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
     end
   end
 
+  defp read_event(integration, calendar_id, event_id) do
+    case EventAddress.calendar(integration, calendar_id) do
+      nil -> api_module().get_event(integration, event_id)
+      address -> api_module().get_event(integration, event_id, calendar_id: address)
+    end
+  end
+
   defp find_by_ical_uid(integration, ical_uid) when is_binary(ical_uid) and ical_uid != "" do
     case api_module().find_events_by_ical_uid(integration, ical_uid) do
       {:ok, found} ->
         case Enum.reject(found, &(&1["isCancelled"] == true)) do
-          [] -> {:error, :not_found}
-          [%{"id" => moved_id} | _rest] -> get_live_event(integration, moved_id)
+          [] ->
+            {:error, :not_found}
+
+          [%{"id" => moved_id} = moved | _rest] ->
+            get_live_event(integration, moved["calendarId"], moved_id)
         end
 
       {:error, type, _message} ->
@@ -295,7 +398,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
     do:
       EventNormaliser.normalise_events([raw], %{
         calendar_integration_id: Map.get(ref, :calendar_integration_id),
-        # Graph addresses the event without its calendar: this only labels it.
+        # Only a label: an event found moved keeps the calendar it was asked in.
         provider_calendar_id: Map.get(ref, :calendar_id) || "primary",
         synced_at: DateTime.utc_now()
       })
@@ -311,24 +414,39 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
     # a caller that names none.
     calendar_id = opts[:calendar_id] || integration.default_booking_calendar_id
 
-    if calendar_id do
-      api_module().delete_event(integration, calendar_id, event_id)
-    else
-      # Fallback to default API method for backward compatibility
-      api_module().delete_event(integration, event_id)
+    case {opts[:missing], calendar_id} do
+      {:error, _calendar_id} ->
+        api_module().delete_event(integration, calendar_id, event_id, missing: :error)
+
+      {_missing, nil} ->
+        api_module().delete_event(integration, event_id)
+
+      {_missing, _calendar_id} ->
+        api_module().delete_event(integration, calendar_id, event_id)
     end
   end
 
   @doc """
   Discovers all available calendars for the authenticated Outlook account.
+
+  Graph lists the calendars other people share with or delegate to the
+  account from the account's own mailbox, each under its own id there, so
+  they are read and written like any of the account's own calendars. Each
+  such calendar carries its owner's name and address; the account's own
+  calendars carry neither.
   """
   @impl Tymeslot.Integrations.Calendar.Provider
   @spec discover_calendars(CalendarIntegrationSchema.t()) ::
           {:ok, [CalendarEntry.t()]} | {:error, term()}
   def discover_calendars(integration) do
+    account_email = Map.get(integration, :provider_account_email)
+
     ProviderCommon.discover_calendars(
       integration,
-      fn int -> api_module().list_calendars(int) end,
+      fn int ->
+        with {:ok, calendars} <- api_module().list_calendars(int),
+             do: {:ok, CalendarOwner.owners(calendars, account_email)}
+      end,
       &format_calendar/1
     )
   end
@@ -374,12 +492,6 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
   # Private helper functions
 
   defp api_module, do: Config.outlook_calendar_api_module()
-
-  defp get_calendar_owner(%{"owner" => owner}) when is_map(owner) do
-    owner["name"] || owner["address"] || "Unknown"
-  end
-
-  defp get_calendar_owner(_calendar), do: "Unknown"
 
   # A time Outlook sent but that does not parse is read as missing, like an
   # absent one, and logged: the id and field only, never the event's content.
@@ -438,16 +550,17 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.Provider do
     end
   end
 
-  defp format_calendar(cal) do
+  # The account's own calendars carry neither owner field (`CalendarOwner`).
+  defp format_calendar({cal, owner}) do
     %{
       id: cal["id"],
       name: cal["name"],
       color: cal["color"],
       primary: cal["isDefaultCalendar"] || false,
       selected: cal["isDefaultCalendar"] || false,
-      can_edit: cal["canEdit"],
       read_only: cal["canEdit"] == false,
-      owner: get_calendar_owner(cal)
+      owner_name: owner && owner.name,
+      owner_address: owner && owner.address
     }
     |> CalendarEntry.normalize()
     |> CalendarEntry.with_defaults()

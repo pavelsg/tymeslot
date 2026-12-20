@@ -1,6 +1,8 @@
 defmodule Tymeslot.Auth.AdminRoles do
   @moduledoc """
-  Domain logic for the admin role lifecycle.
+  Domain logic for the admin role lifecycle, and the public entry point for
+  admin management: the user and admin reads the admin UI and the lockout
+  policy need, delegated to `Tymeslot.Auth.AdminUserQueries`.
 
   This module is the single entry point for promoting and demoting admin users.
   Both the LiveView admin UI and the CLI release helpers route through here,
@@ -23,8 +25,9 @@ defmodule Tymeslot.Auth.AdminRoles do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.AppSettings.LockoutPolicy
-  alias Tymeslot.Auth.{AdminUserQueries, UserQueries, UserSchema}
+  alias Tymeslot.Auth.{AdminUserQueries, Telemetry, UserQueries, UserSchema}
   alias Tymeslot.Repo
 
   @type actor :: UserSchema.t() | :cli
@@ -46,31 +49,36 @@ defmodule Tymeslot.Auth.AdminRoles do
           {:ok, UserSchema.t()}
           | {:error, :not_found | :forbidden | :admin_ui_disabled | Ecto.Changeset.t()}
   def promote(actor, target_user_id) do
-    with :ok <- ensure_admin_ui_enabled() do
-      Repo.transaction(fn ->
-        # Locked as in demote/3, so the actor cannot be demoted between the
-        # authorisation check and the promotion it allows.
-        AdminUserQueries.lock_admins()
-        authorise!(actor)
+    with :ok <- ensure_admin_ui_enabled(),
+         {:ok, {outcome, user}} <-
+           Repo.transaction(fn -> promote_in_transaction(actor, target_user_id) end) do
+      if outcome == :promoted, do: Telemetry.admin_action(:promote)
+      {:ok, user}
+    end
+  end
 
-        case UserQueries.get_user(target_user_id) do
-          {:error, :not_found} ->
-            Repo.rollback(:not_found)
+  defp promote_in_transaction(actor, target_user_id) do
+    # Locked as in demote/3, so the actor cannot be demoted between the
+    # authorisation check and the promotion it allows.
+    AdminUserQueries.lock_admins()
+    authorise!(actor)
 
-          {:ok, %UserSchema{is_admin: true} = target} ->
-            target
+    case UserQueries.get_user(target_user_id) do
+      {:error, :not_found} ->
+        Repo.rollback(:not_found)
 
-          {:ok, target} ->
-            case AdminUserQueries.set_admin(target, true) do
-              {:ok, updated} ->
-                log_role_change(:promote, actor, updated.id)
-                updated
+      {:ok, %UserSchema{is_admin: true} = target} ->
+        {:already_admin, target}
 
-              {:error, changeset} ->
-                Repo.rollback(changeset)
-            end
+      {:ok, target} ->
+        case AdminUserQueries.set_admin(target, true) do
+          {:ok, updated} ->
+            log_role_change(:promote, actor, updated.id)
+            {:promoted, updated}
+
+          {:error, changeset} ->
+            Repo.rollback(changeset)
         end
-      end)
     end
   end
 
@@ -92,7 +100,7 @@ defmodule Tymeslot.Auth.AdminRoles do
       guard. Ignored for any other actor.
 
   Returns:
-    * `{:ok, %UserSchema{}}` on success
+    * `{:ok, %UserSchema{}}` on success (or if the user is not an admin)
     * `{:error, :admin_ui_disabled}` if the admin UI feature flag is off
     * `{:error, :forbidden}` if the actor is not a current admin or `:cli`
     * `{:error, :not_found}` if no user has that ID
@@ -106,8 +114,11 @@ defmodule Tymeslot.Auth.AdminRoles do
   def demote(actor, target_user_id, opts \\ []) do
     force? = actor == :cli and Keyword.get(opts, :force, false) == true
 
-    with :ok <- ensure_admin_ui_enabled() do
-      Repo.transaction(fn -> demote_in_transaction(actor, target_user_id, force?) end)
+    with :ok <- ensure_admin_ui_enabled(),
+         {:ok, {outcome, user}} <-
+           Repo.transaction(fn -> demote_in_transaction(actor, target_user_id, force?) end) do
+      if outcome == :demoted, do: Telemetry.admin_action(:demote)
+      {:ok, user}
     end
   end
 
@@ -127,6 +138,28 @@ defmodule Tymeslot.Auth.AdminRoles do
     ) > 0
   end
 
+  @doc """
+  Lists all users in the system, ordered by id ascending, profiles preloaded.
+  """
+  @spec list_users() :: [UserSchema.t()]
+  defdelegate list_users(), to: AdminUserQueries, as: :list_all_users
+
+  @doc "Counts all users in the system."
+  @spec count_users() :: non_neg_integer()
+  defdelegate count_users(), to: AdminUserQueries
+
+  @doc "Counts admin users in the system."
+  @spec count_admins() :: non_neg_integer()
+  defdelegate count_admins(), to: AdminUserQueries
+
+  @doc "Returns `true` if at least one admin can sign in via email + password."
+  @spec any_admin_uses_password_auth?() :: boolean()
+  defdelegate any_admin_uses_password_auth?(), to: AdminUserQueries
+
+  @doc "Returns `true` if at least one admin account exists."
+  @spec any_admin?() :: boolean()
+  defdelegate any_admin?(), to: AdminUserQueries
+
   # --- Private helpers ---
 
   defp demote_in_transaction(actor, target_user_id, force?) do
@@ -138,6 +171,9 @@ defmodule Tymeslot.Auth.AdminRoles do
     case UserQueries.get_user(target_user_id) do
       {:error, :not_found} ->
         Repo.rollback(:not_found)
+
+      {:ok, %UserSchema{is_admin: false} = target} ->
+        {:not_admin, target}
 
       {:ok, target} ->
         apply_demotion(actor, target, force?)
@@ -153,7 +189,7 @@ defmodule Tymeslot.Auth.AdminRoles do
         case AdminUserQueries.set_admin(target, false) do
           {:ok, updated} ->
             log_role_change(:demote, actor, updated.id)
-            updated
+            {:demoted, updated}
 
           {:error, changeset} ->
             Repo.rollback(changeset)
@@ -171,7 +207,7 @@ defmodule Tymeslot.Auth.AdminRoles do
   """
   @spec admin_ui_enabled?() :: boolean()
   def admin_ui_enabled? do
-    Application.get_env(:tymeslot, :enable_admin_ui, true)
+    AppEnv.get_env(:tymeslot, :enable_admin_ui, true)
   end
 
   defp ensure_admin_ui_enabled do
@@ -217,9 +253,6 @@ defmodule Tymeslot.Auth.AdminRoles do
 
   # A forced CLI demotion skips the guard: it is the operator escape hatch.
   defp check_last_admin(_target, true = _force?), do: :ok
-
-  # Target is already not an admin, so there is no risk of stranding the install.
-  defp check_last_admin(%UserSchema{is_admin: false}, _force?), do: :ok
 
   # Counts the admins who could still sign in once the target is demoted,
   # rather than bare `is_admin` rows: an admin who is unverified, or whose only

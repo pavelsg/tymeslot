@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :analytics
   @moduletag :live
@@ -9,18 +9,16 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
   import Tymeslot.Factory
 
   alias Tymeslot.Analytics.EventQueries
+  alias Tymeslot.AppEnv
   alias Tymeslot.CalendarGrid
-  alias Tymeslot.Security.RateLimiter
 
   setup %{conn: conn} do
-    RateLimiter.clear_all()
     setup_dashboard_user(%{conn: conn})
   end
 
   describe "when booking analytics is disabled" do
     setup do
-      Application.put_env(:tymeslot, :booking_analytics_enabled, false)
-      on_exit(fn -> Application.put_env(:tymeslot, :booking_analytics_enabled, true) end)
+      with_scoped_config(:tymeslot, :booking_analytics_enabled, false)
     end
 
     test "redirects away from the analytics dashboard", %{conn: conn} do
@@ -71,8 +69,14 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
       assert html =~ "90 days"
     end
 
-    test "gives each day of the chart a focusable readout", %{conn: conn, user: user} do
+    test "gives each day of the chart a focusable readout", %{
+      conn: conn,
+      user: user,
+      profile: profile
+    } do
       seed_visit(user, "linkedin", "hash-a")
+      # The chart buckets visits by the organiser's day, not UTC's.
+      today = profile.timezone |> DateTime.now!() |> DateTime.to_date()
 
       {:ok, view, _html} = live(conn, ~p"/dashboard/analytics")
       doc = view |> render() |> LazyHTML.from_document()
@@ -88,13 +92,10 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
       assert has_element?(
                view,
                "#visits-chart-readout [role='tooltip']",
-               "#{Date.utc_today()}: 1 visit"
+               "#{today}: 1 visit"
              )
 
-      assert has_element?(
-               view,
-               "#visits-readout-#{Date.utc_today()}[aria-label='#{Date.utc_today()}: 1 visit']"
-             )
+      assert has_element?(view, "#visits-readout-#{today}[aria-label='#{today}: 1 visit']")
     end
 
     test "renders sources table with rows for each utm_source", %{conn: conn, user: user} do
@@ -187,15 +188,13 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
 
   describe "when analytics is not allowed on the plan" do
     setup do
-      original = Application.get_env(:tymeslot, :feature_assigns, [])
+      feature_assigns = AppEnv.get_env(:tymeslot, :feature_assigns, [])
 
-      Application.put_env(
+      with_scoped_config(
         :tymeslot,
         :feature_assigns,
-        Keyword.put(original, :analytics_allowed, false)
+        Keyword.put(feature_assigns, :analytics_allowed, false)
       )
-
-      on_exit(fn -> Application.put_env(:tymeslot, :feature_assigns, original) end)
     end
 
     test "shows the upgrade placeholder instead of the metrics dashboard", %{
@@ -225,7 +224,7 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
     # The assign only decides what renders; the context refuses the data on
     # its own, so a wrong or stale assign cannot hand the metrics out.
     setup do
-      setup_config(:tymeslot, :feature_access_checker, DenyAnalyticsChecker)
+      with_scoped_config(:tymeslot, :feature_access_checker, DenyAnalyticsChecker)
     end
 
     test "shows the upgrade placeholder and no metrics", %{conn: conn, user: user} do
@@ -251,7 +250,7 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
     # A failed check says nothing about the plan, so the organiser is asked
     # to retry rather than offered an upgrade they may already have.
     setup do
-      setup_config(:tymeslot, :feature_access_checker, FailingAnalyticsChecker)
+      with_scoped_config(:tymeslot, :feature_access_checker, FailingAnalyticsChecker)
     end
 
     test "says analytics are unavailable instead of offering an upgrade", %{
@@ -292,8 +291,7 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
   describe "collection start notice" do
     test "explains empty history when the window predates the launch date", %{conn: conn} do
       launch = Date.utc_today()
-      Application.put_env(:tymeslot, :booking_analytics_launch_date, launch)
-      on_exit(fn -> Application.delete_env(:tymeslot, :booking_analytics_launch_date) end)
+      with_scoped_config(:tymeslot, :booking_analytics_launch_date, launch)
 
       {:ok, _view, html} = live(conn, ~p"/dashboard/analytics")
 
@@ -302,8 +300,7 @@ defmodule TymeslotWeb.Dashboard.AnalyticsLiveTest do
     end
 
     test "shows no notice once the window starts after the launch date", %{conn: conn} do
-      Application.put_env(:tymeslot, :booking_analytics_launch_date, ~D[2000-01-01])
-      on_exit(fn -> Application.delete_env(:tymeslot, :booking_analytics_launch_date) end)
+      with_scoped_config(:tymeslot, :booking_analytics_launch_date, ~D[2000-01-01])
 
       {:ok, _view, html} = live(conn, ~p"/dashboard/analytics")
 

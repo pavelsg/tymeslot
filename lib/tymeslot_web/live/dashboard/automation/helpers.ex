@@ -11,19 +11,23 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
   require Logger
 
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Notifications.EventTypes
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Slack
   alias Tymeslot.Telegram
   alias Tymeslot.Utils.DateTimeUtils.TimeFormat
+  alias Tymeslot.Utils.LocaleFormat
   alias Tymeslot.Webhooks
   alias Tymeslot.Webhooks.InputValidation, as: WebhookInputValidation
-  alias TymeslotWeb.Helpers.LocaleFormat
   alias TymeslotWeb.Live.Dashboard.Shared.DashboardHelpers
   alias TymeslotWeb.Live.Shared.Flash
   alias TymeslotWeb.Live.Shared.RateLimit
 
   @doc """
-  Toggles an event in the list of selected events.
+  Toggles an event in the list of selected events. Ticking an event a
+  series sends in its own form (`EventTypes.series_counterpart/1`, such as
+  "Series Booked" for "Meeting Created") ticks that one too, so a host who
+  asks to hear of bookings hears of series; unticking leaves it as chosen.
   """
   @spec toggle_event(map(), String.t()) :: map()
   def toggle_event(form_values, event) do
@@ -33,10 +37,17 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
       if event in current_events do
         List.delete(current_events, event)
       else
-        [event | current_events]
+        Enum.uniq([event | with_counterpart(current_events, event)])
       end
 
     Map.put(form_values, "events", new_events)
+  end
+
+  defp with_counterpart(events, event) do
+    case EventTypes.series_counterpart(event) do
+      nil -> events
+      counterpart -> [counterpart | events]
+    end
   end
 
   @doc """
@@ -233,14 +244,17 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
   @spec handle_feature_access_error(Phoenix.LiveView.Socket.t(), atom()) ::
           Phoenix.LiveView.Socket.t()
   def handle_feature_access_error(socket, :insufficient_plan) do
-    Flash.error(dgettext("dashboard_automation", "Automation is available on Pro plans."))
+    Flash.error(
+      dgettext("dashboard_automation", "Automation is not included in your current plan.")
+    )
+
     socket
   end
 
-  def handle_feature_access_error(socket, reason)
-      when reason in [:pro_required, :feature_disabled] do
+  # The deployment has the feature switched off, which no plan changes.
+  def handle_feature_access_error(socket, :feature_disabled) do
     Flash.error(
-      dgettext("dashboard_automation", "This automation feature is available on the Pro plan.")
+      dgettext("dashboard_automation", "This automation is not enabled on this deployment.")
     )
 
     socket

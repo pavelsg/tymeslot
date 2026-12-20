@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.GoogleCalendarWebhookControllerTest do
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :controllers
   @moduletag :calendar
@@ -12,6 +12,8 @@ defmodule TymeslotWeb.GoogleCalendarWebhookControllerTest do
   alias Tymeslot.Repo
   alias Tymeslot.Security.RateLimit
   alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.Test.JobRefusal
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.SyncGoogleCalendarWorker
 
   describe "webhook/2 - valid request" do
@@ -164,6 +166,49 @@ defmodule TymeslotWeb.GoogleCalendarWebhookControllerTest do
     end
   end
 
+  describe "webhook/2 - push telemetry" do
+    setup do
+      %{ref: TelemetryCapture.attach([[:tymeslot, :calendar, :push_received]])}
+    end
+
+    test "a push that queues a sync is accepted, once", %{conn: conn, ref: ref} do
+      integration =
+        insert(:calendar_integration,
+          provider: "google",
+          google_channel_id: "channel-telemetry-ok",
+          google_channel_secret: "secret-telemetry-ok"
+        )
+
+      conn
+      |> put_req_header("x-goog-channel-id", integration.google_channel_id)
+      |> put_req_header("x-goog-channel-token", integration.google_channel_secret)
+      |> post("/webhooks/google-calendar")
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :google, type: :notification, result: :accepted}}
+
+      refute_received {[:tymeslot, :calendar, :push_received], ^ref, _, _}
+    end
+
+    test "a push from an address over its limit is rejected before it is looked at",
+         %{conn: conn, ref: ref} do
+      client_ip = "198.51.100.31"
+      for _i <- 1..1001, do: RateLimit.hit("calendar_push:#{client_ip}", 60_000, 1_000)
+
+      conn =
+        conn
+        |> put_req_header("x-forwarded-for", client_ip)
+        |> post("/webhooks/google-calendar")
+
+      assert conn.status == 200
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :google, type: :notification, result: :rejected}}
+
+      refute_received {[:tymeslot, :calendar, :push_received], ^ref, _, _}
+    end
+  end
+
   describe "webhook/2 - Oban enqueue failure" do
     test "returns 200 and logs error when Oban.insert fails", %{conn: conn} do
       import ExUnit.CaptureLog
@@ -175,26 +220,21 @@ defmodule TymeslotWeb.GoogleCalendarWebhookControllerTest do
           google_channel_secret: "secret-oban-fail"
         )
 
-      :meck.new(Oban, [:passthrough])
-      :meck.expect(Oban, :insert, fn _job -> {:error, :queue_not_available} end)
+      JobRefusal.refuse_inserts(JobRefusal.all(), :queue_not_available)
 
-      try do
-        log =
-          capture_log(fn ->
-            conn =
-              conn
-              |> put_req_header("x-goog-channel-id", integration.google_channel_id)
-              |> put_req_header("x-goog-channel-token", integration.google_channel_secret)
-              |> post("/webhooks/google-calendar")
+      log =
+        capture_log(fn ->
+          conn =
+            conn
+            |> put_req_header("x-goog-channel-id", integration.google_channel_id)
+            |> put_req_header("x-goog-channel-token", integration.google_channel_secret)
+            |> post("/webhooks/google-calendar")
 
-            assert conn.status == 200
-          end)
+          assert conn.status == 200
+        end)
 
-        assert log =~ "Failed to enqueue SyncGoogleCalendarWorker"
-        refute_enqueued(worker: SyncGoogleCalendarWorker)
-      after
-        :meck.unload(Oban)
-      end
+      assert log =~ "Failed to enqueue SyncGoogleCalendarWorker"
+      refute_enqueued(worker: SyncGoogleCalendarWorker)
     end
   end
 end

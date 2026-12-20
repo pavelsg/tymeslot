@@ -40,18 +40,19 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
   import SweetXml, only: [sigil_x: 2]
 
   alias Tymeslot.Integrations.Calendar.Exchange.Client
-  alias Tymeslot.Integrations.Calendar.Exchange.Requests
+  alias Tymeslot.Integrations.Calendar.Exchange.ItemNotes
   alias Tymeslot.Integrations.Calendar.Exchange.Soap
+  alias Tymeslot.Integrations.Calendar.Exchange.WriteRequests
   alias Tymeslot.Integrations.Calendar.Reminder
 
   @typedoc "The handle an item is addressed by after it is written."
   @type item_id :: String.t()
 
   @typedoc """
-  The item a write describes. `Exchange.Requests.item_spec/0` owns the shape,
+  The item a write describes. `Exchange.WriteRequests.item_spec/0` owns the shape,
   including what an absent key means against a key carrying `nil`.
   """
-  @type spec :: Requests.item_spec()
+  @type spec :: WriteRequests.item_spec()
 
   # EWS states a refusal in a 200 response body, so these are response codes
   # rather than statuses. Both mean the id names nothing writable; see the
@@ -67,7 +68,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
   @spec create_item(Client.config(), spec(), :calendar | String.t()) ::
           {:ok, item_id()} | {:error, term()}
   def create_item(config, spec, folder \\ :calendar) when is_map(spec) do
-    with {:ok, doc} <- Client.call(config, Requests.create_item(spec, folder)),
+    with {:ok, doc} <- Client.call(config, WriteRequests.create_item(spec, folder)),
          {:ok, messages} <- require_success(doc, "CreateItemResponseMessage") do
       created_id(messages)
     end
@@ -78,13 +79,35 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
 
   Answers `:ok` rather than the item's new id: the id survives an update
   unchanged, verified against a live server, so a caller already holds it.
+
+  Notes are written as plain text, and as HTML too for an item that holds them
+  so: grommunio keeps the two forms side by side and shows the HTML one. Which
+  form the item holds is read before anything is written, so a failed read
+  leaves the item as it was and the error means what it says.
   """
-  @spec update_item(Client.config(), item_id(), spec()) :: :ok | {:error, term()}
+  @spec update_item(Client.config(), item_id(), spec() | WriteRequests.item_changes()) ::
+          :ok | {:error, term()}
   def update_item(config, item_id, spec) when is_binary(item_id) and is_map(spec) do
-    with {:ok, doc} <- Client.call(config, Requests.update_item(item_id, spec)),
-         {:ok, _messages} <- require_success(doc, "UpdateItemResponseMessage") do
-      :ok
+    with {:ok, html_notes?} <- html_notes?(config, item_id, spec),
+         :ok <- send_update(config, WriteRequests.update_item(item_id, spec)) do
+      if html_notes?,
+        do: send_update(config, html_notes_update(item_id, spec)),
+        else: :ok
     end
+  end
+
+  defp html_notes?(config, item_id, %{description: _notes}),
+    do: config |> ItemNotes.html?(item_id) |> name_gone()
+
+  defp html_notes?(_config, _item_id, _spec), do: {:ok, false}
+
+  defp html_notes_update(item_id, %{description: notes}),
+    do: WriteRequests.update_item_html(item_id, ItemNotes.to_html(notes))
+
+  defp send_update(config, request) do
+    with {:ok, doc} <- Client.call(config, request),
+         {:ok, _messages} <- require_success(doc, "UpdateItemResponseMessage"),
+         do: :ok
   end
 
   @doc """
@@ -96,7 +119,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
   """
   @spec delete_item(Client.config(), item_id()) :: :ok | {:error, term()}
   def delete_item(config, item_id) when is_binary(item_id) do
-    with {:ok, doc} <- Client.call(config, Requests.delete_item(item_id)),
+    with {:ok, doc} <- Client.call(config, WriteRequests.delete_item(item_id)),
          {:ok, _messages} <- require_success(doc, "DeleteItemResponseMessage") do
       :ok
     end
@@ -105,7 +128,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
   @doc """
   Maps the canonical event data a booking carries into an `item_spec`.
 
-  `Tymeslot.Integrations.Calendar.CalendarEventBuilder` builds one map for
+  `Tymeslot.Meetings.CalendarEventBuilder` builds one map for
   every provider; this is Exchange's reading of it.
 
   Four of its keys are deliberately dropped. `uid` cannot be honoured at all:
@@ -122,20 +145,49 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
   Every key the spec can carry is emitted, including the ones whose value is
   `nil`. That is what makes an update clear a field the meeting no longer has,
   rather than leave last week's location on a rescheduled booking; see
-  `Exchange.Requests.item_spec/0`.
+  `Exchange.WriteRequests.item_spec/0`. A blank text is such a `nil`: the dashboard
+  calendar writes a missing one as `""`.
   """
   @spec from_event_data(map()) :: spec()
   def from_event_data(event_data) when is_map(event_data) do
     %{
-      summary: event_data[:summary],
-      description: event_data[:description],
+      summary: presence(event_data[:summary]),
+      description: presence(event_data[:description]),
       start_time: event_data[:start_time],
       end_time: event_data[:end_time],
-      location: event_data[:location],
-      transparency: event_data[:transparency] || :opaque,
+      location: presence(event_data[:location]),
+      transparency: transparency(event_data[:transparency]),
       reminder_minutes: reminder_minutes(event_data[:reminders])
     }
   end
+
+  @doc """
+  The part of `event_data` an update writes: the fields `:changed_fields`
+  names, or all of them when it names none, as a booking's update does.
+
+  An edit made on the dashboard calendar starts from the cached event, which
+  lacks the notes and reduces `Tentative` and `OOF` to busy, so writing a
+  field it did not change would overwrite the mailbox with less than it holds.
+  """
+  @spec changes_from_event_data(map()) :: spec() | WriteRequests.item_changes()
+  def changes_from_event_data(%{changed_fields: fields} = event_data) do
+    event_data
+    |> from_event_data()
+    |> Map.take(Enum.flat_map(fields, &spec_keys/1))
+  end
+
+  def changes_from_event_data(event_data), do: from_event_data(event_data)
+
+  defp spec_keys(:timing), do: [:start_time, :end_time]
+  defp spec_keys(:reminders), do: [:reminder_minutes]
+  defp spec_keys(field), do: [field]
+
+  defp presence(""), do: nil
+  defp presence(text), do: text
+
+  # A booking says `:transparent`; a calendar edit carries the cache's string.
+  defp transparency(value) when value in [:transparent, "transparent"], do: :transparent
+  defp transparency(_value), do: :opaque
 
   # EWS carries one reminder per item, as a lead time in minutes, so only the
   # first survives. Outlook's Graph mapping loses the rest the same way, and
@@ -146,13 +198,20 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Writes do
     |> Enum.find_value(&Reminder.minutes_before/1)
   end
 
-  defp require_success(doc, message_name) do
-    case Soap.require_success(doc, message_name) do
-      {:ok, messages} -> {:ok, messages}
-      {:error, {:response_code, code}} when code in @gone_codes -> {:error, :not_found}
-      {:error, _reason} = error -> error
-    end
-  end
+  defp require_success(doc, message_name),
+    do: doc |> Soap.require_success(message_name) |> name_gone()
+
+  @doc """
+  Reads a stated failure naming an item that is gone, or that no id could
+  address, as `{:error, :not_found}` (see the moduledoc); passes anything else
+  through. Public for `Exchange.EventLookup`, whose `GetItem` of one id has the
+  same codes to read.
+  """
+  @spec name_gone(result) :: result | {:error, :not_found} when result: term()
+  def name_gone({:error, {:response_code, code}}) when code in @gone_codes,
+    do: {:error, :not_found}
+
+  def name_gone(result), do: result
 
   # A success message carrying no id is not a success this caller can use: the
   # item is on the server and nothing can address it to update or remove it.

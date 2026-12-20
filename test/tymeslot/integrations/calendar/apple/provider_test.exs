@@ -4,8 +4,8 @@ defmodule Tymeslot.Integrations.Calendar.Apple.ProviderTest do
 
   import Tymeslot.CalDAVTestHelpers
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Apple.Provider
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
 
   setup do
     CalendarCircuitBreaker.reset(:apple)
@@ -145,13 +145,6 @@ defmodule Tymeslot.Integrations.Calendar.Apple.ProviderTest do
         })
 
       assert client.calendar_paths == []
-    end
-  end
-
-  describe "setup_component/0" do
-    test "points at the matching LiveComponent" do
-      assert Provider.setup_component() ==
-               TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyConfig
     end
   end
 end

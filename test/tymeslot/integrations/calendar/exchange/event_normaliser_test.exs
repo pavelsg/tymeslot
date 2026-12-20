@@ -1,15 +1,12 @@
 defmodule Tymeslot.Integrations.Calendar.Exchange.EventNormaliserTest do
-  # async: false — capturing admin alerts swaps the global
-  # `:admin_alerts_impl`, which application env makes visible to every other
-  # process.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
   import Tymeslot.AdminAlertsCaptureHelpers
 
   @moduletag :integrations
 
-  setup :capture_admin_alerts
+  setup :capture_scoped_admin_alerts
 
   alias Tymeslot.ExchangeFixtures
   alias Tymeslot.Infrastructure.AdminAlerts.AlertTypes
@@ -255,6 +252,41 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.EventNormaliserTest do
       assert CalendarEvent.blocking?(event)
     end
 
+    test "reads the item's reminder as a pop-up at its lead time" do
+      item =
+        String.replace(
+          @timed_item,
+          "<t:Subject>Standup</t:Subject>",
+          "<t:Subject>Standup</t:Subject>\n<t:ReminderIsSet>true</t:ReminderIsSet>\n" <>
+            "<t:ReminderMinutesBeforeStart>15</t:ReminderMinutesBeforeStart>"
+        )
+
+      assert {:ok, [event]} = EventNormaliser.normalise_events(items([item]), @context)
+
+      assert event.reminders == [%{method: :popup, minutes_before: 15}]
+    end
+
+    # EWS keeps the lead time of a reminder that was switched off.
+    test "reads a switched-off reminder as none" do
+      item =
+        String.replace(
+          @timed_item,
+          "<t:Subject>Standup</t:Subject>",
+          "<t:Subject>Standup</t:Subject>\n<t:ReminderIsSet>false</t:ReminderIsSet>\n" <>
+            "<t:ReminderMinutesBeforeStart>15</t:ReminderMinutesBeforeStart>"
+        )
+
+      assert {:ok, [event]} = EventNormaliser.normalise_events(items([item]), @context)
+
+      assert event.reminders == []
+    end
+
+    test "reads no reminder when the server omits it" do
+      assert {:ok, [event]} = EventNormaliser.normalise_events(items([@timed_item]), @context)
+
+      assert event.reminders == []
+    end
+
     test "maps a Free busy status to transparent so it does not block availability" do
       item = String.replace(@timed_item, "LegacyFreeBusyStatus>Busy", "LegacyFreeBusyStatus>Free")
 
@@ -484,7 +516,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.EventNormaliserTest do
       # An item the organiser deleted between the enumeration and the fetch is
       # answered with its own failure, and failing the window over that would
       # empty the grid every time someone deletes a meeting mid-sync.
-      LogCapture.attach()
+      LogCapture.attach(scope: :test)
 
       {:ok, doc} =
         Soap.parse(

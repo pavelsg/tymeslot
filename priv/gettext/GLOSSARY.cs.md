@@ -55,6 +55,7 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | attendee | **účastník** | m.a. | účastníka | účastníci | účastníků |
 | guest | **host** (note the trap: English *host* is Czech **hostitel**, English *guest* is Czech **host**) | m.a. | hosta | hosté | hostů |
 | invitee | **pozvaný** where it means an invited person, **host** where it means guest | m.a. (adj. decl.) | pozvaného | pozvaní | pozvaných |
+| invitation (to an account or an organisation) / pending invitations | **pozvánka** / **Čekající pozvánky**, never the verbal noun *pozvání*; revoke → **zrušit pozvánku**, accept → **přijmout pozvánku**. Mind agreement: *Pozvánka byla odeslána*, *Platnost pozvánky vypršela*. The invite-only meeting-type feature keeps its own fixed phrases: **odkaz na pozvání**, **jen na pozvání** | f. | pozvánky | pozvánky | pozvánek |
 | buffer | **časová rezerva** **[DECIDED]**: always both words, so it can never be misread as *rezervace* | f. | časové rezervy | časové rezervy | časových rezerv |
 | minimum notice | **minimální předstih** | m.i. | předstihu | n/a | n/a |
 | advance booking window / booking horizon | **období pro rezervace** **[DECIDED]**, matching the dashboard label *Období pro rezervace*; never *horizont rezervací*. Only *období* declines: *s obdobím pro rezervace 120 dní*, *krátké / kratší období pro rezervace*; with a length, prefer *nastavte období pro rezervace na šest týdnů* | n. | období pro rezervace | n/a | n/a |
@@ -67,6 +68,8 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | backups (of data) | **zálohování dat** **[DECIDED]**, never bare *zálohy*, which on our site always means deposits: *aktualizace a zálohování dat*, *s automatickým zálohováním dat* | n. | zálohování dat | n/a | n/a |
 | payment | **platba** | f. | platby | platby | plateb |
 | refund | **vrácení platby**; *Refunded* → **Vráceno** | n. | vrácení | n/a | n/a |
+| dispute / chargeback (a cardholder contesting a payment) | **spor** **[DECIDED]**, never *reklamace* (a complaint to the seller) and never the verb *sporovat*: *Byl zahájen spor*, *Držitel karty zahájil spor o …*; *Disputed* (status) → **Ve sporu**, as an adjective **sporný** (*Sporná částka*); *under dispute* → *k platbě probíhá spor*; *lost in a dispute* → *strženo po prohraném sporu* (in a sentence); as a label, *Lost in a dispute:* → **Strženo po prohraném sporu:** | m.i. | sporu | spory | sporů |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **karetní společnost** | f. | karetní společnosti | karetní společnosti | karetních společností |
 | subscription | **předplatné** (adjectival declension: gen. **předplatného**, dat. předplatnému) | n. | předplatného | n/a | n/a |
 | plan (pricing tier) | **tarif** | m.i. | tarifu | tarify | tarifů |
 | trial | **zkušební období** | n. | zkušebního období | n/a | n/a |
@@ -105,6 +108,18 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | break (in the availability grid) | **přestávka** (f., gen. pl. přestávek), kept distinct from *časová rezerva* |
 | booking page / link / flow | **rezervační stránka** / **rezervační odkaz** / **průběh rezervace** |
 | available times | **Volné termíny** |
+| bookable times (the hatched calendar layer for one meeting type) | **termíny k rezervaci**; the pill *Bookable* → **K rezervaci**. Never *volné termíny* here: *free* is the opposite of *busy* |
+| Layers (calendar rail heading) | **Vrstvy** |
+| open for booking (organiser opens extra time) | **otevřít pro rezervace** (button and kind label); the draft title and toasts use a colon frame: *Open for %{name}* → **Otevřeno pro: %{name}**. *Just this once* → **Jen tentokrát**, *Every week* → **Každý týden** |
+| Treat as (Busy / Free on a read-only all-day event) | **Považovat za** + **Obsazeno** / **Volno**; *Treated as busy for bookings* → **Pro rezervace se počítá jako obsazeno** |
+| block this time / Blocked | **zablokovat tento čas** (button, toasts *Zablokováno*); the default event title *Blocked* → **Blokováno**; *Unblocked* → **Odblokováno** |
+| Request / Expired (pills on a booking request) | **Žádost** / **Vypršeno** (as in *dashboard_bookings*); screen-reader fragments: **žádost čeká na vaši odpověď**, **žádost vypršela bez odpovědi** |
+| tell guests (notify guests of a change to an event) | **informovat hosty**: *Tell guests* → **Informovat hosty**, *Delete and tell guests* → **Smazat a informovat hosty**, *Couldn't tell guests* → **Hosty se nepodařilo informovat**, *Guests won't be told* → **Hosté nebudou informováni**; *without telling them* → **bez upozornění**. `hosty` here is the accusative plural of **host** (guest), never **hostitel** (host), which is the organiser |
+| update (the message guests get about a change) | **oznámení o změnách** (n., so *toto oznámení … nečeká*); where the string says guests receive it by e-mail, **e-mail o změnách** (*Guests will get an update.* → **Hosté dostanou e-mail o změnách.**). Never *aktualizace*, which reads as a software update |
+| Tymeslot meeting (a booked meeting sent from the calendar, with guests and an invitation) | **schůzka Tymeslot** (uninflected brand after the noun): *Send as a Tymeslot meeting* → **Odeslat jako schůzku Tymeslot**, *Add a guest to send a Tymeslot meeting.* → **Pro odeslání schůzky Tymeslot přidejte hosta.** A plain entry in the connected calendar stays **událost**; never call a Tymeslot meeting *událost Tymeslot* or a calendar event *schůzka* |
+| Syncing (status: a calendar write the provider has not confirmed yet) | **Probíhá synchronizace** as the tooltip and screen-reader label, no ellipsis; in a sentence **Probíhá synchronizace s vaším kalendářem.** The bare in-flight **Synchronizace…** (§ Verbs) is for a progress line with an ellipsis |
+| Preview / Live Preview | **náhled** (m.i.): *Theme Preview* → **Náhled motivu**, *No preview yet* → **Zatím žádný náhled**; *Live Preview* (the panel that updates as you edit) → **Živý náhled**, in running text lowercase **v živém náhledu**. Never *preview* or *živé zobrazení* |
+| hatched (times on the calendar) | **vyšrafovaný**: *ve vyšrafovaných časech* |
 | Available / Unavailable (a day or slot badge) | **K dispozici** / **Není k dispozici**: gender-neutral, so it is safe on *den*, *termín* and *schůzka* alike |
 | Unlisted | **Neveřejné** |
 | Default (badge / option label) | **Výchozí** |
@@ -132,6 +147,22 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | Missing (a text not translated yet) | **Chybí** as the status pill; attributive **chybějící** (*Jen chybějící nebo neaktuální*) |
 | Translated (status) | **Přeloženo** (impersonal neuter, safe for any text) |
 | Review (the link to a language's review page) | **Zkontrolovat** |
+| bot check (the check itself, as an admin chooses it: ALTCHA, reCAPTCHA or none) | **kontrola proti botům** **[DECIDED]** (f., gen. kontroly proti botům): *Bot check* → **Kontrola proti botům**, *the bot check chosen above* → **výše zvolená kontrola proti botům**, *choose another bot check* → **zvolte jinou kontrolu proti botům**, *the optional bot check is issued and verified by your own server* → **volitelnou kontrolu proti botům zadává a ověřuje váš server**. Admin settings and marketing copy only; never *ochrana* here (that is the feature below), never *captcha* |
+| bot protection (the feature, switched on or off per form) | **ochrana proti botům** **[DECIDED]** (f.): *Bot protection* → **Ochrana proti botům**, *on signup* → **při registraci**, *on booking forms* → **u rezervačních formulářů**; *turned on / off* → **zapnuta / vypnuta**, agreeing with *ochrana*. The feature runs a bot check; keep the two nouns apart |
+| security verification / security check (the neutral wording visitors see in errors) | **bezpečnostní ověření** **[DECIDED]** (n.) for both English wordings: *Security verification failed.* → **Bezpečnostní ověření se nezdařilo.**, *The security check could not be completed* → **Bezpečnostní ověření se nepodařilo dokončit.** Visitor-facing text never mentions bots and never uses *kontrola proti botům* |
+| spam | **spam** (m.i., gen. spamu), only where the English says spam: *protected against spam* → **chrání před spamem**, *spam check* → **kontrola proti spamu**, *spam folder* → **složka se spamem**. Never a synonym for *kontrola proti botům* |
+| proof of work (how ALTCHA works) | **proof-of-work** **[DECIDED]**, verbatim and attributive with *typu*: *a proof-of-work check* → **kontrola typu proof-of-work**, *runs a short proof-of-work* → **provede krátký výpočet typu proof-of-work**. Never a standalone noun (*krátký proof-of-work*), never *důkaz prací* |
+| site owner (as visitors are told: whoever runs the Tymeslot instance or the website the page sits on) | **provozovatel webu** **[DECIDED]** (m.a., gen. provozovatele webu): *Please let the site owner know.* → **Informujte prosím provozovatele webu.** Never *hostitel* (the host of a meeting), never *majitel* or *vlastník*; matches *provozovatel serveru* and *provozovatel této služby Tymeslot* |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | cs |
+|---|---|
+| session (one meeting within a booking series) | **termín** (m. inanimate: *termín / termíny / termínů*; `Termín %{position} z %{count}`, `Zrušit termín`, `Spravovat všechny termíny`). Never `schůzka` for a session of a series, so it matches `booking_errors` |
+| series (a booking series) | **série** (`Nová série`) |
+| recurring bookings (the Pro feature that lets a booker book a series) | **opakované rezervace** **[DECIDED]** (f. pl., gen. *opakovaných rezervací*): *Recurring bookings* → **Opakované rezervace**, *Group and recurring bookings* → **Skupinové a opakované rezervace**, *Recurring bookings: a series of sessions in one go* → **Opakované rezervace: série termínů najednou**. Always *opakovaný* for the feature, never *opakující se rezervace*; *opakující se* stays with recurring calendar events (*opakující se událost*, see *recurring* above), so the two never share a word |
 
 ### Booking pages (a host's extra pages)
 
@@ -257,7 +288,7 @@ Ecto field errors are lowercase fragments appended to a field label of arbitrary
 
 ## 5. DO NOT TRANSLATE: keep verbatim
 
-**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google, **Google Calendar**, Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail, Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO, Oban, UTM, Cloudron.
+**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA (uninflected: *Obtížnost ALTCHA*, *zvolte ALTCHA*), Google, **Google Calendar**, Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail, Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO, Oban, UTM, Cloudron.
 
 Also verbatim, established by the other termbases and applying equally here: Quill, Rhythm, Baikal, Docker, PostgreSQL, Railway, AGPLv3, WordPress, Apple Pay, Google Pay.
 

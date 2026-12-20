@@ -1,7 +1,9 @@
 defmodule TymeslotWeb.OAuthControllerTest do
   use TymeslotWeb.ConnCase, async: false
   @moduletag :auth
+  @moduletag sync: [:meck, :logger, :app_env]
 
+  import Tymeslot.ConfigTestHelpers, only: [with_scoped_config: 3]
   import Tymeslot.Factory, only: [insert: 2]
   import Tymeslot.RateLimiterTestHelpers, only: [exhaust_limit!: 2]
   import Tymeslot.Test.OAuthProviderStub
@@ -10,8 +12,10 @@ defmodule TymeslotWeb.OAuthControllerTest do
   alias Plug.Conn
   alias Plug.Test
   alias Req.Test, as: ReqTest
+  alias Tymeslot.AppEnv
   alias Tymeslot.Auth.Session
   alias Tymeslot.Test.LogCapture
+  alias Tymeslot.Test.TelemetryCapture
   alias TymeslotWeb.Helpers.ClientIP
 
   setup do
@@ -139,9 +143,9 @@ defmodule TymeslotWeb.OAuthControllerTest do
       start = get(conn, ~p"/auth/github")
       %{"state" => state} = start |> redirected_to(302) |> authorise_params()
 
-      social_auth = Application.get_env(:tymeslot, :social_auth)
+      social_auth = AppEnv.get_env(:tymeslot, :social_auth)
 
-      Application.put_env(
+      with_scoped_config(
         :tymeslot,
         :social_auth,
         Keyword.put(social_auth, :github_enabled, false)
@@ -160,7 +164,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
     test "invalid state: puts security error flash and redirects to login", %{conn: conn} do
       conn = get(conn, ~p"/auth/github/callback", %{"code" => "code", "state" => "state"})
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
 
       assert Flash.get(conn.assigns.flash, :error) ==
                "Security validation failed. Please try again."
@@ -171,7 +175,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
 
       conn = sign_in(conn, "google")
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
       assert Flash.get(conn.assigns.flash, :error) == "Failed to authenticate with Google."
     end
 
@@ -182,7 +186,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
 
       conn = sign_in(conn, "github")
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
 
       assert Flash.get(conn.assigns.flash, :error) ==
                "An error occurred during GitHub authentication."
@@ -199,7 +203,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
 
       conn = sign_in(conn, "github")
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
       assert Flash.get(conn.assigns.flash, :error) =~ "session creation failed"
     end
 
@@ -219,7 +223,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
     test "rejects OAuth callback without authorization code", %{conn: conn} do
       conn = get(conn, ~p"/auth/google/callback", %{"state" => "some_state"})
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
 
       assert Flash.get(conn.assigns.flash, :error) =~
                "Google authentication failed - missing authorisation code"
@@ -232,7 +236,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
           "error_description" => "User denied access"
         })
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
 
       assert Flash.get(conn.assigns.flash, :error) =~
                "Google authentication failed - missing authorisation code"
@@ -245,6 +249,51 @@ defmodule TymeslotWeb.OAuthControllerTest do
       conn = get(conn, ~p"/auth/github/callback", %{"code" => "code", "state" => "state"})
       assert redirected_to(conn) == "/auth/login"
       assert Flash.get(conn.assigns.flash, :error) =~ "Too many authentication attempts"
+    end
+
+    @oauth_completed [:tymeslot, :auth, :oauth_completed]
+
+    for {params, reason} <- [
+          {%{"error" => "access_denied"}, :access_denied},
+          {%{"error" => "temporarily_unavailable"}, :oauth_error},
+          {%{"state" => "some_state"}, :incomplete_callback}
+        ] do
+      test "a callback without a code is a failed sign-in: #{reason}", %{conn: conn} do
+        ref = TelemetryCapture.attach([@oauth_completed])
+
+        get(conn, ~p"/auth/google/callback", unquote(Macro.escape(params)))
+
+        assert_received {@oauth_completed, ^ref, %{count: 1},
+                         %{provider: :google, result: :failure, reason: unquote(reason)}}
+
+        refute_received {@oauth_completed, ^ref, _measurements, _metadata}
+      end
+    end
+
+    test "a rate limited callback is a failed sign-in", %{conn: conn} do
+      Application.put_env(:tymeslot, :social_auth, github_enabled: true)
+      conn = with_own_address(conn)
+      exhaust_limit!(:oauth_signin_callback, ClientIP.get(conn))
+      ref = TelemetryCapture.attach([@oauth_completed])
+
+      get(conn, ~p"/auth/github/callback", %{"code" => "code", "state" => "state"})
+
+      assert_received {@oauth_completed, ^ref, %{count: 1},
+                       %{provider: :github, result: :failure, reason: :rate_limited}}
+
+      refute_received {@oauth_completed, ^ref, _measurements, _metadata}
+    end
+
+    test "a callback for a provider switched off is a failed sign-in", %{conn: conn} do
+      with_scoped_config(:tymeslot, :social_auth, github_enabled: false)
+      ref = TelemetryCapture.attach([@oauth_completed])
+
+      get(conn, ~p"/auth/github/callback", %{"code" => "code", "state" => "state"})
+
+      assert_received {@oauth_completed, ^ref, %{count: 1},
+                       %{provider: :github, result: :failure, reason: :provider_disabled}}
+
+      refute_received {@oauth_completed, ^ref, _measurements, _metadata}
     end
 
     test "redirects to login with info flash when registration is disabled for new user", %{
@@ -263,7 +312,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
 
       conn = sign_in(conn, "github")
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
       assert Flash.get(conn.assigns.flash, :info) =~ "Registration is currently disabled"
     end
 
@@ -277,7 +326,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
 
       conn = sign_in(conn, "github")
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
 
       assert Flash.get(conn.assigns.flash, :error) =~
                "Sign in with your password or with the service you originally signed up with"
@@ -332,7 +381,7 @@ defmodule TymeslotWeb.OAuthControllerTest do
     test "generic oauth callback without code redirects with error", %{conn: conn} do
       conn = get(conn, ~p"/auth/oauth/callback", %{"state" => "some_state"})
 
-      assert redirected_to(conn) == "/?auth=login"
+      assert redirected_to(conn) == "/auth/login?error=oauth"
       assert Flash.get(conn.assigns.flash, :error) =~ "SSO authentication failed"
     end
   end

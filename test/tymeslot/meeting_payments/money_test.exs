@@ -117,8 +117,16 @@ defmodule Tymeslot.MeetingPayments.MoneyTest do
       {1500, "usd", "es", [], "15,00#{@nbsp}US$"},
       {1500, "usd", "pl", [], "15,00#{@nbsp}USD"},
       {123_450, "eur", "pt", [], "€#{@nbsp}1.234,50"},
+      {123_450, "eur", "pt_PT", [], "1#{@nbsp}234,50#{@nbsp}€"},
+      {1000, "usd", "pt_PT", [trim_zero_minor: true], "10#{@nbsp}US$"},
       {1000, "chf", "pt", [], "CHF#{@nbsp}10,00"},
       {1000, "usd", "pt", [trim_zero_minor: true], "US$#{@nbsp}10"},
+      {4500, "eur", "nl", [], "€#{@nbsp}45,00"},
+      {4500, "eur", "nl", [trim_zero_minor: true], "€#{@nbsp}45"},
+      {123_450, "eur", "nl", [], "€#{@nbsp}1.234,50"},
+      {1500, "usd", "nl", [], "US$#{@nbsp}15,00"},
+      {-4500, "eur", "nl", [], "€#{@nbsp}-45,00"},
+      {-4500, "eur", "pt", [], "-€#{@nbsp}45,00"},
       {1000, "usd", "de", [], "10,00#{@nbsp}$"},
       {1050, "eur", "xx", [], "€10.50"}
     ]
@@ -147,6 +155,7 @@ defmodule Tymeslot.MeetingPayments.MoneyTest do
       assert Money.symbol("USD", locale: "pt") == "US$"
       assert Money.symbol("usd", locale: "en") == "$"
       assert Money.symbol("eur", locale: "pt") == "€"
+      assert Money.symbol("usd", locale: "nl") == "US$"
     end
 
     test "defaults to the current Gettext locale" do

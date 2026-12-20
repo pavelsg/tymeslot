@@ -12,7 +12,7 @@ defmodule TymeslotWeb.Live.Themes.MeetingLinkRedirectTest do
   import Tymeslot.Factory
 
   alias Ecto.UUID
-  alias Tymeslot.Bookings.MeetingLinks
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Profiles
 
   defp host(username) do
@@ -113,7 +113,7 @@ defmodule TymeslotWeb.Live.Themes.MeetingLinkRedirectTest do
       assert {:error,
               {:redirect,
                %{
-                 to: "/",
+                 to: "/claimed-before",
                  flash: %{
                    "error" => "This meeting could not be found. Please refresh and try again."
                  }

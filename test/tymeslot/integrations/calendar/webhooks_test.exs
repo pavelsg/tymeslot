@@ -1,8 +1,9 @@
 defmodule Tymeslot.Integrations.Calendar.WebhooksTest do
-  # Not async: the enqueue failure test replaces `Oban` globally with :meck.
+  # Not async: one test replaces `RateLimiter` globally with :meck.
   use Tymeslot.DataCase, async: false
 
   @moduletag :calendar
+  @moduletag sync: :meck
 
   use Oban.Testing, repo: Tymeslot.Repo
 
@@ -14,6 +15,8 @@ defmodule Tymeslot.Integrations.Calendar.WebhooksTest do
   alias Tymeslot.Repo
   alias Tymeslot.Security.RateLimit
   alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.Test.JobRefusal
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.ReregisterOutlookSubscriptionWorker
   alias Tymeslot.Workers.SyncGoogleCalendarWorker
   alias Tymeslot.Workers.SyncOutlookCalendarWorker
@@ -154,18 +157,13 @@ defmodule Tymeslot.Integrations.Calendar.WebhooksTest do
     @tag capture_log: true
     test "does not record the notification when the sync cannot be enqueued",
          %{integration: integration} do
-      :meck.new(Oban, [:passthrough])
-      :meck.expect(Oban, :insert, fn _job -> {:error, :queue_not_available} end)
+      JobRefusal.refuse_inserts(JobRefusal.all(), :queue_not_available)
 
-      try do
-        assert {:error, :enqueue_failed} =
-                 Webhooks.handle_google_notification(
-                   integration.google_channel_id,
-                   integration.google_channel_secret
-                 )
-      after
-        :meck.unload(Oban)
-      end
+      assert {:error, :enqueue_failed} =
+               Webhooks.handle_google_notification(
+                 integration.google_channel_id,
+                 integration.google_channel_secret
+               )
 
       assert reload(integration).last_google_notification_at == nil
     end
@@ -250,14 +248,9 @@ defmodule Tymeslot.Integrations.Calendar.WebhooksTest do
     @tag capture_log: true
     test "does not record the notification when the sync cannot be enqueued",
          %{integration: integration} do
-      :meck.new(Oban, [:passthrough])
-      :meck.expect(Oban, :insert, fn _job -> {:error, :queue_not_available} end)
+      JobRefusal.refuse_inserts(JobRefusal.all(), :queue_not_available)
 
-      try do
-        Webhooks.handle_outlook_notifications([change_notification(integration)])
-      after
-        :meck.unload(Oban)
-      end
+      Webhooks.handle_outlook_notifications([change_notification(integration)])
 
       # The timestamp is what `DeadChannelAlertWorker` reads to spot a silent
       # channel, so a run of failed inserts must not read as a healthy one.
@@ -424,6 +417,94 @@ defmodule Tymeslot.Integrations.Calendar.WebhooksTest do
                })
 
       refute_enqueued(worker: ReregisterOutlookSubscriptionWorker)
+    end
+  end
+
+  describe "push telemetry" do
+    setup do
+      google =
+        insert(:calendar_integration,
+          provider: "google",
+          google_channel_id: "channel-#{System.unique_integer([:positive])}",
+          google_channel_secret: "secret-#{System.unique_integer([:positive])}"
+        )
+
+      outlook =
+        insert(:calendar_integration,
+          provider: "outlook",
+          graph_subscription_id: "sub-#{System.unique_integer([:positive])}",
+          graph_client_state: "state-#{System.unique_integer([:positive])}"
+        )
+
+      ref = TelemetryCapture.attach([[:tymeslot, :calendar, :push_received]])
+      %{google: google, outlook: outlook, ref: ref}
+    end
+
+    test "a Google push that queues a sync is accepted", %{google: google, ref: ref} do
+      assert :ok =
+               Webhooks.handle_google_notification(
+                 google.google_channel_id,
+                 google.google_channel_secret
+               )
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :google, type: :notification, result: :accepted}}
+    end
+
+    @tag capture_log: true
+    test "a Google push with the wrong token is rejected", %{google: google, ref: ref} do
+      assert {:error, :invalid_token} =
+               Webhooks.handle_google_notification(google.google_channel_id, "wrong")
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :google, type: :notification, result: :rejected}}
+
+      refute_received {[:tymeslot, :calendar, :push_received], ^ref, _, %{result: :accepted}}
+    end
+
+    test "an Outlook change notification that queues a sync is accepted",
+         %{outlook: outlook, ref: ref} do
+      assert :ok = Webhooks.handle_outlook_notifications([change_notification(outlook)])
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :notification, result: :accepted}}
+    end
+
+    @tag capture_log: true
+    test "each rejected entry in an Outlook payload is counted, the accepted one too",
+         %{outlook: outlook, ref: ref} do
+      Webhooks.handle_outlook_notifications([
+        change_notification(outlook, %{"clientState" => "wrong"}),
+        Map.delete(change_notification(outlook), "resourceData"),
+        change_notification(outlook)
+      ])
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :notification, result: :accepted}}
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :notification, result: :rejected}}
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :notification, result: :rejected}}
+
+      refute_received {[:tymeslot, :calendar, :push_received], ^ref, _, _}
+    end
+
+    @tag capture_log: true
+    test "an Outlook lifecycle event is accepted, an unrecognised one rejected",
+         %{outlook: outlook, ref: ref} do
+      Webhooks.handle_outlook_lifecycle_notifications([
+        lifecycle_event(outlook, "reauthorizationRequired")
+      ])
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :lifecycle, result: :accepted}}
+
+      Webhooks.handle_outlook_lifecycle_notifications([lifecycle_event(outlook, "missed")])
+
+      assert_received {[:tymeslot, :calendar, :push_received], ^ref, %{count: 1},
+                       %{provider: :outlook, type: :lifecycle, result: :rejected}}
     end
   end
 end

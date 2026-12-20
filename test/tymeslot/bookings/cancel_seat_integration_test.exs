@@ -16,6 +16,7 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
   use Tymeslot.DataCase, async: false
 
   @moduletag :bookings
+  @moduletag sync: [:meck, :telemetry]
 
   use Oban.Testing, repo: Tymeslot.Repo
 
@@ -25,9 +26,9 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
 
   alias Ecto.Changeset
   alias Phoenix.PubSub
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Bookings.{Cancel, CancelSeat, Create}
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
@@ -36,6 +37,7 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.Seats
   alias Tymeslot.Repo
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.CalendarEventWorker
   alias Tymeslot.Workers.EmailWorker
@@ -195,6 +197,28 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
     )
   end
 
+  test "each seat given up counts as one cancelled booking, the last one too",
+       %{leaver: leaver, stayer: stayer} do
+    ref = TelemetryCapture.attach([[:tymeslot, :booking, :cancelled]])
+
+    assert {:ok, :seat_cancelled} = CancelSeat.execute(leaver.management_token)
+    assert_received {[:tymeslot, :booking, :cancelled], ^ref, %{count: 1}, %{by: :booker}}
+
+    # The last seat takes the meeting with it: one booking ends, not two.
+    assert {:ok, :meeting_cancelled} = CancelSeat.execute(stayer.management_token)
+    assert_received {[:tymeslot, :booking, :cancelled], ^ref, %{count: 1}, %{by: :booker}}
+    refute_received {[:tymeslot, :booking, :cancelled], ^ref, _measurements, _metadata}
+  end
+
+  test "a refused seat cancellation is not counted", %{leaver: leaver} do
+    assert {:ok, :seat_cancelled} = CancelSeat.execute(leaver.management_token)
+    ref = TelemetryCapture.attach([[:tymeslot, :booking, :cancelled]])
+
+    assert {:error, :already_cancelled} = CancelSeat.execute(leaver.management_token)
+
+    refute_received {[:tymeslot, :booking, :cancelled], ^ref, _measurements, _metadata}
+  end
+
   test "a cancelled seat cannot be cancelled twice", %{leaver: leaver} do
     assert {:ok, :seat_cancelled} = CancelSeat.execute(leaver.management_token)
     assert {:error, :already_cancelled} = CancelSeat.execute(leaver.management_token)
@@ -207,7 +231,7 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
   test "cancelling a seat drops the organiser's cached availability",
        %{meeting: meeting, leaver: leaver} do
     cache_key =
-      AvailabilityCache.availability_range_key(
+      Cache.availability_range_key(
         meeting.organizer_user_id,
         Date.utc_today(),
         Date.add(Date.utc_today(), 41),
@@ -217,11 +241,11 @@ defmodule Tymeslot.Bookings.CancelSeatIntegrationTest do
         nil
       )
 
-    AvailabilityCache.put(cache_key, {:ok, %{"seeded" => true}})
+    Cache.put(cache_key, {:ok, %{"seeded" => true}})
 
     assert {:ok, :seat_cancelled} = CancelSeat.execute(leaver.management_token)
 
-    assert AvailabilityCache.get_or_compute(cache_key, fn -> :recomputed end) == :recomputed
+    assert Cache.get_or_compute(cache_key, fn -> :recomputed end) == :recomputed
   end
 
   # Whoever asks second must see the other's work. Without a row lock both

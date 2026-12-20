@@ -32,6 +32,7 @@
   <a href="#all-features">All features</a> &nbsp;|&nbsp;
   <a href="#self-host">Self-host</a> &nbsp;|&nbsp;
   <a href="#cloud-or-self-hosted">Cloud or self-hosted</a> &nbsp;|&nbsp;
+  <a href="#faq">FAQ</a> &nbsp;|&nbsp;
   <a href="https://tymeslot.app/docs?utm_source=github&utm_medium=readme&utm_campaign=core">Docs</a> &nbsp;|&nbsp;
   <a href="#contribute">Contribute</a>
 </sub></p>
@@ -59,7 +60,8 @@
   <img src="./priv/static/icons/providers/video/medium/jitsi.webp" alt="Jitsi Meet" title="Jitsi Meet" height="32" />&nbsp;
   <img src="./priv/static/icons/providers/video/medium/mirotalk.webp" alt="MiroTalk P2P" title="MiroTalk P2P" height="32" />&nbsp;
   <img src="./priv/static/icons/providers/video/kmeet.svg" alt="kMeet" title="kMeet" height="32" />&nbsp;
-  <img src="./priv/static/icons/providers/video/generic.svg" alt="Nextcloud Talk" title="Nextcloud Talk" height="32" />
+  <img src="./priv/static/icons/providers/video/generic.svg" alt="Nextcloud Talk" title="Nextcloud Talk" height="32" />&nbsp;
+  <img src="./priv/static/icons/providers/video/whereby.svg" alt="Whereby" title="Whereby" height="32" />
 </p>
 
 <br />
@@ -129,14 +131,14 @@ No add-ons and no per-feature upsells: self-hosted gets all of it.
 | **Meeting types** | Durations, custom questions, booking limits, approval before confirming, several locations per type for the guest to pick from. |
 | **Availability** | Named schedules with hours, breaks and date overrides; buffers, minimum notice and booking window per type. |
 | **Calendars** | Two-way sync with Google, Outlook, iCloud and any CalDAV server (Nextcloud, Radicale, Zimbra, Baikal, mailbox.org). A conflict anywhere blocks the slot everywhere. Full in-app calendar. |
-| **Video & location** | Rooms created automatically on Google Meet, Teams, Zoom, Jitsi, MiroTalk, kMeet or Nextcloud Talk; in person, phone or a custom link. |
-| **Emails** | Branded, responsive templates with an `.ics` invite, configurable reminders, login-free cancellation and rescheduling, and optional per-user SMTP for scheduling email. [Setup →](docs/USER_SMTP.md) |
+| **Video & location** | Rooms created automatically on Google Meet, Teams, Zoom, Jitsi, MiroTalk, kMeet, Whereby or Nextcloud Talk; in person, phone or a custom link. |
+| **Emails** | Branded, responsive templates with an `.ics` invite, configurable reminders, cancel or reschedule links that need no login, and optional custom email senders for scheduling email. [Setup →](docs/CUSTOM_SENDER.md) |
 | **Automation** | `meeting_created`, `meeting_cancelled` and `meeting_rescheduled` webhooks (HMAC-signed) for n8n, Zapier, Make or your backend; Slack and Telegram notifications. |
 | **Embed** | Inline, popup or floating button. Tokens are signed and domain-locked. |
 | **Payments** | Optional paid bookings through Stripe Connect, off by default and fee-free for self-hosters. [Setup →](https://tymeslot.app/docs/stripe-self-hosting?utm_source=github&utm_medium=readme&utm_campaign=core) |
 | **Sign-in & admin** | Email and password, Google, GitHub, generic OAuth/OIDC (Keycloak, Authentik, Okta, Azure AD). Toggle registration and password sign-in from `/admin` without a redeploy. |
 | **Privacy & security** | No third-party trackers or pixels, credentials encrypted at rest, rate-limited public endpoints, CSRF protection and signed tokens. |
-| **Languages** | English, German, French, Italian, Czech, Polish, Ukrainian, Brazilian Portuguese and Spanish, across the dashboard, booking pages and every email. |
+| **Languages** | English, German, French, Italian, Czech, Polish, Ukrainian, Brazilian and European Portuguese, and Spanish, across the dashboard, booking pages and every email; Dutch on booking pages and in the emails your guests receive. |
 | **Under the hood** | Elixir/OTP, Phoenix LiveView, PostgreSQL 14+, Oban. Supervised processes restart a failing sync instead of taking your booking page down. |
 
 <a id="self-host"></a>
@@ -144,14 +146,15 @@ No add-ons and no per-feature upsells: self-hosted gets all of it.
 ## 🚀 Self-host in one command
 
 ```bash
-docker run --name tymeslot -p 4000:4000 \
-  -e SECRET_KEY_BASE="$(openssl rand -base64 64 | tr -d '\n')" \
+docker run -d --name tymeslot -p 4000:4000 \
   -e PHX_HOST=localhost \
   -v tymeslot_data:/app/data -v tymeslot_pg:/var/lib/postgresql/data \
   luka1thb/tymeslot:latest
 ```
 
-Open <http://localhost:4000>; the first account becomes admin. SMTP, TLS, Compose and external Postgres: **[Docker guide →](README-Docker.md)**
+Open <http://localhost:4000> once `docker logs -f tymeslot` shows `Running TymeslotWeb.Endpoint`; sign up with an email address and a password, and the first account becomes admin. Until you configure email, messages are discarded, so that account needs no verification and can log in straight away. Configure email before you put the server on the public internet.
+
+The container generates its own secrets on first start and keeps them on the `tymeslot_data` volume, so to update, run `docker pull luka1thb/tymeslot:latest`, then `docker rm -f tymeslot` and the same command again. If your original command passed `SECRET_KEY_BASE` with `-e`, [save it first](README-Docker.md#updating-a-docker-run-install). SMTP, TLS, Compose and external Postgres: **[Docker guide →](README-Docker.md)**
 
 <p>
   <a href="https://www.cloudron.io/store/tymeslot.html"><img src="https://img.shields.io/badge/Install_on-Cloudron-1F6FEB?style=for-the-badge" alt="Install on Cloudron" /></a>
@@ -172,6 +175,22 @@ Same product either way. Self-hosted is not a trial edition: it gets every featu
 | **Updates & backups** | You run them | Done for you |
 | **Support** | Community, through [issues](https://github.com/tymeslot/tymeslot/issues) | Priority |
 | | **[Self-host now ↑](#self-host)** | **[Try it free →](https://tymeslot.app?utm_source=github&utm_medium=readme&utm_campaign=core)**<br /><sub>7-day Pro trial, no card</sub> |
+
+<a id="faq"></a>
+
+## ❓ FAQ
+
+### What is the best open-source alternative to Calendly?
+
+Tymeslot. It is open-source (AGPL-3.0) scheduling with booking pages, two-way calendar sync and a full in-app calendar. You can self-host it for free with one Docker command, or use the managed cloud hosted in Germany.
+
+### Is there a self-hosted alternative to Cal.com?
+
+Yes. Cal.com moved new releases to a proprietary licence in April 2026, and its free community fork, cal.diy, leaves out features such as Workflows, Routing Forms and Insights. Tymeslot is AGPL-3.0, and the self-hosted version gets every feature with nothing held back.
+
+### Is there a privacy-friendly scheduling tool hosted in Europe?
+
+Yes. Tymeslot is built in Estonia, and its managed cloud is hosted in Germany. Booking pages carry no third-party trackers or pixels, and if you would rather keep everything on your own server, you can self-host the same code for free.
 
 <a id="contribute"></a>
 

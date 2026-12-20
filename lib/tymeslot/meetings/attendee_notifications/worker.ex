@@ -50,6 +50,8 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
   alias Tymeslot.Meetings.AttendeeNotifications.ChangeDetector
   alias Tymeslot.Meetings.AttendeeNotifications.ChangeSummary
+  alias Tymeslot.Meetings.AttendeeNotifications.Charges
+  alias Tymeslot.Meetings.AttendeeNotifications.ExchangeNotes
   alias Tymeslot.Meetings.AttendeeNotifications.IcalMethod
   alias Tymeslot.Meetings.AttendeeNotifications.LastNotifiedState
   alias Tymeslot.Meetings.AttendeeNotifications.Recipients
@@ -72,25 +74,25 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
   end
 
   def perform(%Oban.Job{args: %{"event_id" => id, "kind" => kind, "action" => action}} = job) do
-    if awaiting_replay?(id, kind) do
+    # A missing event is left to `run/4`, which reports it.
+    event =
+      case load_event(id, kind) do
+        {:ok, event} -> event
+        {:error, :not_found} -> nil
+      end
+
+    if event && ReplayWait.awaiting_replay?(event) do
       ReplayWait.wait(job)
     else
-      txn_result = Repo.transaction(fn -> do_run(id, kind, action) end)
+      # Read before the transaction, which must not wait for a calendar server.
+      notes = event && event |> ExchangeNotes.source() |> ExchangeNotes.read(user_id_for(event))
+      txn_result = Repo.transaction(fn -> do_run(id, kind, action, notes) end)
       handle_result(txn_result, id, kind, action)
     end
   end
 
-  # See "Changes saved to sync later" in the moduledoc. A missing event is
-  # left to `run/3`, which reports it.
-  defp awaiting_replay?(id, kind) do
-    case load_event(id, kind) do
-      {:ok, event} -> ReplayWait.awaiting_replay?(event)
-      {:error, :not_found} -> false
-    end
-  end
-
-  defp do_run(id, kind, action) do
-    case run(id, kind, action) do
+  defp do_run(id, kind, action, notes) do
+    case run(id, kind, action, notes) do
       :ok -> :ok
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -119,8 +121,9 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
     {:error, reason}
   end
 
-  defp run(id, kind, action) do
+  defp run(id, kind, action, notes) do
     with {:ok, event} <- load_event(id, kind) do
+      event = ExchangeNotes.put(event, notes)
       action_atom = String.to_existing_atom(action)
       current = current_event_map(event)
       baseline = LastNotifiedState.to_event(event.last_notified_state, current)
@@ -130,8 +133,10 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
         # The baseline advances only once the notification is enqueued: a
         # failed enqueue rolls the transaction back, so the retry diffs
         # against the same baseline and announces the change after all.
-        with {:ok, sequence} <- dispatch(event, summary) do
-          persist_new_baseline(event, current, sequence)
+        case dispatch(event, summary) do
+          {:ok, sequence} -> persist_new_baseline(event, current, sequence)
+          :none_charged -> :ok
+          {:error, reason} -> {:error, reason}
         end
       else
         log_noop(event, action_atom)
@@ -197,21 +202,34 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
   # Sent above the revision the guest holds for the entry: the event's own,
   # or the one recorded for it when higher, as after a write to the whole
   # series, which brings the row back at revision 0. Answers that revision.
+  #
+  # Only the addresses the organiser was charged for reach it: anyone a sync
+  # added since the update was asked for was never charged, and nothing is
+  # charged here, where the owner can no longer be told of a refusal. When
+  # that leaves nobody of those it was for, `:none_charged`: nothing is sent
+  # and the baseline stays, so the next notice the organiser asks for, which
+  # charges them, announces this change too.
   defp dispatch(event, %ChangeSummary{retained_attendees: retained}) do
     ical_uid = SeriesIdentity.entry_uid(event)
     held = max(event.ical_sequence, SeriesEntries.sent_sequence(event, ical_uid) || 0)
     {method, sequence} = IcalMethod.for(:event_updated, current_sequence: held)
 
-    excluded = Recipients.excluded(event, user_id_for(event))
+    owner_user_id = user_id_for(event)
+    excluded = Recipients.excluded(event, owner_user_id)
 
-    recipient_emails =
+    addressed =
       retained
       |> Enum.reject(fn attendee -> Recipients.email(attendee) in excluded end)
       |> Enum.map(&Map.get(&1, :email))
       |> Enum.reject(&is_nil/1)
 
-    with :ok <- dispatch_to(recipient_emails, event, ical_uid, method, sequence) do
-      {:ok, sequence}
+    case Charges.charged(addressed, event, owner_user_id) do
+      [] when addressed != [] ->
+        :none_charged
+
+      recipient_emails ->
+        with :ok <- dispatch_to(recipient_emails, event, ical_uid, method, sequence),
+             do: {:ok, sequence}
     end
   end
 
@@ -229,7 +247,9 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
   end
 
   defp schedule(recipient_emails, event, ical_uid, method, sequence) do
-    EmailScheduler.schedule_event_update_notification(%{
+    event
+    |> announced_notes()
+    |> Map.merge(%{
       user_id: user_id_for(event),
       event_uid: event.uid,
       ical_uid: ical_uid,
@@ -247,6 +267,12 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.Worker do
       method: method,
       sequence: sequence
     })
+    |> EmailScheduler.schedule_event_update_notification()
+  end
+
+  # The cached event the email is written from lacks them (`ExchangeNotes`).
+  defp announced_notes(event) do
+    if ExchangeNotes.exchange?(event), do: %{event_description: event.description}, else: %{}
   end
 
   defp user_id_for(%{organizer_user_id: id}) when is_integer(id), do: id

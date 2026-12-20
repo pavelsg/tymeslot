@@ -7,6 +7,7 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
 
   @moduletag :infrastructure
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Mox
   import Tymeslot.ConfigTestHelpers
@@ -37,8 +38,8 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
 
   setup do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: ObservedDestination,
+      custom_sender_enabled: true,
+      custom_sender_destination_module: ObservedDestination,
       preflight_test_owner: self()
     )
 

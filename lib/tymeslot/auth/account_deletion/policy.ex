@@ -13,7 +13,9 @@ defmodule Tymeslot.Auth.AccountDeletion.Policy do
   a hot path.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Profiles
+  alias Tymeslot.Utils.TextLength
 
   @feedback_reasons ~w(too_expensive missing_features hard_to_use switched_tool no_longer_needed technical_problems other)
   @comment_max_length 500
@@ -21,7 +23,7 @@ defmodule Tymeslot.Auth.AccountDeletion.Policy do
   @doc "Days between a deletion request and the deletion."
   @spec grace_days() :: non_neg_integer()
   def grace_days do
-    case Application.get_env(:tymeslot, :account_deletion_grace_days, 0) do
+    case AppEnv.get_env(:tymeslot, :account_deletion_grace_days, 0) do
       days when is_integer(days) and days > 0 -> days
       _zero_or_invalid -> 0
     end
@@ -64,7 +66,7 @@ defmodule Tymeslot.Auth.AccountDeletion.Policy do
   @doc "Whether the deletion dialog asks for exit feedback."
   @spec collect_feedback?() :: boolean()
   def collect_feedback?,
-    do: Application.get_env(:tymeslot, :collect_deletion_feedback, false) == true
+    do: AppEnv.get_env(:tymeslot, :collect_deletion_feedback, false) == true
 
   @doc "The reasons the dialog offers, as stored values."
   @spec feedback_reasons() :: [String.t()]
@@ -107,7 +109,7 @@ defmodule Tymeslot.Auth.AccountDeletion.Policy do
       comment
       |> String.replace("\x00", "")
       |> String.trim()
-      |> String.slice(0, @comment_max_length)
+      |> TextLength.cut(@comment_max_length)
 
     if trimmed == "", do: nil, else: trimmed
   end

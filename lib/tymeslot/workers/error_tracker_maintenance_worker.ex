@@ -1,8 +1,9 @@
 defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorker do
   @moduledoc """
-  Daily housekeeping for ErrorTracker, which runs storage-only: there is no
-  dashboard, so nobody resolves an error by hand, and without this job every
-  error would stay unresolved and every occurrence would be kept forever.
+  Daily housekeeping for ErrorTracker. An admin can resolve an error by hand
+  on the errors dashboard (`/admin/errors`), but nothing requires it, and
+  without this job an error nobody resolves would stay unresolved and every
+  occurrence would be kept forever.
 
   Each run, with `window` being `:error_tracking_resolve_after_days`:
 
@@ -54,6 +55,7 @@ defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorker do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.ErrorTracking.ErrorTrackingQueries
   alias Tymeslot.Infrastructure.ErrorTracking.ReasonScrubber
 
@@ -91,7 +93,9 @@ defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorker do
   def perform(_job) do
     # Read at run time rather than compiled in, so `config/runtime.exs` can
     # tune them without a rebuild.
-    resolve_after_days = Application.get_env(:tymeslot, :error_tracking_resolve_after_days, 30)
+    resolve_after_days =
+      AppEnv.get_env(:tymeslot, :error_tracking_resolve_after_days, 30)
+
     cutoff = DateTime.add(DateTime.utc_now(), -resolve_after_days, :day)
 
     resolved = ErrorTrackingQueries.resolve_last_seen_before(cutoff)
@@ -100,8 +104,8 @@ defmodule Tymeslot.Workers.ErrorTrackerMaintenanceWorker do
     trimmed =
       ErrorTrackingQueries.trim_unresolved_occurrences(
         cutoff,
-        Application.get_env(:tymeslot, :error_tracking_occurrences_kept, 50),
-        Application.get_env(:tymeslot, :error_tracking_occurrences_max, 1_000)
+        AppEnv.get_env(:tymeslot, :error_tracking_occurrences_kept, 50),
+        AppEnv.get_env(:tymeslot, :error_tracking_occurrences_max, 1_000)
       )
 
     remasked =

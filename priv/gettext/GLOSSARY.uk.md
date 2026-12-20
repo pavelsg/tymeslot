@@ -88,6 +88,7 @@ Instructions and prompts take the **2nd-person-plural imperative** (`Вибер�
 | payment | **платіж** / **оплата** |
 | payment receipt | **квитанція про оплату** |
 | refund | **повернення коштів** |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **платіжна система** |
 | video call / video meeting | **відеозустріч** |
 | Video Integration | **Інтеграція відеозв'язку** (not `Інтеграція відео`) |
 | location | **місце** |
@@ -102,6 +103,15 @@ Instructions and prompts take the **2nd-person-plural imperative** (`Вибер�
 | staff | **працівники** |
 | Agenda (calendar view) | **Розклад** |
 | Weekly Schedule (availability) | **Тижневий розклад** |
+| **bookable times** (the hatched layer on the organiser's calendar) | **час для бронювання**; the short band label *Bookable* → **Можна забронювати**. Never `доступний час` (that is *availability*) or `вільний час` (the opposite of *busy*) |
+| **open for booking** (opening extra time for a meeting type) | **відкрити для бронювання** / **відкрито для бронювання**; *Just this once* → **Лише цього разу**, *Every week* → **Щотижня** |
+| **treat as busy / free** (a local setting on a read-only all-day event) | **для бронювань вважається зайнятим / вільним**; the label *Treat as* before the Busy/Free choice → **Для бронювань** |
+| **Layers** (calendar rail heading) | **Шари** |
+| **block this time** / **Blocked** | **заблокувати цей час** / **Заблоковано** |
+| **Request** (pill on a calendar block) / **booking request** | **Запит** / **запит на бронювання**; the *Expired* pill → **Протерміновано** |
+| **tell guests** (notify guests of a change to an event) | **повідомити гостей** **[DECIDED]**: *Tell guests* → **Повідомити гостей**, *Delete and tell guests* → **Видалити й повідомити гостей**; the update that is sent is **повідомлення про зміни** (*Guests will get an update* → **Гості отримають повідомлення про зміни**). *tell* is **повідомити**, keeping `сповістити` / `сповіщення` for English *notify* / *notification*; never `оновлення` for the message itself (that reads as a software update or a refresh) |
+| **Tymeslot meeting** (a booked meeting sent from the calendar, as opposed to a plain calendar event) | **зустріч Tymeslot** **[DECIDED]**: *Send as a Tymeslot meeting* → **Надіслати як зустріч Tymeslot**. Always **зустріч**, never **подія**; a plain calendar event stays **подія** |
+| **Syncing** (a calendar write not yet confirmed by the provider) | **Синхронізація** as the status label or tooltip; in a sentence **триває синхронізація** (*Syncing with your calendar* → **Триває синхронізація з вашим календарем**) |
 | translation (noun; booking-page languages) | **переклад** (pl. **переклади**); *%{language} translations* → **Переклади: %{language}**, *Your %{language} translations* → **Ваші переклади (%{language})**: `%{language}` is filled with the language's own name and can't be declined |
 | translate | **перекласти** / **перекладати**; *%{translated}/%{total} translated* → **Перекладено %{translated}/%{total}** |
 | original language (the language the host writes their texts in) | **мова оригіналу**; *in %{language}* → **мовою оригіналу (%{language})**; the original text is **оригінал** (*в оригіналі*), and the badge beside that language reads **оригінал** |
@@ -111,6 +121,16 @@ Instructions and prompts take the **2nd-person-plural imperative** (`Вибер�
 | Missing (a text not translated yet) | **Бракує** as the status pill; attributive **відсутній** (*Лише відсутні або застарілі*) |
 | Translated (status) | **Перекладено** |
 | Review (the link to a language's review page) | **Перевірити** |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | uk |
+|---|---|
+| session (one meeting within a booking series) | **сесія** (`Сесія %{position} з %{count}`, `Керувати всіма сесіями`); this is the product term for a session of a booking series, separate from the marketing uses listed under *Sessions, lessons, no-shows* |
+| series (a booking series) | **серія** (`Нова серія`) |
+| recurring bookings (the Pro feature that lets a booker book a series) | **регулярні бронювання** (`Регулярні бронювання`, `Групові та регулярні бронювання`). Never `повторювані бронювання`: `повторюваний` also reads as *duplicate* (`повторювані нагадування`, `повторюваних ключів`). A recurring *calendar event* (an event with a recurrence rule, synced from or edited in a calendar) is a different concept and stays **повторювана подія**; do not carry the booking term over to it |
 
 ### Booking pages (a host's extra pages)
 
@@ -122,6 +142,20 @@ A host has one **main page** at `/<username>` and may add extra **booking pages*
 | main page (the host's own page at `/<username>`, as opposed to their extra booking pages) | **головна сторінка** (always with the qualifier; never the bare word for *home page*) |
 | draft (a booking page not public yet because it lists no meeting type) | **чернетка** (same word as the poll draft) |
 | address (the URL path of a page, `/<username>/<page>`) | **адреса** Ніколи `URL` чи `шлях`; адреса електронної пошти й адреса місця проведення є іншими поняттями зі своїм перекладом |
+
+### Bot protection, security checks and the site owner
+
+An admin chooses which **bot check** protects the public forms: ALTCHA (a proof-of-work check the instance issues and verifies itself) or Google reCAPTCHA. The admin dashboard names it plainly; what visitors see in error messages is deliberately neutral and never mentions bots. Marketing copy speaks of **spam**. Keep the three registers apart.
+
+| English | Ukrainian |
+|---|---|
+| **bot check** (the check itself, as an admin chooses it: *Bot check*, *the bot check chosen above*, *choose another bot check*, *the optional bot check is issued and verified by your own server*) | **перевірка на ботів** **[DECIDED]**; a bare *check* that refers back to it is **перевірка** (`Яка перевірка захищає форми…`). Never `капча` as a common noun, never `антибот` |
+| **bot protection** (the feature and its toggles: *Bot protection*, *Bot protection on signup*, *Bot protection on booking forms turned on/off*) | **захист від ботів** **[DECIDED]**: `Захист від ботів у формах бронювання увімкнено`. *on signup* → **під час реєстрації**, never `при реєстрації` |
+| **security verification** / **security check** (the neutral wording visitors see in error messages) | **перевірка безпеки** **[DECIDED]**, one term for both English words: `перевірка` covers *verification* and *check* alike, and `верифікація` would be a needless loan. *Security verification failed* → **Не вдалося пройти перевірку безпеки**. Keep these messages as neutral as the English: no bots, no spam |
+| **spam** / **protected against spam** / **spam check** (marketing copy) | **спам** / **захищає від спаму** / **антиспамова перевірка**, only where the English says *spam*; never a stand-in for *bot check*. The mail folder is **папка «Спам»** |
+| **proof-of-work check** (how ALTCHA works) | **перевірка обчисленням** **[DECIDED]** (`перевірка обчисленням (ALTCHA)`). Admin help text may add the technical term once in brackets, `(proof-of-work)`; marketing copy never does |
+| **site owner** (whoever runs the Tymeslot instance or the website the page is on: *Please let the site owner know.*) | **власник сайту** **[DECIDED]** (`Повідомте про це власника сайту.`). Never **організатор** (the host of a meeting) and never **адміністратор** (a Tymeslot role) |
+| ALTCHA, reCAPTCHA | verbatim (§5) |
 
 ### Sessions, lessons, no-shows, deposits and other marketing terms
 
@@ -289,9 +323,9 @@ Never `режим` for a calendar view (it means *mode* and is used for other th
 
 ### `+%{count} more`
 
-**`ще %{count}`** in all four catalogues that carry it (`dashboard_home`,
-`dashboard_calendar`, `dashboard_calendar_events`, `marketing_home`). `ще` already means
-"more"; the leading `+` was English-idiom noise.
+**`ще %{count}`** in both catalogues that carry it (`dashboard_home` and
+SaaS's `marketing_home`). `ще` already means "more"; the leading `+` was
+English-idiom noise.
 
 ---
 
@@ -344,7 +378,7 @@ For the **adjectival** sense (`Default` as an option name or badge), use **`Ст
 
 ## 5. DO NOT TRANSLATE: keep verbatim
 
-**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google, Google Calendar,
+**Tymeslot**, Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA, Google, Google Calendar,
 Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail,
 Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth,
 OIDC, SSO, SLA, DPA, Oban, UTM, Cloudron, Quill, Rhythm, Docker, PostgreSQL, Railway, AGPLv3.

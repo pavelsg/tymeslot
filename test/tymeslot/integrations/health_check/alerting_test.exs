@@ -1,7 +1,5 @@
 defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
-  # async: false: `capture_admin_alerts` and the threshold overrides swap
-  # global application config.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :integrations
@@ -10,28 +8,36 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
 
   import Mox
   import Tymeslot.AdminAlertsCaptureHelpers
+
+  import Tymeslot.AvailabilityTestHelpers,
+    only: [create_bookable_profile: 0, next_bookable_weekday: 0]
+
   import Tymeslot.Test.ClockHelpers
   import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
   import Tymeslot.WorkerTestHelpers, only: [insert_unhealthy_health_row: 4]
 
   alias Tymeslot.Application, as: TymeslotApplication
+  alias Tymeslot.Availability
+  alias Tymeslot.Availability.Offer
   alias Tymeslot.Bookings.CalendarCheck
+  alias Tymeslot.CalendarMock
   alias Tymeslot.Infrastructure.AdminAlerts.AlertTypes
   alias Tymeslot.Infrastructure.AdminAlerts.PIIScrubber
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.HealthCheck.Alerting
   alias Tymeslot.Integrations.HealthCheck.AvailabilityRefusalSchema
+  alias Tymeslot.Profiles
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.DataRetentionWorker
   alias Tymeslot.Workers.IntegrationAutoPauseWorker
   alias Tymeslot.Workers.IntegrationHealthAlertWorker
 
   setup :verify_on_exit!
-  setup :capture_admin_alerts
+  setup :capture_scoped_admin_alerts
 
   setup do
-    setup_config(:tymeslot, :integration_health_alerting,
+    with_scoped_config(:tymeslot, :integration_health_alerting,
       window_hours: 1,
       refusals_per_user: 5,
       affected_users_threshold: 1,
@@ -73,8 +79,50 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
     end
   end
 
+  describe "which unreadable-calendar reads count as refusals" do
+    setup do
+      TestMocks.setup_all_mocks()
+
+      stub(CalendarMock, :get_events_for_range_fresh, fn _user_id, _start, _end ->
+        {:error, :all_calendars_unavailable}
+      end)
+
+      %{user: user, profile: profile} = create_bookable_profile()
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
+
+      %{user: user, profile: profile, meeting_type: meeting_type, date: next_bookable_weekday()}
+    end
+
+    test "a guest's booking page offered nothing is counted", ctx do
+      request = %{
+        profile: ctx.profile,
+        user_timezone: Profiles.timezone(ctx.profile),
+        meeting_type: ctx.meeting_type
+      }
+
+      assert {:error, :all_calendars_unavailable} =
+               Offer.slots_for_date(request, Date.to_iso8601(ctx.date), 30)
+
+      assert [%{user_id: user_id, refusals: 1}] = Repo.all(AvailabilityRefusalSchema)
+      assert user_id == ctx.user.id
+    end
+
+    test "the organiser's own views of their offer turn no guest away, so are not counted",
+         ctx do
+      # The calendar's own reason: an earlier refusal (`:not_found` for a
+      # meeting type it could not find) would never read the calendar at all.
+      assert {:error, :all_calendars_unavailable} =
+               Availability.bookable_windows(ctx.user.id, ctx.meeting_type.id, ctx.date, ctx.date)
+
+      assert {:error, :calendar_unavailable} =
+               Availability.week_preview(ctx.profile, meeting_type: ctx.meeting_type)
+
+      assert Repo.all(AvailabilityRefusalSchema) == []
+    end
+  end
+
   describe "track_availability/2" do
-    test "records only the unreadable-calendar refusals and passes every result through",
+    test "records every failed read, whatever its reason, and passes every result through",
          %{user: user} do
       assert {:error, :some_calendars_unavailable} =
                Alerting.track_availability({:error, :some_calendars_unavailable}, user.id)
@@ -82,7 +130,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
       assert {:ok, []} = Alerting.track_availability({:ok, []}, user.id)
       assert {:error, :timeout} = Alerting.track_availability({:error, :timeout}, user.id)
 
-      assert [%{user_id: user_id, refusals: 1}] = Repo.all(AvailabilityRefusalSchema)
+      assert [%{user_id: user_id, refusals: 2}] = Repo.all(AvailabilityRefusalSchema)
       assert user_id == user.id
     end
 
@@ -120,6 +168,56 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
 
       assert :ok = Alerting.check_signal(:availability_refusals, at(hour, 1))
       refute_received {:send_alert, _type, _payload}
+    end
+
+    test "leaves out an organiser flagged for reconnection in the window, even once reconnected",
+         %{user: user, hour: hour} do
+      [integration] = flag_integrations(user, 1, at(hour, 0))
+      CalendarIntegrationQueries.clear_reauth_flag(integration)
+      insert_refusals(user, hour, 6)
+
+      assert :ok = Alerting.check_signal(:availability_refusals, at(hour, 1))
+      refute_received {:send_alert, _type, _payload}
+    end
+
+    test "leaves out an organiser still awaiting a reconnection asked for before the window",
+         %{user: user, hour: hour} do
+      flag_integrations(user, 1, DateTime.add(hour, -5, :hour))
+      insert_refusals(user, hour, 6)
+
+      assert :ok = Alerting.check_signal(:availability_refusals, at(hour, 1))
+      refute_received {:send_alert, _type, _payload}
+    end
+
+    # Deactivating keeps the flag, but an inactive calendar is never read.
+    test "counts an organiser whose calendar awaiting reconnection has been deactivated",
+         %{user: user, hour: hour} do
+      flag_integrations(user, 1, DateTime.add(hour, -5, :hour), is_active: false)
+      insert_refusals(user, hour, 6)
+
+      assert :alerted = Alerting.check_signal(:availability_refusals, at(hour, 1))
+      assert_received {:send_alert, :integration_health_failure, %{affected_user_ids: [user_id]}}
+      assert user_id == user.id
+    end
+
+    test "leaves out an organiser whose calendar was flagged in the window, then deactivated",
+         %{user: user, hour: hour} do
+      flag_integrations(user, 1, at(hour, 0), is_active: false)
+      insert_refusals(user, hour, 6)
+
+      assert :ok = Alerting.check_signal(:availability_refusals, at(hour, 1))
+      refute_received {:send_alert, _type, _payload}
+    end
+
+    test "counts an organiser reconnected before the window whose calendar fails again",
+         %{user: user, hour: hour} do
+      [integration] = flag_integrations(user, 1, DateTime.add(hour, -5, :hour))
+      CalendarIntegrationQueries.clear_reauth_flag(integration)
+      insert_refusals(user, hour, 6)
+
+      assert :alerted = Alerting.check_signal(:availability_refusals, at(hour, 1))
+      assert_received {:send_alert, :integration_health_failure, %{affected_user_ids: [user_id]}}
+      assert user_id == user.id
     end
   end
 
@@ -414,7 +512,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
   describe "recover_after configuration" do
     test "is refused below one window, rather than reading every quiet hour as a recovery" do
       for windows <- [0, -1, nil] do
-        with_config(:tymeslot, :integration_health_alerting, recover_after: windows)
+        with_scoped_config(:tymeslot, :integration_health_alerting, recover_after: windows)
 
         assert_raise ArgumentError, ~r/recover_after/, fn -> Alerting.validate_config!() end
       end
@@ -423,7 +521,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
     # The check runs at boot: a bad value stops the application starting,
     # instead of raising inside every hourly alert run.
     test "a value below one window stops the application starting" do
-      with_config(:tymeslot, :integration_health_alerting, recover_after: 0)
+      with_scoped_config(:tymeslot, :integration_health_alerting, recover_after: 0)
 
       assert_raise ArgumentError, ~r/recover_after/, fn ->
         TymeslotApplication.start(:normal, [])
@@ -431,7 +529,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
     end
 
     test "accepts a single quiet window", %{hour: hour} do
-      with_config(:tymeslot, :integration_health_alerting,
+      with_scoped_config(:tymeslot, :integration_health_alerting,
         window_hours: 1,
         reauth_flags_threshold: 3,
         recover_after: 1
@@ -444,7 +542,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
 
   describe "IntegrationHealthAlertWorker" do
     test "a signal whose check raises does not stop the others", %{user: user, hour: hour} do
-      setup_config(:tymeslot, :integration_health_alerting,
+      with_scoped_config(:tymeslot, :integration_health_alerting,
         refusals_per_user: :not_a_number,
         reauth_flags_threshold: 3
       )
@@ -489,7 +587,7 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
     end
 
     test "a run pausing fewer than the threshold raises nothing", %{user: user} do
-      setup_config(:tymeslot, :integration_health_alerting, auto_pause_threshold: 2)
+      with_scoped_config(:tymeslot, :integration_health_alerting, auto_pause_threshold: 2)
       calendar = insert(:calendar_integration, user: user)
 
       insert_unhealthy_health_row(user, :calendar, calendar.id,
@@ -530,14 +628,14 @@ defmodule Tymeslot.Integrations.HealthCheck.AlertingTest do
     })
   end
 
-  defp flag_integrations(user, count, flagged_at) do
+  defp flag_integrations(user, count, flagged_at, attrs \\ []) do
     freeze_clock(flagged_at)
 
     integrations =
       for _n <- 1..count do
         {:ok, flagged, true} =
           :calendar_integration
-          |> insert(user: user)
+          |> insert([user: user] ++ attrs)
           |> CalendarIntegrationQueries.flag_needs_reauth("Token revoked")
 
         flagged

@@ -6,11 +6,12 @@ defmodule Tymeslot.Notifications.ContentBuilderTest do
   @moduletag :notifications
 
   import Tymeslot.Factory
+  import Tymeslot.Test.AppUrl
 
   alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.EmailSending.Sender
   alias Tymeslot.Integrations.Calendar.ICalBuilder.LineFolder
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
   alias Tymeslot.Notifications.ContentBuilder
 
   describe "build_appointment_details/1" do
@@ -30,7 +31,7 @@ defmodule Tymeslot.Notifications.ContentBuilderTest do
       owner = insert(:user)
 
       sender = %Sender{
-        kind: :user_smtp,
+        kind: :custom_sender,
         owner_id: owner.id,
         settings_id: 42,
         revision: 3,
@@ -77,7 +78,7 @@ defmodule Tymeslot.Notifications.ContentBuilderTest do
         ContentBuilder.build_appointment_details(build(:meeting, organizer_user_id: user.id))
 
       assert details.organizer_avatar_url ==
-               "http://localhost:4002/uploads/avatars/#{profile.id}/photo.png"
+               "#{app_url()}/uploads/avatars/#{profile.id}/photo.png"
     end
 
     test "is nil, not a generated data URI, when the organiser has no uploaded avatar" do

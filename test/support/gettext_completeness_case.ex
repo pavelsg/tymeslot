@@ -27,7 +27,14 @@ defmodule Tymeslot.GettextCompletenessCase do
       that can drift from the source, or a sign the msgid is a key rather than text.
     * **No key-style msgids**: a msgid such as `"meeting_confirmed"` renders verbatim
       wherever a translation is missing, English included. Write the English text.
-    * **Completeness**: no empty `msgstr` in any locale other than the default.
+    * **Completeness**: no empty `msgstr` in any locale other than the default. A
+      booking-only locale (offered on booking pages but not in the dashboard) is held to
+      this in the `:booking_only_domains` only, the domains a guest can see; its other
+      catalogues must exist but may stay empty, and those strings fall back to English.
+      Every other gate applies to it in full, and its findings read
+      `nl (booking-only)/domain: ...`. A partial locale (an admin locale the caller
+      offers on only some of the app's surfaces) is held to it in the domains the
+      caller names for it, the same way, and its findings read `xx (partial)/...`.
     * **No fuzzy entries**: gettext *serves* a fuzzy translation rather than falling
       back to the msgid, so a stale fuzzy msgstr ships as though it were correct.
     * **Placeholders**: a translation carries exactly its msgid's placeholders (a plural
@@ -36,6 +43,8 @@ defmodule Tymeslot.GettextCompletenessCase do
       in production; a dropped one silently loses the value it carried.
     * **Plural forms**: every plural entry carries exactly as many msgstrs as its
       catalogue's `nplurals`.
+    * **Typography**: no French msgstr writes an elision with the ASCII apostrophe;
+      the French glossary requires ’ (U+2019), and a mix of both shows on one page.
     * **Catalogue size**: no domain holds more than `:max_msgids` messages (default
       200). Catalogues are kept small on purpose, so a change to one area of the app
       means reading one small file; a domain past the limit should be split by area.
@@ -52,6 +61,15 @@ defmodule Tymeslot.GettextCompletenessCase do
 
         @moduletag :utils
       end
+
+  `:booking_only_domains` (a list, evaluated in the calling module) brings the
+  booking-only locales into scope; without it only the admin locales are checked, as
+  in a repository whose catalogues no guest reads. Core passes
+  `TymeslotWeb.Gettext.Audience.guest_domains()`.
+
+  `:partial_locales` (a map from admin locale to the domains it must translate,
+  evaluated in the calling module like `:booking_only_domains`) relaxes completeness
+  for those locales alone.
 
   `:moduletag` is deliberately not an option here: it must appear literally in the
   calling module's own body (as above) so `CredoChecks.TestModuleTagRequired` can see it;
@@ -70,6 +88,8 @@ defmodule Tymeslot.GettextCompletenessCase do
 
     async = Keyword.fetch!(opts, :async)
     max_msgids = Keyword.get(opts, :max_msgids, @default_max_msgids)
+    booking_only_domains = Keyword.get(opts, :booking_only_domains)
+    partial_locales = Keyword.get(opts, :partial_locales, Macro.escape(%{}))
 
     {empty_domains, _bindings} =
       Code.eval_quoted(Keyword.get(opts, :empty_domains, []), [], __CALLER__)
@@ -112,7 +132,7 @@ defmodule Tymeslot.GettextCompletenessCase do
               refute template_keys == [], "#{domain}.pot has no messages"
             end
 
-            for locale <- Locales.supported_codes() do
+            for locale <- Catalogue.locales(catalogues) do
               {missing, extra} = Catalogue.template_drift(catalogues, locale, domain)
 
               assert missing == [], """
@@ -137,19 +157,32 @@ defmodule Tymeslot.GettextCompletenessCase do
       use ExUnit.Case, async: unquote(async)
 
       alias Tymeslot.GettextCompletenessCase.Catalogue
-      alias Tymeslot.Locales
 
       @gettext_path unquote(gettext_path)
+      @booking_only_domains unquote(booking_only_domains)
+      @partial_locales unquote(partial_locales)
       @domains unquote(domains)
       @max_msgids unquote(max_msgids)
 
       setup_all do
-        %{catalogues: Catalogue.load(@gettext_path, @domains)}
+        %{
+          catalogues:
+            Catalogue.load(@gettext_path, @domains,
+              booking_only_domains: @booking_only_domains,
+              partial_locales: @partial_locales
+            )
+        }
       end
 
       describe "structure" do
         test "every supported locale has a .po for every domain", %{catalogues: catalogues} do
           assert Catalogue.missing_catalogues(catalogues) == []
+        end
+
+        test "every booking-only and partial-locale domain has a template", %{
+          catalogues: catalogues
+        } do
+          assert Catalogue.unknown_required_domains(catalogues) == []
         end
 
         test "every .po has valid headers", %{catalogues: catalogues} do
@@ -206,7 +239,9 @@ defmodule Tymeslot.GettextCompletenessCase do
 
           Every locale in `config :tymeslot, :locales` must be fully translated: it is
           offered in the language switcher, so an empty msgstr ships English to a user who
-          asked for another language.
+          asked for another language. A `booking_only:` locale must be fully translated in
+          the guest domains only, and a partial locale in the domains named for it, so no
+          other domain is listed for either.
 
           #{Catalogue.format_list(gaps)}
           """
@@ -238,6 +273,16 @@ defmodule Tymeslot.GettextCompletenessCase do
           Translations whose placeholders differ from their msgid's. An unknown one raises
           at render time, in that locale only; a dropped one loses the value it carried:
           #{Catalogue.format_list(mismatched)}
+          """
+        end
+
+        test "French translations use the typographic apostrophe", %{catalogues: catalogues} do
+          ascii = Catalogue.ascii_apostrophes(catalogues)
+
+          assert ascii == [], """
+          French msgstrs with an ASCII apostrophe between letters. The French glossary
+          requires ’ (U+2019): write l’organisateur, not l'organisateur.
+          #{Catalogue.format_list(ascii)}
           """
         end
 

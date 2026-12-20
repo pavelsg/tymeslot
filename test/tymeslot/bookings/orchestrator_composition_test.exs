@@ -19,7 +19,7 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
   coverage blind spot.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :bookings
@@ -35,13 +35,14 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.CalendarEventWorker
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.VideoRoomWorker
 
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       telegram_notifications_allowed: true,
       telegram_shared_bot: false
@@ -54,7 +55,9 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
       {:ok, []}
     end)
 
-    user = insert(:user, email: "organiser@example.com", name: "Organiser")
+    user =
+      insert(:user, email: "organiser-orchestrator-composition@example.com", name: "Organiser")
+
     profile = insert(:profile, user: user, timezone: "Europe/Berlin")
     # Booking composition is the subject here, so the host offers every hour
     # of every day and the schedule never refuses the bookings these tests make.
@@ -253,6 +256,227 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
     end
   end
 
+  describe "submit_booking/2 — telemetry" do
+    setup do
+      ref =
+        TelemetryCapture.attach([
+          [:tymeslot, :booking, :submit, :stop],
+          [:tymeslot, :booking, :submit, :exception],
+          [:tymeslot, :booking, :created]
+        ])
+
+      %{ref: ref}
+    end
+
+    defp assert_submitted(ref, expected) do
+      assert_received {[:tymeslot, :booking, :submit, :stop], ^ref, %{duration: duration},
+                       metadata}
+
+      assert is_integer(duration)
+      assert Map.delete(metadata, :telemetry_span_context) == expected
+    end
+
+    test "a confirmed booking is a confirmed submission, counted as created", %{
+      user: user,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      assert {:ok, %{status: :confirmed}} =
+               Orchestrator.submit_booking(video_submit(user, meeting_type))
+
+      assert_submitted(ref, %{submission: :new, outcome: :confirmed, reason: :none})
+
+      assert_received {[:tymeslot, :booking, :created], ^ref, %{count: 1},
+                       %{kind: :one_to_one, gate: :none}}
+    end
+
+    test "a booking held for the host's approval awaits it", %{user: user, ref: ref} do
+      type = insert(:meeting_type, user: user, duration_minutes: 30, requires_approval: true)
+
+      assert {:ok, %{status: :awaiting_approval}} =
+               Orchestrator.submit_booking(video_submit(user, type))
+
+      assert_submitted(ref, %{submission: :new, outcome: :awaiting_approval, reason: :none})
+
+      assert_received {[:tymeslot, :booking, :created], ^ref, %{count: 1},
+                       %{kind: :one_to_one, gate: :approval}}
+    end
+
+    test "a booking held for the booker's email awaits it and is not yet created", %{
+      user: user,
+      ref: ref
+    } do
+      type =
+        insert(:meeting_type, user: user, duration_minutes: 30, requires_email_verification: true)
+
+      assert {:ok, %{status: :awaiting_verification}} =
+               Orchestrator.submit_booking(video_submit(user, type))
+
+      assert_submitted(ref, %{submission: :new, outcome: :awaiting_verification, reason: :none})
+      refute_received {[:tymeslot, :booking, :created], ^ref, _measurements, _metadata}
+    end
+
+    test "an inactive meeting type is a refused submission", %{user: user, ref: ref} do
+      inactive = insert(:meeting_type, user: user, duration_minutes: 30, is_active: false)
+
+      assert {:error, :meeting_type_inactive} =
+               Orchestrator.submit_booking(video_submit(user, inactive))
+
+      assert_submitted(ref, %{submission: :new, outcome: :refused, reason: :meeting_type_inactive})
+
+      refute_received {[:tymeslot, :booking, :created], ^ref, _measurements, _metadata}
+    end
+
+    test "a refusal that carries a number is tagged by its name alone", %{
+      user: user,
+      schedule: schedule,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      Repo.update!(Changeset.change(schedule, advance_booking_days: 30))
+
+      submit = video_submit(user, meeting_type)
+
+      submit =
+        put_in(submit.meeting_params.date, Date.add(Date.utc_today(), 800))
+
+      assert {:error, {:too_far_ahead, 30}} = Orchestrator.submit_booking(submit)
+
+      assert_submitted(ref, %{submission: :new, outcome: :refused, reason: :too_far_ahead})
+    end
+
+    @tag :capture_log
+    test "an availability read that fails is a failed submission", %{
+      user: user,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      count_fresh_fetches(fn -> raise "provider adapter blew up" end)
+
+      assert {:error, :availability_unverifiable} =
+               Orchestrator.submit_booking(video_submit(user, meeting_type))
+
+      assert_submitted(ref, %{
+        submission: :new,
+        outcome: :failed,
+        reason: :availability_unverifiable
+      })
+    end
+
+    test "a reschedule is its own kind and creates nothing", %{
+      user: user,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      original = insert_future_meeting(user, meeting_type)
+
+      params = %{
+        form_data: %{},
+        meeting_params: %{
+          date: Date.to_iso8601(next_bookable_weekday(5)),
+          time: "14:00",
+          duration: "30min",
+          user_timezone: "Europe/Berlin"
+        }
+      }
+
+      assert {:ok, _updated} =
+               Orchestrator.submit_booking(params,
+                 is_rescheduling: true,
+                 reschedule_uid: original.uid,
+                 organizer_user_id: user.id
+               )
+
+      assert_submitted(ref, %{submission: :reschedule, outcome: :confirmed, reason: :none})
+      refute_received {[:tymeslot, :booking, :created], ^ref, _measurements, _metadata}
+    end
+
+    test "a reschedule of a meeting that does not exist is a refused reschedule", %{
+      user: user,
+      ref: ref
+    } do
+      assert {:error, :meeting_not_found} =
+               Orchestrator.submit_booking(%{form_data: %{}, meeting_params: %{}},
+                 is_rescheduling: true,
+                 reschedule_uid: "nope",
+                 organizer_user_id: user.id
+               )
+
+      assert_submitted(ref, %{
+        submission: :reschedule,
+        outcome: :refused,
+        reason: :meeting_not_found
+      })
+    end
+
+    test "a reschedule to a date that does not exist is a refused reschedule", %{
+      user: user,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      original = insert_future_meeting(user, meeting_type)
+
+      params = %{
+        form_data: %{},
+        meeting_params: %{
+          date: "2027-02-30",
+          time: "14:00",
+          duration: "30min",
+          user_timezone: "Europe/Berlin"
+        }
+      }
+
+      assert {:error, :invalid_datetime} =
+               Orchestrator.submit_booking(params,
+                 is_rescheduling: true,
+                 reschedule_uid: original.uid,
+                 organizer_user_id: user.id
+               )
+
+      assert_submitted(ref, %{
+        submission: :reschedule,
+        outcome: :refused,
+        reason: :invalid_datetime
+      })
+    end
+
+    # The span reports an exception with its own `kind` (`:error`, `:exit` or
+    # `:throw`), so what was submitted is still told apart beside it.
+    test "an exception in a submission reaches the caller, still tagged with what was submitted",
+         %{user: user, meeting_type: meeting_type, ref: ref} do
+      original = insert_future_meeting(user, meeting_type)
+
+      # A reschedule naming no new time cannot read one.
+      assert_raise KeyError, fn ->
+        Orchestrator.submit_booking(%{form_data: %{}, meeting_params: %{}},
+          is_rescheduling: true,
+          reschedule_uid: original.uid,
+          organizer_user_id: user.id
+        )
+      end
+
+      assert_received {[:tymeslot, :booking, :submit, :exception], ^ref, %{duration: _duration},
+                       %{submission: :reschedule, kind: :error, reason: {:badkey, :date, _params}}}
+
+      refute_received {[:tymeslot, :booking, :submit, :stop], ^ref, _measurements, _metadata}
+    end
+
+    test "a seat token takes the submission as a reschedule, whatever else is set", %{
+      user: user,
+      meeting_type: meeting_type,
+      ref: ref
+    } do
+      assert {:error, _reason} =
+               Orchestrator.submit_booking(video_submit(user, meeting_type),
+                 reschedule_seat_token: "not-a-token",
+                 organizer_user_id: user.id
+               )
+
+      assert_received {[:tymeslot, :booking, :submit, :stop], ^ref, _measurements, metadata}
+      assert %{submission: :reschedule, outcome: :refused} = metadata
+    end
+  end
+
   describe "get_meeting_for_reschedule/2" do
     test "returns the meeting when the organiser matches and policy allows it", %{user: user} do
       meeting = insert_future_meeting(user, nil)
@@ -268,7 +492,7 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
         insert(:meeting,
           uid: UUID.generate(),
           organizer_user_id: user.id,
-          organizer_email: "organiser@example.com",
+          organizer_email: "organiser-orchestrator-composition@example.com",
           status: :cancelled,
           start_time: future_datetime(3, :day),
           end_time: DateTime.add(future_datetime(3, :day), 30, :minute)
@@ -283,7 +507,12 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
     # the submit would then refuse.
     test "refuses an expired booking, as the reschedule submit does", %{user: user} do
       meeting = insert_future_meeting(user, nil)
-      {:ok, expired} = MeetingQueries.update_meeting_status(meeting, %{status: :expired})
+      # A lapsed approval request: `Approval` stamps the resolution.
+      {:ok, expired} =
+        MeetingQueries.update_meeting(meeting, %{
+          status: :expired,
+          approval_resolved_at: DateTime.utc_now(:second)
+        })
 
       assert {:error, {:not_reschedulable, :expired}} =
                Orchestrator.get_meeting_for_reschedule(expired.uid, user.id)
@@ -298,7 +527,7 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
     insert(:meeting,
       uid: UUID.generate(),
       organizer_user_id: user.id,
-      organizer_email: "organiser@example.com",
+      organizer_email: "organiser-orchestrator-composition@example.com",
       start_time: start_time,
       end_time: DateTime.add(start_time, 30, :minute),
       duration: 30,
@@ -312,7 +541,7 @@ defmodule Tymeslot.Bookings.OrchestratorCompositionTest do
     insert(:meeting,
       uid: UUID.generate(),
       organizer_user_id: user.id,
-      organizer_email: "organiser@example.com",
+      organizer_email: "organiser-orchestrator-composition@example.com",
       meeting_type_id: meeting_type.id,
       start_time: start_time,
       end_time: DateTime.add(start_time, 30, :minute),

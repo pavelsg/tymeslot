@@ -14,13 +14,16 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ProviderWritesTest do
   bare binary as a uid and files it in the wrong column.
   """
 
-  use Tymeslot.ExchangeCase, async: false
+  use Tymeslot.ExchangeCase, async: true
 
   @moduletag :integrations
   @moduletag :calendar
 
+  import ExUnit.CaptureLog
+
   alias Plug.Conn
   alias Req.Test, as: ReqTest
+  alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.Exchange.Provider
@@ -74,20 +77,19 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ProviderWritesTest do
     end
 
     test "update_event/3 addresses the item by id, with no change key" do
-      capture_body(response_envelope("UpdateItem"))
+      capture_body(update_response())
 
       assert :ok = Provider.update_event(config(), @created_item_id, event_data())
 
-      body = sent_body()
+      body = sent_update()
       assert body =~ "<m:UpdateItem"
       assert body =~ ~s(<t:ItemId Id="#{@created_item_id}"/>)
-      # Sending one would cost a `GetItem` before every write to keep it fresh,
-      # and buy a conflict check this caller cannot act on.
+      # Sending one would buy a conflict check this caller cannot act on.
       refute body =~ "ChangeKey"
     end
 
     test "update_event/3 clears a field the meeting no longer carries" do
-      capture_body(response_envelope("UpdateItem"))
+      capture_body(update_response())
 
       assert :ok =
                Provider.update_event(
@@ -99,7 +101,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ProviderWritesTest do
       # Omitting the field instead would leave the old room showing on a
       # rescheduled booking, and an empty `t:SetItemField` is a schema
       # violation, so a delete is the only way to say it.
-      assert sent_body() =~
+      assert sent_update() =~
                ~s(<t:DeleteItemField><t:FieldURI FieldURI="calendar:Location"/></t:DeleteItemField>)
     end
 
@@ -125,6 +127,58 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ProviderWritesTest do
       # mailbox always has a default calendar, so there is no configuration in
       # which an Exchange integration exists but cannot receive a booking.
       assert %{booking_folder_id: :calendar} = Provider.build_booking_client_config(integration())
+    end
+
+    test "build_booking_client_config/1 falls back to the login's main calendar" do
+      calendars = [
+        %CalendarEntry{id: "second-folder", name: "Second", selected: true},
+        %CalendarEntry{id: "own-cal", name: "Calendar", primary: true, selected: true}
+      ]
+
+      assert %{booking_folder_id: "own-cal"} =
+               Provider.build_booking_client_config(integration(%{calendar_list: calendars}))
+    end
+
+    # Bookings go into another person's calendar only where they were sent
+    # there: a meeting type naming it, or the calendar nominated for them.
+    test "build_booking_client_config/1 never falls back to another person's calendar" do
+      calendars = [
+        %CalendarEntry{
+          id: "alex-cal",
+          name: "Calendar",
+          selected: true,
+          owner_address: "alex@example.com"
+        },
+        %CalendarEntry{id: "own-cal", name: "Calendar", primary: true, selected: false}
+      ]
+
+      assert %{booking_folder_id: "own-cal"} =
+               Provider.build_booking_client_config(integration(%{calendar_list: calendars}))
+
+      assert %{booking_folder_id: :calendar} =
+               Provider.build_booking_client_config(
+                 integration(%{calendar_list: Enum.take(calendars, 1)})
+               )
+    end
+
+    # The login usually keeps its rights to a mailbox taken off the list, so
+    # a calendar still nominated for it (an archived or copied meeting type's)
+    # would put the booking in that person's diary.
+    test "build_booking_client_config/1 falls back to the main calendar when the nominated one is no longer listed" do
+      calendars = [%CalendarEntry{id: "own-cal", name: "Calendar", primary: true, selected: true}]
+
+      log =
+        capture_log(fn ->
+          assert %{booking_folder_id: "own-cal"} =
+                   Provider.build_booking_client_config(
+                     integration(%{
+                       calendar_list: calendars,
+                       default_booking_calendar_id: "alex-cal"
+                     })
+                   )
+        end)
+
+      assert log =~ "no longer listed"
     end
 
     test "build_booking_client_config/1 carries the integration the mapping is persisted against" do
@@ -175,6 +229,12 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.ProviderWritesTest do
   defp sent_body do
     assert_received {:request_body, body}
     body
+  end
+
+  # An update that carries notes first reads which form the item holds them in.
+  defp sent_update do
+    assert sent_body() =~ "<m:GetItem"
+    sent_body()
   end
 
   defp respond(conn, body) do

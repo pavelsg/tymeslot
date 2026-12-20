@@ -10,7 +10,7 @@ defmodule Tymeslot.Bookings.GroupSeatIntegrationsTest do
   against the HTTP client mock and asserts on what was posted.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :bookings
   @moduletag :webhooks
@@ -35,7 +35,7 @@ defmodule Tymeslot.Bookings.GroupSeatIntegrationsTest do
   setup :verify_on_exit!
 
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       telegram_notifications_allowed: true,
       telegram_shared_bot: false,
@@ -50,7 +50,12 @@ defmodule Tymeslot.Bookings.GroupSeatIntegrationsTest do
       {:ok, []}
     end)
 
-    user = insert(:user, email: "organizer@example.com", name: "Test Organizer")
+    user =
+      insert(:user,
+        email: "organizer-group-seat-integrations@example.com",
+        name: "Test Organizer"
+      )
+
     profile = insert(:profile, user: user, timezone: "America/New_York")
     open_schedule_for(profile)
 
@@ -260,6 +265,73 @@ defmodule Tymeslot.Bookings.GroupSeatIntegrationsTest do
 
       assert length(jobs(TelegramWorker, "meeting.cancelled")) == 2
       assert length(jobs(SlackWorker, "meeting.cancelled")) == 2
+    end
+  end
+
+  describe "a short outage at the receiver" do
+    # One cancelled 10-seat session is ten deliveries, as many as the failure
+    # limit. A single 503 each must not disable the webhook: the retries are
+    # what carry the events across the outage.
+    test "a 10-seat cancellation answered 503 once arrives in full on the retries", %{
+      user: user,
+      webhook: webhook,
+      params: params
+    } do
+      meeting_type =
+        insert(:meeting_type,
+          user: user,
+          duration_minutes: 30,
+          is_active: true,
+          max_participants: 10
+        )
+
+      params = %{params | meeting_type_id: meeting_type.id}
+
+      [{meeting, _first} | _rest] =
+        for n <- 1..10, do: book_seat!(params, "Booker #{n}", "booker-#{n}@example.com")
+
+      Repo.delete_all(Oban.Job)
+
+      assert {:ok, _cancelled} =
+               Cancel.execute(Repo.get!(MeetingSchema, meeting.id), caller: :organizer)
+
+      cancelled = jobs(WebhookWorker, "meeting.cancelled")
+      assert length(cancelled) == 10
+
+      expect(Tymeslot.HTTPClientMock, :post, 10, fn _url, _body, _headers, _opts ->
+        {:ok, %Req.Response{status: 503, body: "Service Unavailable"}}
+      end)
+
+      for job <- cancelled do
+        assert {:error, {:http_error, 503}} = WebhookWorker.perform(%{job | attempt: 1})
+      end
+
+      outage = Repo.get!(Webhooks.WebhookSchema, webhook.id)
+      assert outage.is_active
+      assert outage.last_status == "failed: HTTP 503"
+
+      test_pid = self()
+
+      expect(Tymeslot.HTTPClientMock, :post, 10, fn _url, body, _headers, _opts ->
+        send(test_pid, {:posted, Jason.decode!(body)})
+        {:ok, %Req.Response{status: 200, body: "ok"}}
+      end)
+
+      for job <- cancelled do
+        assert :ok = WebhookWorker.perform(%{job | attempt: 2})
+      end
+
+      emails =
+        for _job <- cancelled do
+          assert_received {:posted, payload}
+          payload["data"]["meeting"]["attendee"]["email"]
+        end
+
+      assert Enum.sort(emails) == Enum.sort(for n <- 1..10, do: "booker-#{n}@example.com")
+
+      recovered = Repo.get!(Webhooks.WebhookSchema, webhook.id)
+      assert recovered.is_active
+      assert recovered.failure_count == 0
     end
   end
 

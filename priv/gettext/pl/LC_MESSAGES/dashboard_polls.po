@@ -112,7 +112,7 @@ msgstr "Kopiuj link ankiety do schowka"
 msgid "Couldn't cancel this poll. Please try again."
 msgstr "Nie udało się anulować tej ankiety. Spróbuj ponownie."
 
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/confirm_slot_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Couldn't confirm this time. Please try again."
 msgstr "Nie udało się potwierdzić tego terminu. Spróbuj ponownie."
@@ -255,7 +255,7 @@ msgstr "Ta ankieta została anulowana. Głosowanie jest zamknięte."
 msgid "This time clashes with an event on your calendar"
 msgstr "Ten termin koliduje z wydarzeniem w twoim kalendarzu"
 
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/confirm_slot_modal.ex
 #, elixir-autogen, elixir-format
 msgid "This time is no longer free"
 msgstr "Ten termin nie jest już wolny"
@@ -381,7 +381,7 @@ msgstr "Zapisz zmiany"
 msgid "This time falls within your time off, so it can't be confirmed while that stays in place."
 msgstr "Ten termin przypada w czasie twojej nieobecności, więc nie można go potwierdzić, dopóki ta nieobecność obowiązuje."
 
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/confirm_slot_modal.ex
 #, elixir-autogen, elixir-format
 msgid "This time falls within your time off. Change or remove the time off to confirm it."
 msgstr "Ten termin przypada w czasie twojej nieobecności. Aby go potwierdzić, zmień lub usuń nieobecność."
@@ -742,13 +742,13 @@ msgstr "Głosowanie zakończone"
 
 #: lib/tymeslot_web/live/dashboard/polls/poll_results.ex
 #, elixir-autogen, elixir-format
-msgid "Voting closed %{deadline}"
-msgstr "Głosowanie zakończyło się: %{deadline}"
+msgid "Voting closed %{on_deadline}"
+msgstr "Głosowanie zakończyło się: %{on_deadline}"
 
 #: lib/tymeslot_web/live/dashboard/polls/poll_results.ex
 #, elixir-autogen, elixir-format
-msgid "Voting closes %{deadline}"
-msgstr "Głosowanie kończy się: %{deadline}"
+msgid "Voting closes %{on_deadline}"
+msgstr "Głosowanie kończy się: %{on_deadline}"
 
 #: lib/tymeslot_web/live/dashboard/polls/poll_results.ex
 #, elixir-autogen, elixir-format
@@ -788,12 +788,12 @@ msgstr[2] "Zagłosowało już %{count} gości. Ich odpowiedzi nadal tu widzisz, 
 msgid "Removed %{name} from the poll."
 msgstr "Usunięto %{name} z ankiety."
 
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/confirm_slot_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Nobody but you has joined this poll yet, so there is nobody to invite."
 msgstr "Poza tobą nikt jeszcze nie dołączył do tej ankiety, więc nie ma kogo zaprosić."
 
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/confirm_slot_modal.ex
 #, elixir-autogen, elixir-format
 msgid "This time has already begun."
 msgstr "Ten termin już się rozpoczął."
@@ -897,7 +897,7 @@ msgid "The draft “%{title}” will be removed. Nobody was invited to it, so no
 msgstr "Wersja robocza „%{title}” zostanie usunięta. Nikt nie został do niej zaproszony, więc nikt nie zostanie o tym powiadomiony. Tej operacji nie można cofnąć."
 
 #: lib/tymeslot_web/live/dashboard/polls/poll_form.ex
-#: lib/tymeslot_web/live/dashboard/polls/polls_component.ex
+#: lib/tymeslot_web/live/dashboard/polls/selected_poll.ex
 #, elixir-autogen, elixir-format
 msgid "This draft has already been published or deleted."
 msgstr "Ta wersja robocza została już opublikowana lub usunięta."
@@ -1021,3 +1021,23 @@ msgstr "Ta lokalizacja lub dostawca wideo nie jest już dostępny. Wybierz inną
 #, elixir-autogen, elixir-format
 msgid "Video call"
 msgstr "Rozmowa wideo"
+
+#: lib/tymeslot_web/live/dashboard/polls/leave_poll_editor_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Keep editing"
+msgstr "Kontynuuj edycję"
+
+#: lib/tymeslot_web/live/dashboard/polls/leave_poll_editor_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Leave without saving"
+msgstr "Wyjdź bez zapisywania"
+
+#: lib/tymeslot_web/live/dashboard/polls/leave_poll_editor_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Leave without saving?"
+msgstr "Wyjść bez zapisywania?"
+
+#: lib/tymeslot_web/live/dashboard/polls/leave_poll_editor_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Your changes to this poll are not saved yet. Leaving now discards them."
+msgstr "Zmiany w tej ankiecie nie zostały jeszcze zapisane. Jeśli teraz wyjdziesz, zostaną utracone."

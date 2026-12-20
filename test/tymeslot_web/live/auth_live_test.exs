@@ -1,5 +1,5 @@
 defmodule TymeslotWeb.AuthLiveTest do
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   @moduletag :auth
 
   alias Phoenix.Flash
@@ -10,6 +10,7 @@ defmodule TymeslotWeb.AuthLiveTest do
   alias Tymeslot.Security.FieldValidators.PasswordValidator
   alias Tymeslot.Security.{Password, RateLimiter, Token}
   import Ecto.Query, only: [from: 2]
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   describe "Login" do
@@ -62,10 +63,7 @@ defmodule TymeslotWeb.AuthLiveTest do
     setup do
       # The signup form only renders the terms checkbox and enforces the
       # "must be accepted" validation when legal agreements are enforced.
-      original = Application.get_env(:tymeslot, :enforce_legal_agreements)
-      Application.put_env(:tymeslot, :enforce_legal_agreements, true)
-      on_exit(fn -> Application.put_env(:tymeslot, :enforce_legal_agreements, original) end)
-      :ok
+      with_scoped_config(:tymeslot, :enforce_legal_agreements, true)
     end
 
     test "renders signup page", %{conn: conn} do
@@ -176,6 +174,27 @@ defmodule TymeslotWeb.AuthLiveTest do
       assert has_element?(view, "#signup-form input[name='user[email]'][required]")
       assert has_element?(view, "#signup-form input[name='user[password]'][required]")
       assert has_element?(view, "#signup-form input[name='user[terms_accepted]'][required]")
+    end
+
+    test "a throwaway address is refused as it is typed and on submit", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/auth/signup")
+
+      form =
+        form(view, "#signup-form", %{
+          "user" => %{
+            "email" => "someone@mailinator.com",
+            "password" => "ValidPassword123!",
+            "terms_accepted" => "true"
+          }
+        })
+
+      assert view
+             |> element("#signup-form input[name='user[email]']")
+             |> render_change(%{"user" => %{"email" => "someone@mailinator.com"}}) =~
+               "Please use a permanent email address."
+
+      assert render_submit(form) =~ "Please use a permanent email address."
+      refute Auth.get_user_by_email("someone@mailinator.com")
     end
 
     test "validation errors on registration", %{conn: conn} do

@@ -22,13 +22,19 @@ defmodule Tymeslot.Security.RateLimiter do
   message tells the person which limit stopped them and for how long. A
   `:user`-scoped limit given anything but a positive integer answers
   `{:error, :invalid_user_id}`, and an `:id`-scoped one `{:error, :invalid_id}`.
+
+  A refusal by a limit keyed on the source is reported to
+  `Tymeslot.Security.Ban` as evidence, unless the entry says
+  `ban_evidence: false`.
   """
 
+  alias Tymeslot.Security.Ban
   alias Tymeslot.Security.RateLimit
   alias Tymeslot.Security.RateLimiter.Auth
   alias Tymeslot.Security.RateLimiter.Helpers
   alias Tymeslot.Security.RateLimiter.Integrations
   alias Tymeslot.Security.RateLimiter.Limits
+  alias Tymeslot.Security.Telemetry
 
   require Logger
 
@@ -46,7 +52,14 @@ defmodule Tymeslot.Security.RateLimiter do
     entry = Limits.fetch!(name)
 
     with {:ok, suffix, identifier} <- scope_key(entry[:scope], key, entry[:operation]) do
-      charge("#{entry[:prefix]}:#{suffix}", identifier, entry)
+      case charge("#{entry[:prefix]}:#{suffix}", identifier, entry) do
+        {:error, :rate_limited, _message} = refused ->
+          report_refusal(name, entry, key)
+          refused
+
+        result ->
+          result
+      end
     end
   end
 
@@ -55,18 +68,39 @@ defmodule Tymeslot.Security.RateLimiter do
   this application that cannot add to `Limits`.
 
   Options: `:limit` and `:window_ms` (required, by name, so they cannot be
-  swapped), `:operation` (required, the English name the log line carries),
+  swapped), `:label` (required, an atom naming the limit: refusals are
+  counted under it, never under the bucket key, which names who was refused),
+  `:operation` (required, the English name the log line carries),
   `:identifier` (what the log line names, masked when address-shaped),
   `:action` (the localised plural the refusal reads) and `log: false`.
   """
   @spec check_bucket(bucket_key(), keyword()) :: result()
   def check_bucket(bucket_key, opts) when is_binary(bucket_key) do
-    Helpers.check_window(
-      bucket_key,
-      Keyword.fetch!(opts, :limit),
-      Keyword.fetch!(opts, :window_ms),
-      opts
-    )
+    label = fetch_label!(opts)
+
+    case Helpers.check_window(
+           bucket_key,
+           Keyword.fetch!(opts, :limit),
+           Keyword.fetch!(opts, :window_ms),
+           opts
+         ) do
+      {:error, :rate_limited, _message} = refused ->
+        Telemetry.rate_limit_refused(label)
+        refused
+
+      result ->
+        result
+    end
+  end
+
+  defp fetch_label!(opts) do
+    case Keyword.fetch!(opts, :label) do
+      label when is_atom(label) and label not in [nil, true, false] ->
+        label
+
+      other ->
+        raise ArgumentError, "check_bucket/2 needs a :label atom, got: #{inspect(other)}"
+    end
   end
 
   @doc """
@@ -91,6 +125,8 @@ defmodule Tymeslot.Security.RateLimiter do
           :ok
 
         {:deny, remaining} ->
+          report_refusal(name, entry, key)
+
           if Keyword.get(entry, :log, true) do
             Logger.warning(
               "Rate limit exceeded",
@@ -104,9 +140,30 @@ defmodule Tymeslot.Security.RateLimiter do
     end
   end
 
+  # A refusal is counted once, here: the auth flows that report it again as
+  # a security event (`Tymeslot.Auth.RateLimit`) only pass on what this saw.
+  defp report_refusal(name, entry, ip) do
+    Telemetry.rate_limit_refused(name)
+
+    if entry[:scope] == :source and Keyword.get(entry, :ban_evidence, true),
+      do: Ban.signal(ip, {:rate_limited, name})
+  end
+
   # Only a user id is logged; an address or source never is.
   defp user_metadata(:user, user_id), do: [user_id: user_id]
   defp user_metadata(_scope, _key), do: []
+
+  @doc """
+  Hands back `count` units that `consume/3` charged `key` under the named
+  limit, for an action that failed once it was charged and so used none of
+  them (`RateLimit.release/3`).
+  """
+  @spec release(Limits.name(), term(), non_neg_integer()) ::
+          :ok | {:error, :invalid_user_id} | {:error, :invalid_id}
+  def release(name, key, count) when is_integer(count) and count >= 0 do
+    with {:ok, buckets} <- buckets(Limits.fetch!(name), key),
+         do: RateLimit.release(buckets, count)
+  end
 
   @doc """
   How many more units the named limit allows `key` right now, in its
@@ -117,6 +174,22 @@ defmodule Tymeslot.Security.RateLimiter do
   def remaining(name, key) do
     with {:ok, buckets} <- buckets(Limits.fetch!(name), key),
          do: RateLimit.available(buckets)
+  end
+
+  @doc """
+  How long until the named limit allows `key` one more unit, in
+  milliseconds: 0 when it allows one now. Charges nothing.
+  """
+  @spec retry_after(Limits.name(), term()) ::
+          non_neg_integer() | {:error, :invalid_user_id} | {:error, :invalid_id}
+  def retry_after(name, key) do
+    with {:ok, buckets} <- buckets(Limits.fetch!(name), key) do
+      buckets
+      |> Enum.map(fn {bucket_key, _window_ms, limit} ->
+        RateLimit.retry_after(bucket_key, limit)
+      end)
+      |> Enum.max()
+    end
   end
 
   # Every window the entry charges, as `RateLimit.take/3` takes them. The
@@ -263,10 +336,8 @@ defmodule Tymeslot.Security.RateLimiter do
   `:custom` and `:ics_url` — which probe an arbitrary user-supplied host — at
   5 per 10 minutes. The bucket is always charged to `{:user, user_id}` — an
   interactive "Test connection" click or integration setup. A scheduled
-  background health probe never reaches this function at all: see
-  `Tymeslot.Integrations.Shared.ConnectionProbe`'s `:background` clause
-  (and its moduledoc) for why background probing is unmetered by
-  construction rather than charged to some other bucket.
+  background health probe never reaches this function: see
+  `Tymeslot.Integrations.Shared.ConnectionProbe`'s `:background` clause.
 
   `action` says what the person did to get here; see
   `t:Tymeslot.Security.RateLimiter.Integrations.connection_action/0`. It shapes

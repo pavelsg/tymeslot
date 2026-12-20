@@ -7,13 +7,13 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
   rescheduled, cancelled, voided, started or whose host is leaving by the
   time the job runs, hears nothing.
 
-  The end change goes through `Meetings.apply_external_end_change/2`, the
+  The end change goes through `ExternalCalendar.apply_external_end_change/2`, the
   calendar sync's write (`ExternalEndChangeEmailsTest` drives it through the
   Google sync itself). Jobs run through `EmailWorker.perform/1` with their
   stored row, so a retry is the same job id an Oban retry would carry. The
   real email templates are delivered to the test process.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -22,13 +22,14 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
 
   import Mox
   import Tymeslot.AvailabilityTestHelpers
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Test.ClockHelpers
 
   alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Bookings.Reschedule
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.MeetingQueries
@@ -43,12 +44,6 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
   setup do
     TestMocks.setup_all_mocks()
     use_real_emails()
-    Application.put_env(:swoosh, :shared_test_process, self())
-
-    on_exit(fn ->
-      Application.put_env(:tymeslot, :email_service_module, EmailServiceMock)
-      Application.delete_env(:swoosh, :shared_test_process)
-    end)
 
     %{user: user} = create_always_bookable_profile(timezone: "Etc/UTC")
     start_time = DateTime.new!(Date.add(Date.utc_today(), 10), ~T[10:00:00], "Etc/UTC")
@@ -163,7 +158,12 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
       assert_host_told()
       put_state(first, "completed")
 
-      assert :ok = Meetings.apply_external_end_change(stale_read, at(ctx.meeting, ~T[12:00:00]))
+      assert :ok =
+               ExternalCalendar.apply_external_end_change(
+                 stale_read,
+                 at(ctx.meeting, ~T[12:00:00])
+               )
+
       [second] = Enum.reject(end_change_jobs(), &(&1.id == first.id))
 
       assert :ok = run(second)
@@ -450,7 +450,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
 
   defp change_end(meeting, end_time) do
     {:ok, current} = MeetingQueries.get_meeting(meeting.id)
-    assert :ok = Meetings.apply_external_end_change(current, at(meeting, end_time))
+    assert :ok = ExternalCalendar.apply_external_end_change(current, at(meeting, end_time))
   end
 
   defp at(meeting, time), do: DateTime.new!(DateTime.to_date(meeting.start_time), time, "Etc/UTC")
@@ -471,10 +471,10 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeNoticeTimingTest do
     do: EmailWorker.perform(%{job | attempt: Keyword.get(opts, :attempt, 1)})
 
   defp use_real_emails,
-    do: Application.put_env(:tymeslot, :email_service_module, Tymeslot.Emails.EmailService)
+    do: with_scoped_config(:tymeslot, :email_service_module, Tymeslot.Emails.EmailService)
 
   defp use_mock_emails,
-    do: Application.put_env(:tymeslot, :email_service_module, EmailServiceMock)
+    do: with_scoped_config(:tymeslot, :email_service_module, EmailServiceMock)
 
   defp expect_host_notice do
     test_pid = self()

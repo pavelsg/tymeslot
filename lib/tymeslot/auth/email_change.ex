@@ -18,9 +18,11 @@ defmodule Tymeslot.Auth.EmailChange do
 
   alias Tymeslot.Auth.{
     AccountTokens,
+    DisposableEmail,
     ErrorFormatter,
     RateLimit,
     Session,
+    Telemetry,
     UserQueries,
     UserTokenQueries,
     Validation
@@ -86,9 +88,12 @@ defmodule Tymeslot.Auth.EmailChange do
          {:ok, updated_user, delivery} <-
            issue_in_transaction(user.id, new_email, current_password),
          :ok <- deliver(delivery, updated_user, new_email) do
+      Telemetry.email_change(:requested)
       {:ok, updated_user, request_sent_message(new_email)}
     else
+      # Answered as a request, and counted as one: the requester cannot tell.
       {:error, :pending_elsewhere} ->
+        Telemetry.email_change(:requested)
         {:ok, user, request_sent_message(new_email)}
 
       {:error, errors} when is_map(errors) and not is_struct(errors) ->
@@ -145,7 +150,11 @@ defmodule Tymeslot.Auth.EmailChange do
   # current password is held only to login's presence and length rules.
   defp validate_input(new_email, current_password) do
     email_result =
-      InputProcessor.validate_field(new_email, :email, universal_opts: [allow_html: false])
+      with {:ok, email} <-
+             InputProcessor.validate_field(new_email, :email, universal_opts: [allow_html: false]),
+           :ok <- DisposableEmail.check(email) do
+        {:ok, email}
+      end
 
     errors =
       Enum.reduce(
@@ -236,6 +245,8 @@ defmodule Tymeslot.Auth.EmailChange do
             result.user.email
           )
 
+        Telemetry.email_change(:verified)
+
         {:ok, result.user,
          dgettext("auth", "Email changed successfully. Please sign in with your new email.")}
 
@@ -261,6 +272,7 @@ defmodule Tymeslot.Auth.EmailChange do
     case UserTokenQueries.cancel_email_change(user) do
       {:ok, updated_user} ->
         Logger.info("Email change cancelled", user_id: updated_user.id)
+        Telemetry.email_change(:cancelled)
         {:ok, updated_user, dgettext("auth", "Email change request cancelled")}
 
       {:error, %Changeset{} = changeset} ->

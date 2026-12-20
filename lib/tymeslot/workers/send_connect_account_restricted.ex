@@ -10,7 +10,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
   Loads the row inside `perform/1` so the email reflects the committed
   account state, even if a follow-up event has already updated the row.
 
-  The send is claimed through `Tymeslot.Workers.DeliveryClaims`, so a job the
+  The send is claimed through `Tymeslot.Jobs.DeliveryClaims`, so a job the
   Oban lifeline rescues after the email went out does not send it again.
   """
 
@@ -32,9 +32,11 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
   alias Tymeslot.Emails.Templates.ConnectAccountRestricted.RestrictionContext
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.MeetingPayments
   alias Tymeslot.MeetingPayments.ConnectAccountSchema
-  alias Tymeslot.Workers.DeliveryClaims
+  alias Tymeslot.Notifications.Telemetry
+  alias Tymeslot.Profiles
   alias Tymeslot.Workers.TransactionalEmailDelivery
 
   @behaviour ExpectedJobOutcome
@@ -51,7 +53,10 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
         TransactionalEmailDelivery.recipient_rejected?(reason)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"connect_account_id" => id} = args} = job) do
+  def perform(%Oban.Job{} = job),
+    do: Telemetry.track_email_job(job, "send_connect_account_restricted", fn -> run(job) end)
+
+  defp run(%Oban.Job{args: %{"connect_account_id" => id} = args} = job) do
     case MeetingPayments.get_connect_account(id) do
       nil ->
         Logger.warning("Connect-restricted email skipped — connect_account not found",
@@ -72,7 +77,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
     end
   end
 
-  def perform(%Oban.Job{args: args}) do
+  defp run(%Oban.Job{args: args}) do
     Logger.error("SendConnectAccountRestricted missing connect_account_id",
       args: LogFormat.reason(args)
     )
@@ -81,7 +86,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
   end
 
   defp send_email(account, args, job) do
-    case UserQueries.get_user(account.user_id) do
+    case UserQueries.get_user_with_profile(account.user_id) do
       {:ok, %UserSchema{email: email} = user} when is_binary(email) and email != "" ->
         DeliveryClaims.once(job, "restricted_email", fn -> deliver(account, user, args, job) end)
 
@@ -114,7 +119,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
   defp build_context(account, user, args) do
     %RestrictionContext{
       host_email: user.email,
-      host_name: user_display_name(user),
+      host_name: Profiles.user_display_name(user),
       host_user_id: user.id,
       disabled_reason: account.disabled_reason || args["disabled_reason"],
       previous_disabled_reason: args["previous_disabled_reason"],
@@ -123,9 +128,4 @@ defmodule Tymeslot.Workers.SendConnectAccountRestricted do
       dashboard_url: args["dashboard_url"]
     }
   end
-
-  defp user_display_name(%UserSchema{name: name}) when is_binary(name) and name != "",
-    do: name
-
-  defp user_display_name(_user), do: nil
 end

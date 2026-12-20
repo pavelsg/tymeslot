@@ -8,11 +8,13 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
 
   import Tymeslot.Factory
 
+  alias Tymeslot.AccountLimits.SendingBudget
   alias Tymeslot.Analytics.EventSchema
   alias Tymeslot.Analytics.SaltSchema
   alias Tymeslot.Availability.AvailabilityOverrideSchema
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlowSchema
+  alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes.OfferedTimeSchema
   alias Tymeslot.Payments.Webhooks.StripeEventSchema
   alias Tymeslot.Repo
@@ -24,6 +26,28 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
   alias Tymeslot.Workers.DataRetentionWorker
 
   import Tymeslot.Test.ClockHelpers
+
+  describe "perform/1 - never-verified bookings" do
+    test "the retention run prunes unverified bookings" do
+      user = insert(:user)
+      deadline = DateTime.add(DateTime.utc_now(:second), -25, :hour)
+
+      lapsed =
+        insert(:awaiting_verification_meeting,
+          organizer_user_id: user.id,
+          status: :expired,
+          verification_deadline_at: deadline
+        )
+
+      kept =
+        insert(:meeting, organizer_user_id: user.id, status: :expired)
+
+      assert :ok = perform_job(DataRetentionWorker, %{"retention_days" => 60})
+
+      refute Repo.get(MeetingSchema, lapsed.id)
+      assert Repo.get(MeetingSchema, kept.id)
+    end
+  end
 
   describe "perform/1 - outgoing webhook delivery cleanup" do
     test "removes delivery records older than the retention period" do
@@ -421,6 +445,27 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
 
       assert :ok = perform_job(DataRetentionWorker, %{"analytics_event_retention_days" => 30})
       refute Repo.get(EventSchema, event.id)
+    end
+  end
+
+  describe "perform/1 - sending budget records" do
+    test "forgets the addresses charged for an event over 395 days ago, keeps recent ones" do
+      user = insert(:user)
+      now = DateTime.utc_now()
+
+      freeze_clock(DateTime.add(now, -396, :day))
+      assert :ok = SendingBudget.record(user.id, ["old@example.com"], "old-event")
+      freeze_clock(DateTime.add(now, -394, :day))
+      assert :ok = SendingBudget.record(user.id, ["recent@example.com"], "recent-event")
+      freeze_clock(now)
+
+      assert :ok = perform_job(DataRetentionWorker, %{})
+
+      assert SendingBudget.charged(user.id, ["old@example.com"], "old-event") == []
+
+      assert SendingBudget.charged(user.id, ["recent@example.com"], "recent-event") == [
+               "recent@example.com"
+             ]
     end
   end
 

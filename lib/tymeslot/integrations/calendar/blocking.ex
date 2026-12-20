@@ -22,7 +22,7 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   the integration is gone). A meeting-type write that names a booking calendar
   runs `promote_booking_target/3` first, in its own transaction, so it locks:
 
-    1. the user's row, `FOR KEY SHARE` (`CalendarIntegrationQueries.lock_owner/1`);
+    1. the user's row, `FOR KEY SHARE` (`CalendarIntegrationLockQueries.lock_owner/1`);
     2. the calendar integration's row, `FOR UPDATE`;
     3. the meeting type's row, by writing it.
 
@@ -40,16 +40,22 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   leaves that to the caller, which commits.
   """
 
+  require Logger
+
   alias Tymeslot.Availability
+  alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Integrations.Calendar.BookingEligibility
   alias Tymeslot.Integrations.Calendar.CalendarEntry
-  alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
+  alias Tymeslot.Integrations.Calendar.CalendarIntegrationLockQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CalendarSelectionQueries
   alias Tymeslot.Integrations.Calendar.Defaults
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.Google.CopyHandover
+  alias Tymeslot.Integrations.Calendar.IntegrationWrites
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver
   alias Tymeslot.Integrations.Calendar.Selection
+  alias Tymeslot.Integrations.Calendar.SyncSchedule
   alias Tymeslot.MeetingTypes.BookingCalendar
   alias Tymeslot.Utils.UriUtils
 
@@ -105,7 +111,10 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   #     off or blocking;
   #   * an Exchange mailbox's main calendar is shown and blocks apart (its
   #     busy time stands for the mailbox), and only it can be shown that
-  #     way; the mailbox's other folders cannot block.
+  #     way; the mailbox's other folders cannot block;
+  #   * a calendar of another person's mailbox an Exchange login lists
+  #     stands for that mailbox, and is used like any other calendar: off,
+  #     shown, or shown and blocking.
   defp change(%{id: id}, calendar_id, requested) do
     calendar_id = to_string(calendar_id)
 
@@ -113,15 +122,83 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
     |> CalendarSelectionQueries.with_locked(fn fresh ->
       with %CalendarEntry{} = entry <-
              find(fresh.calendar_list, calendar_id) || {:error, :not_found},
-           :ok <- check(fresh, entry, requested) do
-        Selection.persist_calendar_list(
-          fresh,
-          apply_change(fresh.calendar_list, entry.id, requested)
-        )
+           :ok <- check(fresh, entry, requested),
+           {:ok, updated} <-
+             Selection.persist_calendar_list(
+               fresh,
+               apply_change(fresh.calendar_list, entry.id, requested)
+             ) do
+        {:ok, {updated, needs_sync?(fresh, entry, requested)}}
       end
     end)
+    |> request_needed_sync()
     |> invalidate_on_success()
   end
+
+  defp needs_sync?(integration, entry, requested),
+    do:
+      starts_reading?(integration, entry, requested) or
+        leaves_copies?(integration, entry, requested)
+
+  # A meeting the booking calendar holds too may be cached under this calendar
+  # alone, and would stop blocking with it (`Google.CopyHandover`).
+  defp leaves_copies?(integration, entry, requested) do
+    changed = changed(entry, requested)
+
+    ((entry.selected and not changed.selected) or
+       (Selection.blocking?(entry) and not Selection.blocking?(changed))) and
+      CopyHandover.needed?(integration, [entry.id])
+  end
+
+  # Another person's mailbox is read only while a calendar of it blocks
+  # (`Exchange.DelegatedAvailability`), so one that starts to block has no
+  # busy time cached and would block nothing until the next scheduled sync.
+  # One is asked for at once instead.
+  defp starts_reading?(integration, entry, requested) do
+    kind(integration, entry) == :exchange_delegated and not Selection.blocking?(entry) and
+      Selection.blocking?(changed(entry, requested))
+  end
+
+  @doc """
+  Whether changing `calendar_id` of `integration` as `change` describes would
+  make a calendar of another person's mailbox start to block, so that the
+  write asks for a sync of that mailbox, a call to its server. Read from
+  `integration` as given rather than under the lock, for a caller that
+  meters the request before making the change.
+  """
+  @spec reads_mailbox?(
+          integration(),
+          String.t() | integer(),
+          {:state, state()} | {:blocks, boolean()}
+        ) ::
+          boolean()
+  def reads_mailbox?(integration, calendar_id, change) do
+    case find(integration.calendar_list, to_string(calendar_id)) do
+      %CalendarEntry{} = entry -> starts_reading?(integration, entry, change)
+      _unlisted -> false
+    end
+  end
+
+  # The write has happened either way, so a request that cannot be queued is
+  # logged rather than returned.
+  defp request_needed_sync({:ok, {updated, false}}), do: {:ok, updated}
+
+  defp request_needed_sync({:ok, {updated, true}}) do
+    case SyncSchedule.request_sync(updated) do
+      {:ok, _job} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Could not request the sync a change to a calendar's use needs",
+          calendar_integration_id: updated.id,
+          error: LogFormat.reason(reason)
+        )
+    end
+
+    {:ok, updated}
+  end
+
+  defp request_needed_sync(error), do: error
 
   defp check(integration, entry, change) do
     kind = kind(integration, entry)
@@ -145,6 +222,7 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   defp kind(integration, entry) do
     cond do
       not ProviderConfig.ews?(integration.provider) -> :other
+      not CalendarEntry.own?(entry) -> :exchange_delegated
       entry.primary -> :exchange_main
       true -> :exchange_folder
     end
@@ -169,12 +247,15 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   Whether `entry` of `integration` blocks the booking page, for a surface
   that says so. An Exchange mailbox blocks through its main calendar alone,
   shown or not, and through the whole mailbox when it lists none (see
-  `AvailabilityView`); any other calendar when it is used and set to block.
+  `AvailabilityView`); another person's mailbox an Exchange login lists, and
+  any other calendar, when it is used and set to block.
   """
-  @spec blocks?(%{provider: String.t() | atom()}, CalendarEntry.t()) :: boolean()
+  @spec blocks?(%{:provider => String.t() | atom(), optional(atom()) => any()}, CalendarEntry.t()) ::
+          boolean()
   def blocks?(%{provider: provider} = integration, %CalendarEntry{} = entry) do
     cond do
       not ProviderConfig.ews?(provider) -> Selection.blocking?(entry)
+      not CalendarEntry.own?(entry) -> Selection.blocking?(entry)
       mailbox_without_main?(integration) -> true
       true -> entry.primary and entry.blocks_availability
     end
@@ -203,9 +284,9 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   Whether `calendar_id` is a booking calendar of `integration`: the calendar
   bookings on it go to, or one a meeting type of its owner names.
 
-  On an Exchange mailbox only the main calendar is held to the rule: busy
-  time is read for the mailbox through it, and another folder cannot block
-  whatever it is set to.
+  On an Exchange login only the main calendar and the calendars of other
+  people's mailboxes are held to the rule: busy time is read for a mailbox
+  through them, and another folder cannot block whatever it is set to.
   """
   @spec booking_calendar?(integration(), String.t()) :: boolean()
   def booking_calendar?(integration, calendar_id),
@@ -251,7 +332,7 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
       written = written(stored, held, attrs)
       held = hold(written, held, default_booking_ids(written))
 
-      Management.update_calendar_integration(
+      IntegrationWrites.update(
         stored,
         Map.merge(attrs, list_attrs(stored, held))
       )
@@ -278,19 +359,27 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
 
   defp held_to_rule?(integration, calendar_id) do
     not ProviderConfig.ews?(integration.provider) or
-      match?(%CalendarEntry{primary: true}, find(integration.calendar_list, calendar_id))
+      stands_for_mailbox?(find(integration.calendar_list, calendar_id))
   end
+
+  defp stands_for_mailbox?(%CalendarEntry{primary: true}), do: true
+  defp stands_for_mailbox?(%CalendarEntry{} = entry), do: not CalendarEntry.own?(entry)
+  defp stands_for_mailbox?(_unlisted), do: false
 
   defp booking_calendar_ids(integration) do
     default_booking_ids(integration) ++
       BookingCalendar.ids(integration.user_id, integration.id)
   end
 
-  # The calendar a booking on the integration goes to when nothing names one:
-  # for a CalDAV-family integration the path the booking client resolves
-  # (its stored booking calendar, else the first selected writable path),
-  # for any other its stored booking calendar, else the provider's primary.
-  defp default_booking_ids(integration) do
+  @doc """
+  The calendar a booking on `integration` goes to when nothing names one, as
+  a list of none or one id: for a CalDAV-family integration the path the
+  booking client resolves (its stored booking calendar, else the first
+  selected writable path), for any other its stored booking calendar, else
+  the provider's primary.
+  """
+  @spec default_booking_ids(integration()) :: [String.t()]
+  def default_booking_ids(integration) do
     if ProviderConfig.caldav_based?(integration.provider) do
       case CalendarPathResolver.resolve(integration) do
         nil -> []
@@ -334,7 +423,7 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   @spec promote_booking_target(pos_integer(), pos_integer(), String.t()) ::
           {:ok, :promoted | :unchanged} | {:error, term()}
   def promote_booking_target(user_id, integration_id, calendar_id) do
-    with true <- CalendarIntegrationQueries.lock_owner(user_id),
+    with true <- CalendarIntegrationLockQueries.lock_owner(user_id),
          {:ok, %{user_id: ^user_id} = stored} <-
            CalendarSelectionQueries.lock_stored(integration_id) do
       promote(stored, calendar_id)
@@ -344,11 +433,18 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
     end
   end
 
+  # The sync a calendar of another person's mailbox needs once it blocks is
+  # requested in the caller's transaction, so it is queued only if the
+  # meeting type is written.
   defp promote(fresh, calendar_id) do
     case find(fresh.calendar_list, calendar_id) do
-      %CalendarEntry{blocks_availability: false} ->
-        with {:ok, _updated} <-
+      %CalendarEntry{blocks_availability: false} = entry ->
+        with {:ok, updated} <-
                Selection.persist_calendar_list(fresh, put(fresh.calendar_list, calendar_id, true)),
+             {:ok, _updated} <-
+               request_needed_sync(
+                 {:ok, {updated, starts_reading?(fresh, entry, {:blocks, true})}}
+               ),
              do: {:ok, :promoted}
 
       _blocking_or_unlisted ->
@@ -363,24 +459,85 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   """
   @spec set_default_booking_calendar(integration(), String.t()) ::
           {:ok, integration()} | {:error, Ecto.Changeset.t() | :not_found | term()}
-  def set_default_booking_calendar(%{id: id}, calendar_id) do
+  def set_default_booking_calendar(integration, calendar_id),
+    do: store_default(integration, calendar_id, fn _fresh -> :ok end)
+
+  # `guard` judges the row as read under the lock, so a selection changed
+  # since the caller read it decides the outcome.
+  defp store_default(%{id: id}, calendar_id, guard) do
     id
     |> CalendarSelectionQueries.with_locked(fn fresh ->
-      attrs =
-        case find(fresh.calendar_list, calendar_id) do
-          %CalendarEntry{blocks_availability: false} ->
-            Selection.calendar_list_attrs(put(fresh.calendar_list, calendar_id, true))
-
-          _blocking_or_unlisted ->
-            %{}
-        end
-
-      Management.update_calendar_integration(
-        fresh,
-        Map.put(attrs, :default_booking_calendar_id, calendar_id)
-      )
+      with :ok <- guard.(fresh), do: write_default(fresh, calendar_id)
     end)
+    |> request_needed_sync()
     |> invalidate_on_success()
+  end
+
+  defp write_default(fresh, calendar_id) do
+    {attrs, starts_reading?} =
+      case find(fresh.calendar_list, calendar_id) do
+        %CalendarEntry{blocks_availability: false} = entry ->
+          {Selection.calendar_list_attrs(put(fresh.calendar_list, calendar_id, true)),
+           starts_reading?(fresh, entry, {:blocks, true})}
+
+        _blocking_or_unlisted ->
+          {%{}, false}
+      end
+
+    with {:ok, updated} <-
+           IntegrationWrites.update(
+             fresh,
+             Map.put(attrs, :default_booking_calendar_id, calendar_id)
+           ),
+         do: {:ok, {updated, starts_reading?}}
+  end
+
+  @doc """
+  Makes `calendar_id` the calendar bookings on `integration` go to when no
+  meeting type names one (`set_default_booking_calendar/2`), as the owner
+  chooses it. A calendar that cannot take bookings (`takes_bookings?/2`), or
+  one the integration does not list, is refused with
+  `{:error, :not_bookable}`.
+
+  The calendar it replaces keeps blocking, as every booking calendar does once
+  chosen, and meetings already booked stay in the calendar they were written
+  to.
+  """
+  @spec choose_default_booking_calendar(integration(), String.t()) ::
+          {:ok, integration()} | {:error, :not_bookable | Ecto.Changeset.t() | term()}
+  def choose_default_booking_calendar(integration, calendar_id) do
+    case find(integration.calendar_list, calendar_id) do
+      nil ->
+        {:error, :not_bookable}
+
+      listed ->
+        entry = CalendarEntry.normalize(listed)
+        store_default(integration, entry.id, &bookable(&1, entry.id))
+    end
+  end
+
+  defp bookable(fresh, calendar_id) do
+    case find(fresh.calendar_list, calendar_id) do
+      nil ->
+        {:error, :not_bookable}
+
+      listed ->
+        if takes_bookings?(fresh, CalendarEntry.normalize(listed)),
+          do: :ok,
+          else: {:error, :not_bookable}
+    end
+  end
+
+  @doc """
+  Whether `entry` of `integration` can be chosen as the calendar its bookings
+  go to: one it uses, that it can write to and that is held to the booking
+  rule, so that the owner's own events in it keep blocking. A mailbox folder
+  of an Exchange login other than its main calendar is not: it cannot block.
+  """
+  @spec takes_bookings?(integration(), CalendarEntry.t()) :: boolean()
+  def takes_bookings?(integration, %CalendarEntry{} = entry) do
+    BookingEligibility.bookable?(integration) and entry.selected and not entry.read_only and
+      not entry.free_busy_only and kind(integration, entry) != :exchange_folder
   end
 
   defp find(calendar_list, calendar_id) do
@@ -400,7 +557,7 @@ defmodule Tymeslot.Integrations.Calendar.Blocking do
   end
 
   defp invalidate_on_success({:ok, %{user_id: user_id}} = ok) do
-    unless CalendarIntegrationQueries.in_transaction?(),
+    unless CalendarIntegrationLockQueries.in_transaction?(),
       do: Availability.changed(user_id)
 
     ok

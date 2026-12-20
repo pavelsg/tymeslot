@@ -1,23 +1,21 @@
 defmodule Tymeslot.Emails.AccountDeletionNoticeDeliveryTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :emails
   @moduletag :auth
 
   import Mox
+  import Tymeslot.Test.DirectEmailSends
 
   alias Tymeslot.Emails.EmailScheduler
   alias Tymeslot.Emails.EmailService.AuthEmails
   alias Tymeslot.Notifications.Email.AuthEmails, as: AuthEmailHandlers
 
-  setup :verify_on_exit!
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
-  setup do
-    Application.put_env(:swoosh, :shared_test_process, self())
-    on_exit(fn -> Application.delete_env(:swoosh, :shared_test_process) end)
-    :ok
-  end
+  setup :verify_on_exit!
 
   @details %{
     email: "ada@example.com",

@@ -147,7 +147,7 @@ comment, so the ambiguity is visible rather than silently resolved.
 | booking link | **enlace de reservas** |
 | upcoming | **próximas** |
 | past | **anteriores** |
-| recurring | **periódica** |
+| recurring (a calendar event that repeats) | **periódico/periódica** (`evento periódico`); for the Pro feature that books a series, see *Booking series*: **reservas recurrentes** |
 | one-off / single | **única** |
 | all day | **todo el día** |
 | busy | **ocupado** |
@@ -178,10 +178,15 @@ comment, so the ambiguity is visible rather than silently resolved.
 | "X is required" (validation) | **X es obligatorio / obligatoria** **[DECIDED]** (`El nombre es obligatorio`, `La fecha es obligatoria`); not `Falta X`. `Falta…` stays for something genuinely missing from a value or a response (`Falta el dominio del correo`, `Falta el token del bot`) |
 | expire (links, sessions, invitations, tokens, access) | **expirar** / **expiró** / **expirado**, or **ya no es válido** **[DECIDED]** (`El enlace expiró`, `Tu sesión expiró`, `Token no válido o expirado`); never `caducar` (Spain) |
 | lapse at a deadline / be due (requests, payments) | **vencer** / **vencida**, only here (`la solicitud vence`, a booking request or unpaid booking that lapsed: `Vencida`) |
+| Request / Expired (the calendar pill on a booking awaiting approval, and on one that lapsed unanswered) | **Solicitud** / **Vencida** (feminine, agreeing with *solicitud*); the screen-reader label follows suit: `solicitud vencida sin respuesta`. Never `Expirada` here: the *expirar* row covers links and sessions, not requests |
+| tell guests (notify guests of a change to an event) | **avisar a los invitados** (`Avisar a los invitados`, `Eliminar y avisar a los invitados`, `No se pudo avisar a los invitados`); never `notificar`, which reads as system jargon. What they receive is **una actualización** (`Los invitados recibirán una actualización`); a held update that can still be cancelled is **pendiente de envío** (`Esta actualización ya no está pendiente de envío`) |
+| Tymeslot meeting (a booked meeting sent from the calendar) vs calendar event | **reunión de Tymeslot** (`Enviar como reunión de Tymeslot`, `Agrega un invitado para enviar una reunión de Tymeslot`) vs **evento** (`Nuevo evento`); keep them apart: a plain event is never `reunión`, and a Tymeslot meeting is never `evento` |
+| Syncing (status label: a calendar write the provider has not confirmed yet) | **Sincronizando**, the gerund (`Sincronizando con tu calendario`); not `Sincronización`, which is the noun, and not `En sincronización` |
 | contact (someone) | **ponerse en contacto con** **[DECIDED]** (`ponte en contacto con el administrador`); never `comunícate`, which is Latin-American leaning |
 | click (a button or link) | **hacer clic en** **[DECIDED]** (`Haz clic en el botón de abajo`) |
 | press (a keyboard key) | **pulsar** (`pulsa Enter`), only for keys; never `presionar` |
 | amount (of money) | **cantidad**, or a rephrase (`la cantidad del reembolso`, `lo que se pagó por la reserva`) **[DECIDED]**; never `importe` (Spain) or `monto` (Latin America) |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **red de tarjetas** |
 | video | **video**, without an accent **[DECIDED]**; prefer **videollamada** where the meeting is meant (`las videollamadas están activadas`), keep `video` for the provider, link or file (`proveedor de video`, `enlace de video`) |
 | unlisted (a meeting type off the public page) | **oculto** **[DECIDED]** (never `no listado`, a calque) |
 | optional | **opcional** |
@@ -190,7 +195,7 @@ comment, so the ambiguity is visible rather than silently resolved.
 | delete / remove | **eliminar** / **quitar** |
 | default | **predeterminado** **[DECIDED]** (never `por defecto` in UI labels) |
 | custom | **personalizado** |
-| preview | **vista previa** |
+| preview / Live Preview | **vista previa** / **Vista previa en vivo** (`dashboard_appearance`, `dashboard_embed`); never `en directo` (Spain) or a bare `En vivo` |
 | upgrade (plan) | **mejorar el plan** |
 | subscription | **suscripción** |
 | invoice | **factura** |
@@ -200,6 +205,12 @@ comment, so the ambiguity is visible rather than silently resolved.
 | transactional email | **correo automático** |
 | approve (a booking request) | **aprobar** (never `aceptar`, which is the guest's own yes) |
 | reCAPTCHA score | **puntuación** **[DECIDED]**, as in Google's own Spanish reCAPTCHA documentation (`developers.google.com/recaptcha/docs/v3?hl=es-419`, «Interpreta la puntuación») |
+| bot check (the check an admin chooses for the forms: *Bot check*, *the bot check chosen above*, *choose another bot check*, *the optional bot check is issued and verified by your own server*) | **comprobación contra bots** **[DECIDED]** (`Comprobación contra bots`, `elige otra comprobación contra bots`, `la comprobación opcional contra bots`); a bare *check* in the same settings is **comprobación** (`Qué comprobación protege…`, `comprobación de reCAPTCHA`), so the `Off` option agrees with it: `Desactivada`. Never `comprobación antispam` for *bot check* (see *spam*) |
+| bot protection (the feature, turned on per form) | **protección contra bots** **[DECIDED]** (`Protección contra bots en el registro`, `Protección contra bots en los formularios de reserva activada` / `desactivada`) |
+| security verification / security check (the neutral wording visitors see when the bot check fails or cannot run) | **verificación de seguridad** for both **[DECIDED]** (`Falló la verificación de seguridad. Inténtalo de nuevo.`, `No se pudo completar la verificación de seguridad.`); visitors never read `bots` or `comprobación` here, which stay the admin's words. *failed* → `Falló…`, *could not be completed* → `No se pudo completar…`; keep the two apart |
+| spam | **spam**, only where the English says *spam* (`los formularios de reserva se protegen contra el spam`, *spam check* → `comprobación antispam`, `carpeta de spam`); never a stand-in for *bot check* or *bot protection* |
+| proof of work (how ALTCHA works) | **prueba de trabajo** (`una comprobación de prueba de trabajo (ALTCHA)`, `ALTCHA ejecuta una breve prueba de trabajo`) |
+| site owner (whoever runs the Tymeslot instance or the website the page sits on, as visitors are told) | **la persona responsable del sitio** **[DECIDED]** (`Avisa a la persona responsable del sitio.`); gender-neutral, unlike `propietario` or `dueño`. Never `anfitrión` or `organizador`: they run a meeting, not the site |
 | translation (noun; booking-page languages) | **traducción** (f., pl. **traducciones**); *%{language} translations* → **Traducciones: %{language}**, *Your %{language} translations* → **Tus traducciones (%{language})**: `%{language}` is filled with the language's own name, so it goes after a colon or in brackets, never after *al* or *en* |
 | translate | **traducir**; the participle agrees with *textos* (*%{translated}/%{total} traducidos*) |
 | original language (the language the host writes their texts in) | **idioma original**; *in %{language}* → **en el idioma original (%{language})**; the original text is **el original**, and the badge beside that language reads **original** |
@@ -228,6 +239,16 @@ agosto · septiembre · octubre · noviembre · diciembre
 | Live (the wizard's last step and the badge on the page preview) | **En línea**; to go live → **estar en línea** / **ponerla en línea** (`Tu página de reservas todavía no está en línea`). Dashboard labels that say where a page is published (`Live at:` → `Publicada en:`) keep **publicada** |
 | app-specific password (Apple) | see *Third-party UI labels* below: **contraseña específica para la app** in prose, **Contraseñas específicas para apps** as Apple's menu label |
 | phone (the device) | **teléfono** (`Abrir en el teléfono`, `la cámara del teléfono`); see section 7 |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | es |
+|---|---|
+| session (one meeting within a booking series) | **sesión** (`Sesión %{position} de %{count}`, `Gestionar todas las sesiones`); feminine, so eyebrows agree: `Confirmadas`, `Canceladas` |
+| series (a booking series) | **serie** (`Nueva serie`) |
+| recurring bookings (the Pro feature: booking a series in one go) | **reservas recurrentes** (`Reservas recurrentes`, `Reservas de grupo y recurrentes`). Never `reservas periódicas`: **periódico** is kept for a recurring calendar event (`evento periódico`), a different thing |
 
 ### Booking pages (a host's extra pages)
 
@@ -297,7 +318,7 @@ Search→Buscar · Edit→Editar · Copy→Copiar.
 ## 3. DO NOT TRANSLATE: keep verbatim
 
 **Tymeslot** (no hyphenated compounds in Spanish: write `cuenta de Tymeslot`, not
-`Tymeslot-cuenta`), Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, Google,
+`Tymeslot-cuenta`), Stripe, Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA, Google,
 **Google Calendar**, Google Meet, GitHub, Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud,
 Nextcloud Talk, iCloud, Fastmail, Zimbra, Radicale, mailbox.org, MiroTalk, Keycloak,
 Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO, Oban, UTM, Cloudron.

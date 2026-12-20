@@ -327,6 +327,7 @@ msgstr "Obnovení hesla"
 msgid "Reset your password:"
 msgstr "Obnovení hesla:"
 
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
 #: lib/tymeslot/emails/templates/email_change_notification.ex
 #: lib/tymeslot/emails/templates/no_password_to_reset.ex
 #: lib/tymeslot/emails/templates/password_reset.ex
@@ -597,8 +598,8 @@ msgstr "Na vaši žádost byl váš účet Tymeslot smazán spolu se vším, co 
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "As you asked, your Tymeslot account is scheduled for deletion on %{date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
-msgstr "Na vaši žádost bude váš účet Tymeslot smazán dne %{date}. Do té doby je zmrazený: vaše rezervační stránka je offline a nikdo si u vás nemůže rezervovat termín. Pokud si to rozmyslíte, přihlaste se před tímto datem a svůj účet obnovíte."
+msgid "As you asked, your Tymeslot account is scheduled for deletion on %{on_date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
+msgstr "Na vaši žádost bude váš účet Tymeslot smazán dne %{on_date}. Do té doby je zmrazený: vaše rezervační stránka je offline a nikdo si u vás nemůže rezervovat termín. Pokud si to rozmyslíte, přihlaste se před tímto datem a svůj účet obnovíte."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -617,8 +618,8 @@ msgstr "Pokud k tomu nedošlo na vaši žádost, ihned se přihlaste, obnovte sv
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "On %{date}."
-msgstr "Dne %{date}."
+msgid "On %{on_date}."
+msgstr "Dne %{on_date}."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -652,8 +653,8 @@ msgstr "Vaše nadcházející rezervace budou ze služby Tymeslot smazány spolu
 
 #: lib/tymeslot/emails/templates/signup_attempt_notice.ex
 #, elixir-autogen, elixir-format
-msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{date}. If it was you, sign in before then to restore that account, or sign up again after that date."
-msgstr "Někdo se právě pokusil vytvořit nový účet Tymeslot s touto e-mailovou adresou. Patří k účtu, který je naplánován ke smazání dne %{date}. Pokud šlo o vás, přihlaste se před tímto datem a účet obnovte, nebo se po tomto datu zaregistrujte znovu."
+msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{on_date}. If it was you, sign in before then to restore that account, or sign up again after that date."
+msgstr "Někdo se právě pokusil vytvořit nový účet Tymeslot s touto e-mailovou adresou. Patří k účtu, který je naplánován ke smazání dne %{on_date}. Pokud šlo o vás, přihlaste se před tímto datem a účet obnovte, nebo se po tomto datu zaregistrujte znovu."
 
 #: lib/tymeslot/emails/templates/social_signup_confirmation.ex
 #, elixir-autogen, elixir-format
@@ -753,22 +754,22 @@ msgstr "Vaše stránka"
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "Accept invitation"
-msgstr "Přijmout pozvání"
+msgstr "Přijmout pozvánku"
 
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "Accept invitation:"
-msgstr "Přijměte pozvání:"
+msgstr "Přijměte pozvánku:"
 
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "If you weren't expecting this invitation, you can ignore this email."
-msgstr "Pokud s tímto pozváním nepočítáte, můžete tento e-mail ignorovat."
+msgstr "Pokud jste tuto pozvánku nečekali, můžete tento e-mail ignorovat."
 
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "Invitation"
-msgstr "Pozvání"
+msgstr "Pozvánka"
 
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
@@ -788,12 +789,12 @@ msgstr "Váš účet je připraven a čeká na vás."
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "An administrator has created a Tymeslot account for you. Accept the invitation to choose how you'll sign in and set up your booking page."
-msgstr "Správce pro vás vytvořil účet v aplikaci Tymeslot. Přijměte pozvání, zvolte si způsob přihlášení a nastavte si svou rezervační stránku."
+msgstr "Správce pro vás vytvořil účet v aplikaci Tymeslot. Přijměte pozvánku, zvolte si způsob přihlášení a nastavte si svou rezervační stránku."
 
 #: lib/tymeslot/emails/templates/account_invitation.ex
 #, elixir-autogen, elixir-format
 msgid "Your Tymeslot account is ready. Accept the invitation to sign in."
-msgstr "Váš účet v aplikaci Tymeslot je připraven. Přijměte pozvání a přihlaste se."
+msgstr "Váš účet v aplikaci Tymeslot je připraven. Přijměte pozvánku a přihlaste se."
 
 #: lib/tymeslot/email_sending.ex
 #, elixir-autogen, elixir-format
@@ -804,3 +805,189 @@ msgstr "Test odesílání přes SMTP"
 #, elixir-autogen, elixir-format
 msgid "Your SMTP server accepted this test message."
 msgstr "Váš SMTP server přijal tuto testovací zprávu."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Email sending"
+msgstr "Odesílání e-mailů"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "If it wasn't, delete the custom sender under Profile > Email sending, change your Tymeslot password, and revoke the email password or app access you used."
+msgstr "Pokud ne, smažte vlastního odesílatele v sekci Profil > Odesílání e-mailů, změňte si heslo k Tymeslotu a zrušte použité heslo k e-mailu nebo přístup aplikace."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "If this was you, there's nothing to do."
+msgstr "Pokud jste to byli vy, nemusíte nic dělat."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Open Profile > Email sending to fix it, or switch custom sending off to use Tymeslot's sender."
+msgstr "Otevřete Profil > Odesílání e-mailů a problém opravte, nebo vlastní odesílání vypněte a používejte odesílatele Tymeslotu."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Open email sending settings"
+msgstr "Otevřít nastavení odesílání e-mailů"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was added on %{date}."
+msgstr "Vlastní odesílatel vašich e-mailů k rezervacím byl přidán %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was deleted on %{date}."
+msgstr "Vlastní odesílatel vašich e-mailů k rezervacím byl smazán %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was disabled on %{date}."
+msgstr "Vlastní odesílatel vašich e-mailů k rezervacím byl vypnut %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was enabled on %{date}."
+msgstr "Vlastní odesílatel vašich e-mailů k rezervacím byl zapnut %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The custom sender for your booking emails was updated on %{date}."
+msgstr "Vlastní odesílatel vašich e-mailů k rezervacím byl aktualizován %{date}."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Tymeslot could not send your booking emails through your email server (%{reason})."
+msgstr "Tymeslot nemohl odeslat vaše e-maily k rezervacím přes váš e-mailový server (%{reason})."
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Until this is fixed, your guests will not receive confirmations, reminders or cancellations."
+msgstr "Dokud se problém nevyřeší, vaši hosté nebudou dostávat potvrzení, připomínky ani oznámení o zrušení."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Wasn't you?"
+msgstr "Nebyli jste to vy?"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking emails are not being sent"
+msgstr "Vaše e-maily k rezervacím se neodesílají"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Your email sending settings were changed"
+msgstr "Nastavení odesílání e-mailů bylo změněno"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "a secure connection to the server could not be made"
+msgstr "nepodařilo se navázat zabezpečené spojení se serverem"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved settings are not valid"
+msgstr "uložená nastavení nejsou platná"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved settings have not been tested"
+msgstr "uložená nastavení zatím nebyla otestována"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the saved username or password could not be read"
+msgstr "uložené uživatelské jméno nebo heslo se nepodařilo přečíst"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server did not respond in time"
+msgstr "server neodpověděl včas"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server refused the message"
+msgstr "server zprávu odmítl"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server refused the username or password"
+msgstr "server odmítl uživatelské jméno nebo heslo"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server stopped responding while sending"
+msgstr "server během odesílání přestal odpovídat"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server's address could not be found"
+msgstr "adresu serveru se nepodařilo najít"
+
+#: lib/tymeslot/emails/templates/custom_sender_failing.ex
+#, elixir-autogen, elixir-format
+msgid "the server's address is not a public mail server"
+msgstr "adresa serveru nepatří veřejnému poštovnímu serveru"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "As a security precaution, the operator of this Tymeslot instance removed the stored credentials for your custom sender."
+msgstr "Z bezpečnostních důvodů provozovatel této instance Tymeslotu odstranil uložené přihlašovací údaje vašeho vlastního odesílatele."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "The credentials for your custom sender were removed"
+msgstr "Přihlašovací údaje vašeho vlastního odesílatele byly odstraněny"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "To be safe, change the email password or app password you used, then set up custom sending again."
+msgstr "Pro jistotu změňte použité heslo k e-mailu nebo heslo aplikace a poté vlastní odesílání nastavte znovu."
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "What to do"
+msgstr "Co dělat"
+
+#: lib/tymeslot/emails/templates/custom_sender_changed.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking emails are being sent by Tymeslot's sender for now."
+msgstr "Vaše e-maily k rezervacím se zatím odesílají přes odesílatele Tymeslotu."
+
+#: lib/tymeslot/emails/shared/sign_in_provider.ex
+#, elixir-autogen, elixir-format
+msgid "single sign-on"
+msgstr "jednotné přihlášení"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "A booking on your page was refused"
+msgstr "Rezervace na vaší stránce byla odmítnuta"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Open your dashboard"
+msgstr "Otevřít nástěnku"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Sending limit"
+msgstr "Limit odesílání"
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Someone booking on your page wanted to bring guests, but inviting them would have passed your sending limit for invitations, so the booking was refused. They were asked to book again without their guests."
+msgstr "Někdo chtěl při rezervaci na vaší stránce přizvat hosty, jejich pozvání by však překročilo váš limit pro odesílání pozvánek, a rezervace proto byla odmítnuta. Byl požádán, aby si termín zarezervoval znovu bez svých hostů."
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "The limit counts the invitations sent over the last hour and the last day, so room comes back as they age. Your dashboard shows when."
+msgstr "Limit počítá pozvánky odeslané za poslední hodinu a za poslední den, takže se místo postupně uvolňuje, jak tyto pozvánky z daného období vypadávají. Kdy to bude, uvidíte na své nástěnce."
+
+#: lib/tymeslot/emails/templates/bookings_refused_by_sending_limit.ex
+#, elixir-autogen, elixir-format
+msgid "Until your limit has room again, bookings that bring guests are refused. Bookings without guests are not affected."
+msgstr "Dokud se ve vašem limitu znovu neuvolní místo, rezervace s hosty se odmítají. Rezervací bez hostů se to netýká."

@@ -18,6 +18,7 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
   @moduletag :bookings
   @moduletag :live
   @moduletag :integration
+  @moduletag sync: [:mox_global, :app_env]
 
   import Mox
   import Tymeslot.AuthTestHelpers
@@ -30,13 +31,12 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
   alias Plug.Conn
   alias Plug.Test
   alias Req.Test, as: ReqTest
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.SyncIcsCalendarWorker
 
@@ -52,12 +52,11 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
     with_config(:tymeslot, :calendar_module, Operations)
 
     TestMocks.setup_email_mocks()
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
+    Cache.clear_all()
 
-    recaptcha = Application.get_env(:tymeslot, :recaptcha, [])
-    Application.put_env(:tymeslot, :recaptcha, Keyword.put(recaptcha, :booking_enabled, false))
-    on_exit(fn -> Application.put_env(:tymeslot, :recaptcha, recaptcha) end)
+    recaptcha = Application.get_env(:tymeslot, :captcha, [])
+    Application.put_env(:tymeslot, :captcha, Keyword.put(recaptcha, :booking_enabled, false))
+    on_exit(fn -> Application.put_env(:tymeslot, :captcha, recaptcha) end)
 
     tomorrow = Date.add(Date.utc_today(), 1)
     user = insert(:user, onboarding_completed_at: DateTime.utc_now())
@@ -187,7 +186,11 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
       |> ProviderCalendarEventQueries.list_for_range(moment, DateTime.add(moment, 1, :hour))
       |> Enum.filter(&(&1.uid == "moment@example.com"))
 
-    assert has_element?(lv, "[id^='event-#{cached.id}-']")
+    # The calendar draws its events in the browser: the first window comes
+    # back as the reply to the canvas's `calendar:ready`.
+    lv |> element("#calendar-canvas") |> render_hook("calendar:ready", %{})
+    assert_reply(lv, %{events: events})
+    assert Enum.any?(events, &(&1.id == "event-#{cached.id}"))
   end
 
   test "the slot running across the entry is offered and can be booked", %{

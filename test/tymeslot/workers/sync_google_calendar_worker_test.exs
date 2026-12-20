@@ -1,5 +1,5 @@
 defmodule Tymeslot.Workers.SyncGoogleCalendarWorkerTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :workers
   @moduletag :calendar
@@ -11,6 +11,7 @@ defmodule Tymeslot.Workers.SyncGoogleCalendarWorkerTest do
 
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.HealthCheck.Monitor
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.SyncGoogleCalendarWorker
 
   defp health(integration), do: Monitor.get_state(:calendar, integration.id, integration.user_id)
@@ -42,6 +43,33 @@ defmodule Tymeslot.Workers.SyncGoogleCalendarWorkerTest do
                perform_job(SyncGoogleCalendarWorker, %{
                  "calendar_integration_id" => integration.id
                })
+    end
+  end
+
+  describe "perform/1 - a flag raised for the owner to resolve" do
+    setup do
+      %{ref: TelemetryCapture.attach([[:tymeslot, :integration, :reauth_required]])}
+    end
+
+    test "refused credentials are counted as rejected credentials", %{ref: ref} do
+      integration =
+        insert(:calendar_integration,
+          provider: "google",
+          needs_reauth: false,
+          google_sync_token: "valid-sync-token"
+        )
+
+      expect(GoogleCalendarAPIMock, :list_events_incremental, fn _integration ->
+        {:error, :unauthorized, "Token revoked"}
+      end)
+
+      assert {:discard, _reason} =
+               perform_job(SyncGoogleCalendarWorker, %{
+                 "calendar_integration_id" => integration.id
+               })
+
+      assert_received {[:tymeslot, :integration, :reauth_required], ^ref, %{count: 1},
+                       %{kind: :calendar, provider: :google, cause: :rejected_credentials}}
     end
   end
 
@@ -132,7 +160,7 @@ defmodule Tymeslot.Workers.SyncGoogleCalendarWorkerTest do
     end
 
     test "a streak of cap hits eventually forces the integration unhealthy" do
-      with_config(:tymeslot, :sync_failure_unhealthy_threshold, 2)
+      with_scoped_config(:tymeslot, :sync_failure_unhealthy_threshold, 2)
 
       integration =
         insert(:calendar_integration,

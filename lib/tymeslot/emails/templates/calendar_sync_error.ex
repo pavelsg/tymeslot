@@ -8,6 +8,7 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
   """
 
   alias Swoosh.Email
+  alias Tymeslot.AppEnv
   alias Tymeslot.Emails.RecipientLocale
   alias Tymeslot.MeetingTypes
 
@@ -24,11 +25,32 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
   alias Tymeslot.Utils.DateTimeUtils
 
   alias Tymeslot.Emails.HostClock
+  alias Tymeslot.Infrastructure.Logging.EmailMasker
+  alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Infrastructure.Logging.Redactor
 
   use Gettext, backend: TymeslotWeb.Gettext
+  # Mailed to the host, in the host's own language.
+  use TymeslotWeb.Gettext.Audience, :host
 
   # A sync failure the user needs to act on.
   @intent :alert
+
+  # The failures `describe_error/1` puts in words, and their stored names:
+  # the email is sent from a job, whose JSON args turn an atom into a string.
+  @described [
+    :refused,
+    :calendar_event_not_updatable,
+    :booking_calendar_unavailable,
+    :not_found,
+    :server_error,
+    :network_error,
+    :malformed_response
+  ]
+  @by_stored_name Map.new(@described, &{Atom.to_string(&1), &1})
+
+  # The longest provider message kept, in a job's args and in the email.
+  @max_reason_bytes 2_048
 
   @type meeting_map :: %{
           required(:start_time) => DateTime.t(),
@@ -47,7 +69,7 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
   @spec render(meeting_map(), any()) :: Email.t()
   def render(meeting, error_reason) do
     RecipientLocale.with_user_id_locale(Map.get(meeting, :organizer_user_id), fn ->
-      error_details = describe_error(error_reason)
+      error_details = error_reason |> restore_reason() |> describe_error()
       locale = Gettext.get_locale(TymeslotWeb.Gettext)
       clock = HostClock.for_meeting(meeting, locale)
       owner_start_time = DateTimeUtils.convert_to_timezone(meeting.start_time, clock.timezone)
@@ -72,7 +94,7 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
   """
   @spec recipient_email(meeting_map()) :: String.t()
   def recipient_email(meeting),
-    do: meeting.organizer_email || Application.get_env(:tymeslot, :email)[:from_email]
+    do: meeting.organizer_email || AppEnv.get_env(:tymeslot, :email)[:from_email]
 
   defp recipient(meeting) do
     {meeting.organizer_name || dgettext("emails_integrations", "Calendar Owner"),
@@ -161,6 +183,15 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
         "The event exists in your calendar but could not be updated, so it may still show the old details."
       )
 
+  # Reached on a new booking as well as on a change, so it cannot say that
+  # an event exists.
+  defp describe_error(:booking_calendar_unavailable),
+    do:
+      dgettext(
+        "emails_integrations",
+        "The calendar this booking uses is no longer in your calendar list, so Tymeslot did not add or change its event there. Add the calendar back, or update the event in that calendar yourself."
+      )
+
   defp describe_error(:not_found),
     do:
       dgettext(
@@ -176,6 +207,23 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncError do
       )
 
   defp describe_error(error), do: TemplateHelper.format_error_reason(error)
+
+  @doc """
+  `error_reason` as an email job stores it, for `render/2` to read back: a
+  failure this email describes in words by its name, anything else as text
+  with addresses and credentials masked and its length bounded, since a
+  provider's error can quote a response body.
+  """
+  @spec storable_reason(term()) :: String.t()
+  def storable_reason(reason) when reason in @described, do: Atom.to_string(reason)
+
+  def storable_reason(reason) when is_binary(reason),
+    do: reason |> EmailMasker.mask_emails() |> Redactor.redact_and_truncate(@max_reason_bytes)
+
+  def storable_reason(reason), do: LogFormat.reason(reason)
+
+  defp restore_reason(reason) when is_binary(reason), do: Map.get(@by_stored_name, reason, reason)
+  defp restore_reason(reason), do: reason
 
   # The four causes are one list translated once, then laid out by whichever body
   # needs them. Keeping them as separate msgids from the surrounding prose means

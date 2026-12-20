@@ -1,12 +1,13 @@
 defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
   @moduledoc """
-  `Orchestrator.schedule_request_notifications/1` schedules three
-  independent jobs (request email, approval nudge, expiry). A failure in one
-  must not suppress the others — the expiry has a cron backstop, but the
-  nudge does not, so a lost request email must not also cost the nudge.
+  `Orchestrator.schedule_request_notifications/1` schedules two
+  independent jobs (request email, approval nudge). A failure in one must
+  not suppress the other, so a lost request email must not also cost the
+  nudge. The expiry, which frees the slot, is not a notification and is
+  never armed here.
   """
 
-  # async: false — :meck patches Oban globally for the duration of each test.
+  # async: false: the request-lifecycle tests patch `Webhooks` globally with :meck.
   use Tymeslot.DataCase, async: false
   use Oban.Testing, repo: Tymeslot.Repo
 
@@ -15,11 +16,12 @@ defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
 
   @moduletag :notifications
   @moduletag :bookings
+  @moduletag sync: [:meck, :app_env]
 
-  alias Ecto.Changeset
   alias Tymeslot.Meetings.Workers.ApprovalExpiryWorker
   alias Tymeslot.Notifications.Events
   alias Tymeslot.Notifications.Orchestrator
+  alias Tymeslot.Test.JobRefusal
   alias Tymeslot.Webhooks
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.SlackWorker
@@ -39,21 +41,10 @@ defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
     insert(:meeting, Map.merge(defaults, attrs))
   end
 
-  # Fails only the Oban.insert call for the request-email job, letting every
-  # other insert (the nudge, the expiry) go through unpatched.
+  # Fails only the insert of the request-email job, letting every other
+  # insert (the nudge, the expiry) go through.
   defp fail_request_email_inserts do
-    unload_if_mocked(Oban)
-    :meck.new(Oban, [:passthrough])
-
-    :meck.expect(Oban, :insert, fn changeset ->
-      if Changeset.get_field(changeset, :args)["action"] == "send_booking_request_emails" do
-        {:error, %Changeset{changeset | valid?: false, errors: [base: {"simulated", []}]}}
-      else
-        :meck.passthrough([changeset])
-      end
-    end)
-
-    on_exit(fn -> unload_if_mocked(Oban) end)
+    JobRefusal.refuse_inserts(JobRefusal.action("send_booking_request_emails"), :simulated)
   end
 
   defp unload_if_mocked(module) do
@@ -63,7 +54,7 @@ defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
   end
 
   describe "schedule_request_notifications/1" do
-    test "schedules a request email, a nudge and an expiry when all succeed" do
+    test "schedules a request email and a nudge, but no expiry, when all succeed" do
       meeting = held_meeting()
 
       assert {:ok, :notifications_scheduled} =
@@ -79,10 +70,10 @@ defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
         args: %{"action" => "send_booking_approval_nudge", "meeting_id" => meeting.id}
       )
 
-      assert_enqueued(worker: ApprovalExpiryWorker, args: %{"meeting_id" => meeting.id})
+      refute_enqueued(worker: ApprovalExpiryWorker, args: %{"meeting_id" => meeting.id})
     end
 
-    test "still arms the nudge and the expiry when the request-email insert fails" do
+    test "still arms the nudge when the request-email insert fails" do
       fail_request_email_inserts()
       meeting = held_meeting()
 
@@ -98,7 +89,7 @@ defmodule Tymeslot.Notifications.OrchestratorRequestNotificationsTest do
         args: %{"action" => "send_booking_approval_nudge", "meeting_id" => meeting.id}
       )
 
-      assert_enqueued(worker: ApprovalExpiryWorker, args: %{"meeting_id" => meeting.id})
+      refute_enqueued(worker: ApprovalExpiryWorker, args: %{"meeting_id" => meeting.id})
     end
   end
 

@@ -16,10 +16,7 @@ defmodule Tymeslot.Bookings.ActivationTest do
   booking back with it.
   """
 
-  # async: false already required by the module's own setup; the recovery
-  # tests below additionally patch Oban.insert/1 with :meck, which replaces
-  # the module globally for every process.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   import Tymeslot.Factory
@@ -27,8 +24,8 @@ defmodule Tymeslot.Bookings.ActivationTest do
   @moduletag :bookings
   @moduletag :video
 
-  alias Ecto.Changeset
   alias Tymeslot.Bookings.Activation
+  alias Tymeslot.Test.JobRefusal
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.VideoRoomWorker
 
@@ -246,21 +243,12 @@ defmodule Tymeslot.Bookings.ActivationTest do
       # Only the request-email insert fails. The host would never hear of the
       # request, so it is returned, and the jobs the same call armed roll
       # back with the booking.
-      :meck.new(Oban, [:passthrough])
+      JobRefusal.refuse_inserts(
+        JobRefusal.action("send_booking_request_emails"),
+        :simulated_failure
+      )
 
-      :meck.expect(Oban, :insert, fn changeset ->
-        if Changeset.get_field(changeset, :args)["action"] == "send_booking_request_emails" do
-          {:error, :simulated_failure}
-        else
-          :meck.passthrough([changeset])
-        end
-      end)
-
-      try do
-        assert {:error, _reason} = activate(meeting)
-      after
-        :meck.unload(Oban)
-      end
+      assert {:error, _reason} = activate(meeting)
 
       refute_enqueued(
         worker: EmailWorker,
@@ -283,21 +271,12 @@ defmodule Tymeslot.Bookings.ActivationTest do
       # Only the video-room insert fails; the fallback (`notify/1`) is what
       # guarantees the attendee still gets a confirmation email rather than
       # nothing at all when the video job cannot be enqueued.
-      :meck.new(Oban, [:passthrough])
+      JobRefusal.refuse_inserts(
+        JobRefusal.worker(VideoRoomWorker),
+        :simulated_failure
+      )
 
-      :meck.expect(Oban, :insert, fn changeset ->
-        if Changeset.get_field(changeset, :worker) == "Tymeslot.Workers.VideoRoomWorker" do
-          {:error, :simulated_failure}
-        else
-          :meck.passthrough([changeset])
-        end
-      end)
-
-      try do
-        assert {:ok, _pending} = activate(meeting, with_video_room: true)
-      after
-        :meck.unload(Oban)
-      end
+      assert {:ok, _pending} = activate(meeting, with_video_room: true)
 
       refute_enqueued(worker: VideoRoomWorker)
 
@@ -314,21 +293,12 @@ defmodule Tymeslot.Bookings.ActivationTest do
       user = insert(:user)
       meeting = meeting_for(user, %{status: :confirmed, video_integration_id: nil})
 
-      :meck.new(Oban, [:passthrough])
+      JobRefusal.refuse_inserts(
+        JobRefusal.action("send_confirmation_emails"),
+        :simulated_failure
+      )
 
-      :meck.expect(Oban, :insert, fn changeset ->
-        if Changeset.get_field(changeset, :args)["action"] == "send_confirmation_emails" do
-          {:error, :simulated_failure}
-        else
-          :meck.passthrough([changeset])
-        end
-      end)
-
-      try do
-        assert {:error, _reason} = activate(meeting)
-      after
-        :meck.unload(Oban)
-      end
+      assert {:error, _reason} = activate(meeting)
 
       refute_enqueued(
         worker: EmailWorker,
@@ -336,6 +306,25 @@ defmodule Tymeslot.Bookings.ActivationTest do
       )
 
       assert %{announced_at: nil} = Repo.reload!(meeting)
+    end
+  end
+
+  describe "activate_in_transaction/2 — announce: :series" do
+    test "a failed video-room insert is returned, so the series rolls back" do
+      user = insert(:user)
+      video_integration = insert(:video_integration, user: user, provider: "mirotalk")
+
+      meeting =
+        meeting_for(user, %{status: :confirmed, video_integration_id: video_integration.id})
+
+      # Unlike a booking of its own, which falls back to announcing
+      # without a room, the error comes back for the caller to roll back.
+      JobRefusal.refuse_inserts(
+        JobRefusal.worker(VideoRoomWorker),
+        :simulated_failure
+      )
+
+      assert {:error, _reason} = activate(meeting, with_video_room: true, announce: :series)
     end
   end
 end

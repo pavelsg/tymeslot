@@ -16,9 +16,9 @@ defmodule Tymeslot.Notifications.Email.LegacyQueuedJobsTest do
   @moduletag :notifications
   @moduletag :emails
 
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
-  alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.EmailWorker
 
   setup :verify_on_exit!
@@ -62,6 +62,7 @@ defmodule Tymeslot.Notifications.Email.LegacyQueuedJobsTest do
         job =
           insert_job(%{
             "action" => "send_booking_request_emails",
+            "relevant_until" => nil,
             "meeting_id" => meeting.id,
             unquote(flag) => true
           })

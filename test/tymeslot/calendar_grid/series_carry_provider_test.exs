@@ -11,7 +11,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
   inserting the rows it caches, and `Tymeslot.Workers.SeriesVideoWorker` is
   then run as Oban would run it.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -19,8 +19,9 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.CalendarGrid.SeriesCarry
   alias Tymeslot.CalendarGrid.SeriesTransfer
@@ -39,14 +40,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
   @link "https://video.example.com/join/weekly-sync"
 
   defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
+    with_scoped_config(:tymeslot, key, module)
   end
 
   setup do
@@ -197,7 +191,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  %{start_at: ~U[2026-11-02 09:00:00Z], end_at: ~U[2026-11-02 10:00:00Z]},
@@ -240,7 +234,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  %{start_at: ~U[2026-11-02 09:00:00Z], end_at: ~U[2026-11-02 10:00:00Z]},
@@ -268,7 +262,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  %{
@@ -402,7 +396,7 @@ defmodule Tymeslot.CalendarGrid.SeriesCarryProviderTest do
       serve(outlook())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 

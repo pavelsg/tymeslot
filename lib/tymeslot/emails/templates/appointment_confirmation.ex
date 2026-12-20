@@ -12,7 +12,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
   alias Tymeslot.Emails.RecipientLocale
   alias Tymeslot.Emails.Templates.AppointmentConfirmation.PaymentBlocks
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   alias Tymeslot.Emails.Shared.{
     Callouts,
@@ -21,18 +21,17 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
     JoinUrl,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     TemplateHelper,
     Text,
     TextBodyHelper
   }
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   # A confirmation email announces a positive outcome — the booking is set.
   @intent :confirmed
-
-  # The organiser reminder line's lead time when the payload names none.
-  @default_organizer_reminder %{value: 15, unit: "minutes"}
 
   @spec render(
           :attendee | :organizer | :guest,
@@ -40,6 +39,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
           Tymeslot.Emails.EmailService.appointment_details()
         ) :: Swoosh.Email.t()
   def render(:attendee, attendee_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     locale = RecipientLocale.attendee_locale(appointment_details)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
@@ -63,6 +63,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       #{MeetingComponents.meeting_details_table(meeting_details, locale)}
 
+      #{MeetingComponents.description_section(appointment_details)}
+
       #{MeetingComponents.organizer_note_box(@intent, appointment_details[:organizer_note])}
 
       #{MeetingComponents.custom_answers_section(appointment_details)}
@@ -74,6 +76,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
       end}
 
       #{if payment_receipt, do: PaymentBlocks.attendee_receipt_html(payment_receipt)}
+
+      #{MeetingComponents.calendar_links_section(@intent, appointment_details, :booked)}
 
       #{MeetingComponents.actions_section(@intent, dgettext("emails_booking", "Need to make changes?"), [%{text: dgettext("emails_booking", "Reschedule"), url: Map.get(appointment_details, :reschedule_url), style: :secondary}, %{text: dgettext("emails_booking", "Cancel Appointment"), url: Map.get(appointment_details, :cancel_url), style: :danger}])}
 
@@ -88,6 +92,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking", "Confirmed"),
           stage_title: dgettext("emails_booking", "You're booked."),
@@ -117,6 +122,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
       |> text_body(
         build_attendee_text_body(appointment_details, meeting_details, locale, payment_receipt)
       )
+      |> ReportLine.put_text(report_url)
       |> attachment(
         IcsGenerator.generate_ics_attachment(
           appointment_details,
@@ -128,6 +134,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
   end
 
   def render(:guest, guest_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     # Guests have no per-guest locale field; they intentionally inherit the
     # booker's locale (`:attendee_locale`) set when the booking was created.
     locale = RecipientLocale.attendee_locale(appointment_details)
@@ -145,6 +152,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       #{MeetingComponents.meeting_details_table(meeting_details, locale)}
 
+      #{MeetingComponents.description_section(appointment_details)}
+
       #{MeetingComponents.organizer_note_box(@intent, appointment_details[:organizer_note])}
 
       #{if guest_video_url do
@@ -158,6 +167,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking", "You're invited"),
           stage_title: dgettext("emails_booking", "You've been added as a guest"),
@@ -186,6 +196,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
       |> text_body(
         build_guest_text_body(appointment_details, meeting_details, guest_name, locale)
       )
+      |> ReportLine.put_text(report_url)
       |> attachment(
         IcsGenerator.generate_ics_attachment(
           # The calendar entry is where a guest is most likely to click from,
@@ -213,6 +224,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       #{MeetingComponents.meeting_details_table(meeting_details, organizer_locale(appointment_details))}
 
+      #{MeetingComponents.description_section(appointment_details)}
+
       #{if organizer_video_url do
         MeetingComponents.video_meeting_section(@intent, organizer_video_url,
         title: dgettext("emails_booking", "Host video call"),
@@ -221,9 +234,6 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
 
       #{MeetingComponents.custom_answers_section(appointment_details)}
       #{if organiser_payment, do: PaymentBlocks.organizer_summary_html(organiser_payment)}
-
-      #{Text.section_title(dgettext("emails_booking", "Preparation reminders"))}
-      #{Text.bullet_list(organizer_prep_items(appointment_details))}
 
       #{MeetingComponents.actions_section(@intent, dgettext("emails_booking", "Need to make changes?"), [%{text: dgettext("emails_booking", "Open in dashboard"), url: Map.get(appointment_details, :dashboard_url), style: :primary}, %{text: dgettext("emails_booking", "Reschedule"), url: Map.get(appointment_details, :reschedule_url), style: :secondary}, %{text: dgettext("emails_booking", "Cancel Appointment"), url: Map.get(appointment_details, :cancel_url), style: :danger}])}
       """
@@ -276,7 +286,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
     #{dgettext("emails_booking", "I'm looking forward to our meeting. I've blocked the time on my calendar and will be ready for you.")}
 
     #{GroupSession.text(appointment_details)}#{dgettext("emails_booking", "MEETING DETAILS:")}
-    #{meeting_details}#{TextBodyHelper.format_organizer_note(appointment_details, locale)}#{video_section}#{custom_answers}
+    #{meeting_details}#{MeetingComponents.description_text(appointment_details)}#{TextBodyHelper.format_organizer_note(appointment_details, locale)}#{video_section}#{custom_answers}#{MeetingComponents.calendar_links_text(appointment_details, :booked)}
     #{action_links}#{payment_section}
     #{if appointment_details.organizer_contact_info, do: "\n#{dgettext("emails_booking", "QUESTIONS?")}\n#{appointment_details.organizer_contact_info}\n"}
     #{if appointment_details.reminders_summary, do: "\n#{appointment_details.reminders_summary}\n", else: ""}
@@ -337,7 +347,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
     #{guest_invited_line(appointment_details)}
 
     #{dgettext("emails_booking", "MEETING DETAILS:")}
-    #{meeting_details}#{TextBodyHelper.format_organizer_note(appointment_details, locale)}#{video_section}#{TextBodyHelper.format_guest_answers(appointment_details, dgettext("emails_booking", "WILL YOU BE THERE?"), dgettext("emails_booking", "You can change your response any time using the links above."))}
+    #{meeting_details}#{MeetingComponents.description_text(appointment_details)}#{TextBodyHelper.format_organizer_note(appointment_details, locale)}#{video_section}#{TextBodyHelper.format_guest_answers(appointment_details, dgettext("emails_booking", "WILL YOU BE THERE?"), dgettext("emails_booking", "You can change your response any time using the links above."))}
     """
   end
 
@@ -386,26 +396,33 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
     #{stage[:stage_subtitle]}#{attendee_info}
 
     #{dgettext("emails_booking", "MEETING DETAILS:")}
-    #{meeting_details}#{video_section}#{custom_answers}#{action_links}#{payment_section}
-
-    #{dgettext("emails_booking", "PREPARATION REMINDERS:")}
-    #{TextBodyHelper.format_bullets(organizer_prep_items(appointment_details))}
+    #{meeting_details}#{MeetingComponents.description_text(appointment_details)}#{video_section}#{custom_answers}#{action_links}#{payment_section}
 
     #{dgettext("emails_booking", "Best,")}
     #{appointment_details.organizer_name}
     """
   end
 
-  # A meeting the host confirmed from their poll was not booked by anyone,
-  # so the organiser's copy says the poll is confirmed rather than naming
-  # one of its guests as the one who booked
-  # (`AppointmentBuilder.organizer_copy/2`).
-  defp organizer_stage(%{host_managed: true} = appointment_details) do
+  # A meeting the host manages was not booked by anyone, so the organiser's
+  # copy names the meeting rather than one of its guests as the one who
+  # booked (`AppointmentBuilder.organizer_copy/2`). It says the poll is
+  # confirmed only when a poll was: one the host made in their calendar
+  # without a main participant was simply set up.
+  defp organizer_stage(%{host_managed: true, from_poll: true} = appointment_details) do
     [
       eyebrow: dgettext("emails_booking", "Poll confirmed"),
       stage_title: appointment_details.attendee_name,
       stage_subtitle:
         dgettext("emails_booking", "Your poll is confirmed, and everyone on it is invited.")
+    ]
+  end
+
+  defp organizer_stage(%{host_managed: true} = appointment_details) do
+    [
+      eyebrow: dgettext("emails_booking", "Meeting scheduled"),
+      stage_title: appointment_details.attendee_name,
+      stage_subtitle:
+        dgettext("emails_booking", "Your meeting is set, and everyone on it is invited.")
     ]
   end
 
@@ -420,8 +437,15 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
     ]
   end
 
-  defp organizer_subject(%{host_managed: true} = appointment_details, date) do
+  defp organizer_subject(%{host_managed: true, from_poll: true} = appointment_details, date) do
     dgettext("emails_booking", "Poll confirmed: %{title} - %{date}",
+      title: appointment_details.attendee_name,
+      date: date
+    )
+  end
+
+  defp organizer_subject(%{host_managed: true} = appointment_details, date) do
+    dgettext("emails_booking", "Meeting scheduled: %{title} - %{date}",
       title: appointment_details.attendee_name,
       date: date
     )
@@ -432,47 +456,6 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmation do
       name: appointment_details.attendee_name,
       date: date
     )
-  end
-
-  @doc """
-  The organiser's preparation reminders, in their locale: the one list both
-  the HTML and the plain-text body of their confirmation render.
-  """
-  @spec organizer_prep_items(Tymeslot.Emails.EmailService.appointment_details()) :: [
-          String.t()
-        ]
-  def organizer_prep_items(appointment_details) do
-    Gettext.with_locale(TymeslotWeb.Gettext, organizer_locale(appointment_details), fn ->
-      [
-        dgettext("emails_booking", "Review any relevant materials"),
-        dgettext("emails_booking", "Prepare an agenda if needed"),
-        dgettext("emails_booking", "Test video/audio setup if virtual"),
-        organizer_reminder_item(appointment_details)
-      ]
-    end)
-  end
-
-  defp organizer_reminder_item(appointment_details) do
-    if Map.get(appointment_details, :reminders_enabled) != false do
-      reminder_time = format_reminder_for_organizer(appointment_details)
-      dgettext("emails_booking", "Set a reminder %{time} before", time: reminder_time)
-    else
-      dgettext("emails_booking", "No reminder emails are scheduled for this appointment")
-    end
-  end
-
-  # The reminder's lead time in the organiser's locale, in the form the
-  # "before" sentence takes ("1 Tag", "1 годину"), not a duration's ("24
-  # Stunden", "1 година"), and never the attendee's pre-localised string. A
-  # payload without one reads as the 15 minutes it always has.
-  defp format_reminder_for_organizer(appointment_details) do
-    raw =
-      case Map.get(appointment_details, :reminder_raw) do
-        %{value: _value, unit: _unit} = raw -> raw
-        _other -> @default_organizer_reminder
-      end
-
-    Formatting.format_reminder_label(raw, organizer_locale(appointment_details))
   end
 
   defp organizer_locale(appointment_details),

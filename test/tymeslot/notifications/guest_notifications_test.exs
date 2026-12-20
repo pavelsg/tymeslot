@@ -7,13 +7,14 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
   import Mox
   import Tymeslot.Factory
 
-  alias Tymeslot.Bookings.MeetingLinks
+  alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.Emails.EmailScheduler
   alias Tymeslot.EmailServiceMock
   alias Tymeslot.Meetings.Approval
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.GuestSchema
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Notifications.EmailHandlers
   alias Tymeslot.Notifications.GuestNotifications
@@ -48,7 +49,7 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
   # sent and nothing is built for them.
   defp unused_view(_meeting), do: flunk("no guest here reads the meeting in a view of their own")
 
-  describe "reset_for_new_time/1, then notify_rescheduled/4" do
+  describe "GuestQueries.reset_for_new_time/1, then notify_rescheduled/4" do
     test "resets every answer and asks every guest again, declined ones included" do
       %{meeting: meeting, accepted: accepted, declined: declined} = meeting_with_guests()
 
@@ -59,7 +60,7 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
         {:ok, :sent}
       end)
 
-      assert :ok = GuestNotifications.reset_for_new_time(meeting)
+      assert GuestQueries.reset_for_new_time(meeting.id) == 2
 
       assert :ok =
                GuestNotifications.notify_rescheduled(meeting, %{uid: meeting.uid}, &unused_view/1)
@@ -221,6 +222,22 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
       assert_received {:guest_send, "yes@example.com"}
       refute_received {:guest_send, _email}
     end
+
+    test "the released-request guest job retries, and the retry writes only to the guest missed" do
+      %{meeting: meeting} = meeting_with_guests(moved(%{status: :cancelled}))
+
+      fail_once_for("no@example.com", :send_guest_cancellation)
+
+      :ok = EmailScheduler.schedule_released_guest_cancellations(meeting.id)
+
+      assert {:error, "1 guest email(s) failed"} = run_job("send_released_guest_cancellations")
+      assert_received {:guest_send, "yes@example.com"}
+      assert_received {:guest_send, "no@example.com"}
+
+      assert :ok = run_job("send_released_guest_cancellations")
+      assert_received {:guest_send, "no@example.com"}
+      refute_received {:guest_send, _email}
+    end
   end
 
   # An attendee whose address the provider suppressed must not cost the
@@ -298,18 +315,6 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
     end
   end
 
-  describe "reset_for_new_time/1" do
-    test "resets the answers without emailing anyone" do
-      %{meeting: meeting} = meeting_with_guests()
-
-      assert :ok = GuestNotifications.reset_for_new_time(meeting)
-
-      assert Enum.all?(GuestQueries.list_for_meeting(meeting.id), &(&1.status == :pending))
-      # Still on record as invited: approval tells them about the move.
-      assert GuestQueries.list_unsent_for_meeting(meeting.id) == []
-    end
-  end
-
   describe "notify_reapproved/4 (via Approval.approve/1 and the reschedule email job)" do
     defp held(attrs) do
       user = insert(:user)
@@ -329,7 +334,7 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
 
     test "approving a rescheduled booking sends its invited guests the reschedule email" do
       %{meeting: meeting} = meeting_with_guests(held(%{}))
-      GuestNotifications.reset_for_new_time(meeting)
+      GuestQueries.reset_for_new_time(meeting.id)
 
       expect(EmailServiceMock, :send_reschedule_email_to_organizer, fn _email, _details ->
         {:ok, :sent}
@@ -377,22 +382,39 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
       assert :ok = GuestNotifications.notify_cancelled(meeting, %{uid: meeting.uid})
     end
 
-    test "declining a rescheduled request that had been confirmed tells the guests" do
-      user = insert(:user)
+    for {how, release} <- [{"declining", :decline}, {"expiring", :expire}] do
+      test "#{how} a rescheduled request that had been confirmed tells the guests from a job" do
+        user = insert(:user)
 
-      %{meeting: meeting} =
-        meeting_with_guests(%{
-          status: :awaiting_approval,
-          organizer_user_id: user.id,
-          approval_requested_at: DateTime.utc_now(:second),
-          approval_deadline_at: DateTime.add(DateTime.utc_now(:second), 24, :hour)
-        })
+        %{meeting: meeting} =
+          meeting_with_guests(%{
+            status: :awaiting_approval,
+            organizer_user_id: user.id,
+            approval_requested_at: DateTime.utc_now(:second),
+            approval_deadline_at: DateTime.add(DateTime.utc_now(:second), 24, :hour)
+          })
 
-      expect(EmailServiceMock, :send_guest_cancellation, 2, fn _email, _details ->
-        {:ok, :sent}
-      end)
+        test_pid = self()
 
-      assert {:ok, _declined} = Approval.decline(meeting)
+        stub(EmailServiceMock, :send_guest_cancellation, fn email, _details ->
+          send(test_pid, {:guest_send, email})
+          {:ok, :sent}
+        end)
+
+        assert {:ok, _released} = apply(Approval, unquote(release), [meeting])
+        refute_received {:guest_send, _email}
+
+        # Guest-only: the booker and the host hear the outcome from its own job.
+        assert [job] =
+                 all_enqueued(
+                   worker: EmailWorker,
+                   args: %{"action" => "send_released_guest_cancellations"}
+                 )
+
+        assert :ok = perform_job(EmailWorker, job.args)
+        assert_received {:guest_send, "yes@example.com"}
+        assert_received {:guest_send, "no@example.com"}
+      end
     end
 
     test "declining a request that was never confirmed leaves the guests alone" do
@@ -408,6 +430,11 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
         })
 
       assert {:ok, _declined} = Approval.decline(meeting)
+
+      refute_enqueued(
+        worker: EmailWorker,
+        args: %{"action" => "send_released_guest_cancellations"}
+      )
     end
 
     test "the cancellation email job tells the guests alongside host and booker" do
@@ -478,6 +505,25 @@ defmodule Tymeslot.Notifications.GuestNotificationsTest do
 
       assert_received {:built, "en", "Europe/Berlin"}
       refute_received {:built, _locale, _timezone}
+    end
+  end
+
+  describe "guest_details/2" do
+    # What the booker paid is between them and the host: a paid booking's
+    # payload carries the payment for the organiser's copy, and a guest's
+    # copy must not.
+    test "a guest's payload carries nothing of the booker's payment" do
+      %{meeting: meeting, accepted: guest} = meeting_with_guests()
+      insert(:paid_booking_payment, meeting: meeting)
+
+      details = AppointmentBuilder.from_meeting(meeting)
+      assert %{amount_cents: _amount} = details.booking_payment
+
+      guest_view = GuestNotifications.guest_details(details, guest)
+
+      refute Map.has_key?(guest_view, :booking_payment)
+      refute Map.has_key?(guest_view, :attendee_email)
+      assert guest_view.guest_name == guest.email
     end
   end
 end

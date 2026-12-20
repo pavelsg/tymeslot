@@ -16,20 +16,24 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
 
   alias Tymeslot.Emails.RecipientLocale
   alias Tymeslot.Emails.Templates.AppointmentCancellation.RefundNotice
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   alias Tymeslot.Emails.Shared.{
     Buttons,
     Formatting,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     TemplateHelper,
     Text,
     TextBodyHelper,
     Urls
   }
 
+  alias Tymeslot.Utils.LocaleFormat
+
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   # A cancellation email communicates a negative state change.
   @intent :cancelled
@@ -43,6 +47,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
         ) ::
           Swoosh.Email.t()
   def render(:attendee, attendee_email, %{seat_given_up: true} = appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     appointment_details = Formatting.without_location_note(appointment_details)
     locale = RecipientLocale.attendee_locale(appointment_details)
 
@@ -62,6 +67,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking_changes", "Cancelled"),
           stage_title: dgettext("emails_booking_changes", "Spot cancelled"),
@@ -85,11 +91,13 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
       )
       |> html_body(TemplateHelper.compile_template(mjml_content, organizer_details))
       |> text_body(text_body_seat_given_up(appointment_details, meeting_details, locale))
+      |> ReportLine.put_text(report_url)
       |> attachment(cancel_ics_attachment(appointment_details, locale))
     end)
   end
 
   def render(:attendee, attendee_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     appointment_details = Formatting.without_location_note(appointment_details)
 
     locale = RecipientLocale.attendee_locale(appointment_details)
@@ -113,6 +121,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking_changes", "Cancelled"),
           stage_title: dgettext("emails_booking_changes", "Meeting cancelled"),
@@ -140,11 +149,13 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
       )
       |> html_body(html_body)
       |> text_body(text_body_attendee(appointment_details, meeting_details, locale))
+      |> ReportLine.put_text(report_url)
       |> attachment(cancel_ics_attachment(appointment_details, locale))
     end)
   end
 
   def render(:guest, guest_email, appointment_details) do
+    report_url = ReportLine.url(appointment_details)
     appointment_details = Formatting.without_location_note(appointment_details)
 
     # Guests inherit the booker's locale, as their invitation does.
@@ -165,6 +176,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
 
       organizer_details =
         TemplateHelper.build_organizer_details(appointment_details,
+          report_url: report_url,
           intent: @intent,
           eyebrow: dgettext("emails_booking_changes", "Cancelled"),
           stage_title: dgettext("emails_booking_changes", "Meeting cancelled"),
@@ -191,6 +203,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
       )
       |> html_body(html_body)
       |> text_body(text_body_guest(appointment_details, meeting_details, guest_name, locale))
+      |> ReportLine.put_text(report_url)
       |> attachment(cancel_ics_attachment(appointment_details, locale))
     end)
   end
@@ -270,10 +283,13 @@ defmodule Tymeslot.Emails.Templates.AppointmentCancellation do
     given_up =
       dgettext(
         "emails_booking_changes",
-        "Hi %{name} - you've given up your spot in %{meeting} on %{date}.",
+        "Hi %{name} - you've given up your spot in %{meeting} on %{on_date}.",
         name: appointment_details.attendee_name,
         meeting: appointment_details.meeting_type || appointment_details.title,
-        date: Formatting.format_datetime(appointment_details.start_time_attendee_tz, locale)
+        on_date:
+          appointment_details.start_time_attendee_tz
+          |> Formatting.format_datetime(locale)
+          |> LocaleFormat.with_article(:none, locale)
       )
 
     case goes_ahead_line(appointment_details) do

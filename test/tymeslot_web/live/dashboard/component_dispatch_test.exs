@@ -9,7 +9,7 @@ defmodule TymeslotWeb.Dashboard.ComponentDispatchTest do
   alias Tymeslot.Profiles
   alias TymeslotWeb.Dashboard.AutomationSettingsComponent
   alias TymeslotWeb.Dashboard.BookingsManagementComponent
-  alias TymeslotWeb.Dashboard.CalendarGridComponent
+  alias TymeslotWeb.Dashboard.Calendar.CalendarSurface
   alias TymeslotWeb.Dashboard.CalendarSettingsComponent
   alias TymeslotWeb.Dashboard.ComponentDispatch
   alias TymeslotWeb.Dashboard.DashboardOverviewComponent
@@ -35,7 +35,7 @@ defmodule TymeslotWeb.Dashboard.ComponentDispatchTest do
       {:availability, ScheduleSettingsComponent},
       {:meeting_settings, ServiceSettingsComponent},
       {:locations, LocationsComponent},
-      {:calendar, CalendarGridComponent},
+      {:calendar, CalendarSurface},
       {:calendar_integration, CalendarSettingsComponent},
       {:video_integration, VideoSettingsComponent},
       {:automation, AutomationSettingsComponent},
@@ -74,16 +74,18 @@ defmodule TymeslotWeb.Dashboard.ComponentDispatchTest do
   end
 
   describe "props_for_action/1" do
-    test ":overview surfaces the agenda as shared_data" do
+    test ":overview surfaces the agenda and the refused bookings notice as shared_data" do
       agenda = %Day{today: [%{id: 1}]}
-      assigns = %{live_action: :overview, agenda: agenda}
+      notice = %{count: 1, last_refused_at: ~U[2026-12-10 09:00:00Z], room_at: nil}
+      assigns = %{live_action: :overview, agenda: agenda, refused_bookings: notice}
 
-      assert ComponentDispatch.props_for_action(assigns) == %{shared_data: %{agenda: agenda}}
+      assert ComponentDispatch.props_for_action(assigns) ==
+               %{shared_data: %{agenda: agenda, refused_bookings: notice}}
     end
 
     test ":overview defaults the agenda to an empty Day when missing" do
       assert ComponentDispatch.props_for_action(%{live_action: :overview}) ==
-               %{shared_data: %{agenda: %Day{}}}
+               %{shared_data: %{agenda: %Day{}, refused_bookings: nil}}
     end
 
     test ":settings prefills the profile timezone from the detected timezone" do

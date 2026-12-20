@@ -6,9 +6,11 @@ defmodule Tymeslot.MeetingPayments.AccountCurrency do
   currency. Reached through `Tymeslot.MeetingPayments`.
   """
 
+  alias Tymeslot.Features
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
   alias Tymeslot.MeetingPayments.ConnectAccountSchema
   alias Tymeslot.MeetingPayments.Currency
+  alias Tymeslot.MeetingPayments.SeatPaymentQueries
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.MeetingTypes.MeetingTypeQueries
   alias Tymeslot.Repo
@@ -112,7 +114,10 @@ defmodule Tymeslot.MeetingPayments.AccountCurrency do
   :no_reset}` when the account had none, `{:ok, :unchanged}` when `currency`
   is already the account's, `{:error, :unsupported_currency}` for a currency
   outside the allowlist, `{:error, :pending_payments_exist}` while the host
-  has meetings awaiting payment (they must be resolved first), or
+  has meetings awaiting payment or a seat checkout open on a group meeting
+  (they must be resolved first), the `Tymeslot.Features.meeting_payments_access/1`
+  refusal for a host who may not use meeting payments (a host whose plan
+  lapsed keeps their account to settle refunds, but may not reprice), or
   `{:error, reason}` on other failures.
 
   The account row is locked for the whole change, as a checkout locks it to
@@ -125,17 +130,19 @@ defmodule Tymeslot.MeetingPayments.AccountCurrency do
           | {:error, :unsupported_currency | :pending_payments_exist}
           | {:error, term()}
   def change_default_currency(%ConnectAccountSchema{user_id: user_id}, currency) do
-    if Currency.allowed?(currency) do
+    with :ok <- check_currency(currency),
+         :ok <- Features.meeting_payments_access(user_id) do
       Repo.transaction(fn ->
         case change_locked_currency(ConnectAccountQueries.lock_live_for_user(user_id), currency) do
           {:ok, outcome} -> outcome
           {:error, reason} -> Repo.rollback(reason)
         end
       end)
-    else
-      {:error, :unsupported_currency}
     end
   end
+
+  defp check_currency(currency),
+    do: if(Currency.allowed?(currency), do: :ok, else: {:error, :unsupported_currency})
 
   defp change_locked_currency(nil, _currency), do: {:error, :not_found}
 
@@ -149,9 +156,12 @@ defmodule Tymeslot.MeetingPayments.AccountCurrency do
     end
   end
 
+  # A seat checkout can be open on a group meeting other bookers have
+  # already confirmed, so the meeting's status alone does not show it.
   defp check_no_pending_payments(user_id) do
-    if MeetingQueries.count_awaiting_payment_for_organizer(user_id) > 0,
-      do: {:error, :pending_payments_exist},
-      else: :ok
+    if MeetingQueries.count_awaiting_payment_for_organizer(user_id) > 0 or
+         SeatPaymentQueries.pending_seat_payment_for_host?(user_id),
+       do: {:error, :pending_payments_exist},
+       else: :ok
   end
 end

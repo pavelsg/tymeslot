@@ -1,8 +1,9 @@
 defmodule Tymeslot.Integrations.CalendarTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
   @moduletag :integrations
 
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
   import Mox
 
@@ -90,22 +91,8 @@ defmodule Tymeslot.Integrations.CalendarTest do
   end
 
   describe "calendar_module configuration" do
-    setup do
-      original_module = Application.get_env(:tymeslot, :calendar_module)
-
-      on_exit(fn ->
-        if original_module do
-          Application.put_env(:tymeslot, :calendar_module, original_module)
-        else
-          Application.delete_env(:tymeslot, :calendar_module)
-        end
-      end)
-
-      :ok
-    end
-
     test "falls back to Operations when configured module does not exist" do
-      Application.put_env(:tymeslot, :calendar_module, NonExistentModule)
+      with_scoped_config(:tymeslot, :calendar_module, NonExistentModule)
 
       user = insert(:user)
       insert(:calendar_integration, user: user, provider: "google", is_active: true)
@@ -333,7 +320,7 @@ defmodule Tymeslot.Integrations.CalendarTest do
         Calendar.set_event_colour(user.id, {:external, integ.id, "uid-1"}, "blueberry")
 
       :ok = Calendar.clear_event_colour(user.id, {:external, integ.id, "uid-1"})
-      assert Calendar.overrides_for(user.id) == %{}
+      assert Calendar.overrides_for(user.id) == %{{:external, integ.id, "uid-1"} => nil}
     end
 
     test "sets a durable override for a meeting", %{user: user} do

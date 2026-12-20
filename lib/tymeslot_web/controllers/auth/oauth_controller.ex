@@ -10,6 +10,7 @@ defmodule TymeslotWeb.OAuthController do
 
   alias Tymeslot.Auth
   alias Tymeslot.Auth.OAuth.Providers
+  alias Tymeslot.Auth.Telemetry
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Security.RedirectPath
@@ -18,6 +19,7 @@ defmodule TymeslotWeb.OAuthController do
   alias TymeslotWeb.Helpers.ClientIP
   alias TymeslotWeb.OAuthController.InvitationResponse
   alias TymeslotWeb.OAuthFlow
+  alias TymeslotWeb.Plugs.LocalePlug
   alias TymeslotWeb.Plugs.ReturnTo
 
   @type provider :: Providers.provider()
@@ -76,12 +78,13 @@ defmodule TymeslotWeb.OAuthController do
 
   # Every public entry point is rate limited by IP; the violation is logged
   # and answered the same way, so a new action cannot apply half the gate.
-  defp with_rate_limit(conn, action, on_allowed) do
+  defp with_rate_limit(conn, action, on_allowed, on_refused \\ fn -> :ok end) do
     case Auth.check_social_rate_limit(action, ClientIP.request_opts(conn)) do
       :ok ->
         on_allowed.()
 
       {:error, :rate_limited, _message} ->
+        on_refused.()
         {message, redirect_path} = rate_limited_reply(action, conn)
         AuthControllerHelpers.handle_rate_limited(conn, message, redirect_path)
     end
@@ -123,10 +126,14 @@ defmodule TymeslotWeb.OAuthController do
         # Checked again here, not only when the flow starts: a flow begun
         # before an admin switched the provider off must not still sign in.
         if social_auth_enabled?(provider_atom) do
-          with_rate_limit(conn, :callback, fn ->
-            handle_provider_callback(conn, provider_atom, code, state)
-          end)
+          with_rate_limit(
+            conn,
+            :callback,
+            fn -> handle_provider_callback(conn, provider_atom, code, state) end,
+            fn -> Telemetry.oauth_completed(provider_atom, :failure, :rate_limited) end
+          )
         else
+          Telemetry.oauth_completed(provider_atom, :failure, :provider_disabled)
           disabled_redirect(conn, provider_atom)
         end
 
@@ -135,9 +142,13 @@ defmodule TymeslotWeb.OAuthController do
     end
   end
 
-  def callback(conn, %{"provider" => provider}) do
+  # The provider sends no code when it refused the sign-in, or the visitor
+  # declined it there.
+  def callback(conn, %{"provider" => provider} = params) do
     case validate_oauth_provider(provider) do
       {:ok, provider_atom} ->
+        Telemetry.oauth_completed(provider_atom, :failure, codeless_reason(params))
+
         conn
         |> put_flash(
           :error,
@@ -147,7 +158,7 @@ defmodule TymeslotWeb.OAuthController do
             provider: provider_name(provider_atom)
           )
         )
-        |> redirect(to: ~p"/?auth=login")
+        |> redirect(to: ~p"/auth/login?error=oauth")
 
       {:error, :unsupported_oauth_provider} ->
         unsupported_provider(conn, provider, get_login_path(conn))
@@ -162,6 +173,10 @@ defmodule TymeslotWeb.OAuthController do
     )
     |> redirect(to: get_login_path(conn))
   end
+
+  defp codeless_reason(%{"error" => "access_denied"}), do: :access_denied
+  defp codeless_reason(%{"error" => _error}), do: :oauth_error
+  defp codeless_reason(_params), do: :incomplete_callback
 
   @doc """
   Handles OAuth completion form submission from modal.
@@ -194,7 +209,9 @@ defmodule TymeslotWeb.OAuthController do
   defp process_oauth_completion(conn, params) do
     pending = get_session(conn, :pending_oauth_registration)
 
-    case Auth.complete_social_registration(pending, params, ClientIP.request_opts(conn)) do
+    opts = [detected_locale: LocalePlug.detected_locale(conn)] ++ ClientIP.request_opts(conn)
+
+    case Auth.complete_social_registration(pending, params, opts) do
       # An address typed into the form, taken or free: nothing was created,
       # and both are answered with the same page, flash and session.
       {:ok, provider, :check_email, delivery} ->
@@ -304,9 +321,9 @@ defmodule TymeslotWeb.OAuthController do
     |> redirect(to: ~p"/auth/login")
   end
 
-  # Only an account created with an unproved email awaits verification, and
-  # neither completion path creates one any more; one made before that change
-  # is answered as a provider sign-in to it would be.
+  # Only an account created with an unproved email awaits verification. Neither
+  # completion path creates one, but an existing one is answered as a provider
+  # sign-in to it would be.
   defp respond_to_completion({:verification_required, _conn, _provider, _delivery} = result),
     do: respond_to_oauth_result(result, success_path: ~p"/dashboard", login_path: ~p"/auth/login")
 
@@ -363,6 +380,7 @@ defmodule TymeslotWeb.OAuthController do
               reason in [
                 :email_required,
                 :invalid_email,
+                :disposable_email,
                 :terms_not_accepted,
                 :email_already_taken
               ] do
@@ -565,7 +583,7 @@ defmodule TymeslotWeb.OAuthController do
     success_path =
       RedirectPath.sanitize(conn.params["success_path"], configured_success_path)
 
-    login_path = ~p"/?auth=login"
+    login_path = ~p"/auth/login?error=oauth"
 
     [success_path: success_path, login_path: login_path]
   end

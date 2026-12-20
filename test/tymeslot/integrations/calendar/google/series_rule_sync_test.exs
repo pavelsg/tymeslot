@@ -10,10 +10,11 @@ defmodule Tymeslot.Integrations.Calendar.Google.SeriesRuleSyncTest do
 
   @moduletag :calendar
   @moduletag :integrations
+  @moduletag sync: [:mox_global, :app_env]
 
   import Mox
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
   alias Tymeslot.Integrations.Calendar.Google.SeriesMaster
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema

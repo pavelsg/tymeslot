@@ -131,17 +131,27 @@ defmodule Tymeslot.Webhooks.WebhookQueries do
   """
   @spec increment_failure_count(WebhookSchema.t(), String.t()) ::
           {:ok, WebhookSchema.t()} | {:error, :not_found}
-  def increment_failure_count(%WebhookSchema{id: id}, reason) do
+  def increment_failure_count(%WebhookSchema{id: id}, reason),
+    do: record_failure(id, reason, inc: [failure_count: 1])
+
+  @doc """
+  Records the failure reason as the webhook's last status without counting
+  it towards the failure limit.
+  """
+  @spec record_failed_attempt(WebhookSchema.t(), String.t()) ::
+          {:ok, WebhookSchema.t()} | {:error, :not_found}
+  def record_failed_attempt(%WebhookSchema{id: id}, reason), do: record_failure(id, reason, [])
+
+  defp record_failure(id, reason, updates) do
+    set = [
+      last_status: DeliveryStatus.encode_failure(reason),
+      last_triggered_at: DateTime.utc_now(:second)
+    ]
+
     case WebhookSchema
          |> where([w], w.id == ^id)
          |> select([w], w)
-         |> Repo.update_all(
-           set: [
-             last_status: DeliveryStatus.encode_failure(reason),
-             last_triggered_at: DateTime.utc_now(:second)
-           ],
-           inc: [failure_count: 1]
-         ) do
+         |> Repo.update_all([set: set] ++ updates) do
       {0, []} ->
         {:error, :not_found}
 
@@ -151,17 +161,13 @@ defmodule Tymeslot.Webhooks.WebhookQueries do
   end
 
   @doc """
-  Disables a webhook with a reason.
+  Disables a webhook with a reason; see `IntegrationQueries.auto_disable/3`.
   """
   @spec disable_webhook(WebhookSchema.t(), String.t()) ::
-          {:ok, WebhookSchema.t()} | {:error, Ecto.Changeset.t()}
-  def disable_webhook(%WebhookSchema{} = webhook, reason) do
-    update_state(webhook, %{
-      is_active: false,
-      disabled_at: DateTime.utc_now(),
-      disabled_reason: reason
-    })
-  end
+          {:ok, WebhookSchema.t(), WebhookSchema.t() | nil}
+          | {:error, :not_found | Ecto.Changeset.t()}
+  def disable_webhook(%WebhookSchema{id: id}, reason),
+    do: IntegrationQueries.auto_disable(WebhookSchema, id, reason)
 
   @doc """
   Re-enables a disabled webhook (resets failure count).

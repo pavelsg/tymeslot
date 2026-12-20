@@ -1,20 +1,20 @@
 defmodule Tymeslot.Workers.ObanQueueMonitorWorkerTest do
-  # async: false — the batching test swaps the global :admin_alerts_impl so it can
-  # inspect the aggregated alert payload.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :workers
 
   use Oban.Testing, repo: Tymeslot.Repo
 
   alias Ecto.Changeset
+  alias Tymeslot.Infrastructure.AdminAlerts.AlertTypes
   alias Tymeslot.Test.LogCapture
   alias Tymeslot.Workers.ObanQueueMonitorWorker
 
   import ExUnit.CaptureLog
   import Tymeslot.AdminAlertsCaptureHelpers
+  import Tymeslot.ConfigTestHelpers
 
-  setup :capture_admin_alerts
+  setup :capture_scoped_admin_alerts
 
   describe "perform/1" do
     test "completes successfully with no unhealthy queues" do
@@ -162,6 +162,34 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorkerTest do
              |> Enum.sort() == ["queue_1", "queue_2", "queue_3"]
     end
 
+    @tag :capture_log
+    test "a steady accumulation keeps one dedup key across runs, and a severe one gets its own" do
+      with_scoped_config(:tymeslot, :oban_monitoring, %{job_accumulation_threshold: 2})
+
+      run = fn new_jobs ->
+        for _i <- 1..new_jobs do
+          insert_job(%{worker: "SomeWorker", queue: "steady_queue", state: "available"})
+        end
+
+        assert :ok = perform_job(ObanQueueMonitorWorker, %{})
+        assert_receive {:send_alert, :oban_jobs_accumulating, payload}
+        payload
+      end
+
+      first = run.(3)
+      next_hour = run.(2)
+      severe = run.(15)
+
+      assert {first.band, next_hour.band, severe.band} == {"elevated", "elevated", "severe"}
+      refute first.affected_queues == next_hour.affected_queues
+
+      assert AlertTypes.dedup_key(:oban_jobs_accumulating, first) ==
+               AlertTypes.dedup_key(:oban_jobs_accumulating, next_hour)
+
+      refute AlertTypes.dedup_key(:oban_jobs_accumulating, first) ==
+               AlertTypes.dedup_key(:oban_jobs_accumulating, severe)
+    end
+
     test "ignores jobs older than 7 days for performance" do
       # Create very old jobs (8 days old)
       eight_days_ago = DateTime.add(DateTime.utc_now(), -8, :day)
@@ -175,7 +203,7 @@ defmodule Tymeslot.Workers.ObanQueueMonitorWorkerTest do
         })
       end
 
-      LogCapture.attach()
+      LogCapture.attach(scope: :test)
 
       assert :ok = perform_job(ObanQueueMonitorWorker, %{})
 

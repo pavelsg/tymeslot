@@ -16,9 +16,7 @@ defmodule TymeslotWeb.Themes.Quill.Payment.Processing do
       assign(
         assigns,
         :status,
-        PaymentReturn.progress(
-          PaymentReturn.outcome(assigns.loading, assigns.payment, assigns.meeting)
-        )
+        PaymentReturn.progress(PaymentReturn.page_outcome(assigns))
       )
 
     ~H"""
@@ -33,9 +31,12 @@ defmodule TymeslotWeb.Themes.Quill.Payment.Processing do
     >
       <PaymentReturnComponents.processing_body
         loading={@loading}
+        series_count={assigns[:series_count]}
         payment={@payment}
         meeting={@meeting}
         rebook_path={assigns[:rebook_path]}
+        outcome={assigns[:outcome]}
+        seat_hold={assigns[:seat_hold]}
       />
     </Page.page>
     """

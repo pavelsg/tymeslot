@@ -17,6 +17,14 @@ defmodule Tymeslot.Integrations.Video.Update do
   reconnected by entering its new address together with the app password. A
   new subfolder on the same server keeps the stored one.
 
+  A Whereby API key is proven the same way whenever one is entered, so
+  entering the stored key again is a reconnect too, once Whereby accepts it.
+
+  A MiroTalk API key or address is proven when it changes. The edit form asks
+  for the key every time, so one left as it was is not tried again, and a
+  rename works while the server is down; on an integration that needs
+  reconnecting it is, since entering the key again is then the reconnect.
+
   MiroTalk, Jitsi and the custom video link are keyed on their address
   (`Tymeslot.Integrations.Video.AccountKey`), so a new address moves the key
   with it and is refused when another of the owner's integrations, active or
@@ -25,21 +33,30 @@ defmodule Tymeslot.Integrations.Video.Update do
   Only a proven edit saves through `Tymeslot.Integrations.Video.Reconnect`,
   which catches the integration's rooms up on the changes they missed while it
   needed reconnecting. An unproven clear never does.
+
+  An edit that changes where the integration points needs a recent sign-in
+  (`opts[:session_token]`, see `Tymeslot.Auth.RecentAuth`): a new server
+  address or meeting link, a credential other than the stored one, or
+  removing Jitsi's token authentication. A rename or a settings change needs
+  none.
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Plug.Crypto
-  alias Tymeslot.Integrations.HealthCheck
+  alias Tymeslot.Auth
+  alias Tymeslot.Integrations.HealthCheck.UserRecovery
   alias Tymeslot.Integrations.Video.AccountKey
   alias Tymeslot.Integrations.Video.AttrsCasting
   alias Tymeslot.Integrations.Video.Connection
+  alias Tymeslot.Integrations.Video.JoinHostRestriction
   alias Tymeslot.Integrations.Video.Providers.JitsiProvider
   alias Tymeslot.Integrations.Video.Providers.MiroTalkProvider
   alias Tymeslot.Integrations.Video.Providers.NextcloudTalkProvider
   alias Tymeslot.Integrations.Video.Reconnect
   alias Tymeslot.Integrations.Video.VideoIntegrationQueries
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
+  alias Tymeslot.Security.SsrfGuard
 
   # What a Jitsi or Nextcloud Talk integration connects with: a server of the
   # organiser's choosing and a client id and secret. Jitsi's provider validates
@@ -51,6 +68,9 @@ defmodule Tymeslot.Integrations.Video.Update do
   # What a Talk edit can save: the account key follows from the server and
   # login name.
   @talk_saved_fields [:provider_account_id | @server_config_fields]
+
+  # Where an integration's meetings are held, besides its credentials.
+  @address_fields [:base_url, :custom_meeting_url]
 
   # What an owner's edit may change. Everything else on the row (its owner,
   # provider, OAuth tokens, account key, active flag) is set by connecting,
@@ -75,9 +95,9 @@ defmodule Tymeslot.Integrations.Video.Update do
   true`: both stored credentials are removed, and any submitted alongside
   the flag are ignored. Other providers ignore the flag.
   """
-  @spec run(pos_integer(), pos_integer(), %{(String.t() | atom()) => term()}) ::
+  @spec run(pos_integer(), pos_integer(), %{(String.t() | atom()) => term()}, keyword()) ::
           {:ok, VideoIntegrationSchema.t()} | {:error, any()}
-  def run(user_id, id, attrs)
+  def run(user_id, id, attrs, opts \\ [])
       when is_integer(user_id) and is_integer(id) and is_map(attrs) do
     attrs = attrs |> AttrsCasting.atomize_known_attrs() |> Map.take(@user_editable)
 
@@ -85,7 +105,11 @@ defmodule Tymeslot.Integrations.Video.Update do
       {:ok, integration} ->
         attrs = effective_changes(integration, attrs)
 
-        with :ok <- check_url_account_free(integration, attrs),
+        with :ok <- require_recent_auth(integration, attrs, opts),
+             :ok <- check_url_account_free(integration, attrs),
+             :ok <-
+               JoinHostRestriction.check(user_id, integration.provider, attrs, integration),
+             :ok <- check_new_address_ports(integration, attrs),
              :ok <- validate_update(integration, attrs) do
           integration |> save_update(attrs) |> AccountKey.refuse_taken_key()
         end
@@ -155,6 +179,42 @@ defmodule Tymeslot.Integrations.Video.Update do
     end
   end
 
+  # A new address is held to the port rule before the probe sends anything to
+  # it. The stored one is not, nor is a new path on its host and port, so a row
+  # saved on another port can still be renamed, given new credentials or
+  # pointed at another room on the same server.
+  defp check_new_address_ports(integration, attrs) do
+    allow_private = SsrfGuard.allow_private_for_video?()
+
+    @address_fields
+    |> Enum.filter(&(Map.has_key?(attrs, &1) and Map.get(attrs, &1) != Map.get(integration, &1)))
+    |> Enum.find_value(:ok, fn field ->
+      case SsrfGuard.validate_port(Map.get(attrs, field),
+             allow_private: allow_private,
+             saved: Map.get(integration, field)
+           ) do
+        :ok -> nil
+        refusal -> refusal
+      end
+    end)
+  end
+
+  defp require_recent_auth(integration, attrs, opts) do
+    if destination_changed?(integration, attrs),
+      do: Auth.require_recent_authentication(integration.user_id, opts[:session_token]),
+      else: :ok
+  end
+
+  # Whether the edit points the integration somewhere else, as connecting it
+  # would. Takes `effective_changes/2`'s output, which has already dropped a
+  # Talk server, login name or app password that did not change.
+  defp destination_changed?(integration, attrs) do
+    attrs[:remove_token_authentication] == true or credentials_changed?(integration, attrs) or
+      Enum.any?(@address_fields, fn field ->
+        Map.has_key?(attrs, field) and Map.get(attrs, field) != Map.get(integration, field)
+      end)
+  end
+
   defp unchanged?(:client_secret, submitted, stored) when is_binary(submitted),
     do: same_credential?(submitted, stored)
 
@@ -180,15 +240,29 @@ defmodule Tymeslot.Integrations.Video.Update do
   # requires).
   defp save_update(%VideoIntegrationSchema{provider: "nextcloud_talk"} = integration, attrs) do
     if talk_connection_changed?(attrs) do
-      update_with_credentials(integration, attrs, :proven)
+      Reconnect.save(integration, attrs)
     else
       VideoIntegrationQueries.update(integration, attrs)
     end
   end
 
+  defp save_update(%VideoIntegrationSchema{provider: "whereby"} = integration, attrs) do
+    if blank?(attrs[:api_key]) do
+      VideoIntegrationQueries.update(integration, attrs)
+    else
+      Reconnect.save(integration, attrs)
+    end
+  end
+
+  defp save_update(%VideoIntegrationSchema{provider: "mirotalk"} = integration, attrs) do
+    if mirotalk_proof_needed?(integration, attrs),
+      do: Reconnect.save(integration, attrs),
+      else: VideoIntegrationQueries.update(integration, attrs)
+  end
+
   defp save_update(integration, attrs) do
     if credentials_changed?(integration, attrs) do
-      update_with_credentials(integration, attrs, :unproven)
+      update_with_credentials(integration, attrs)
     else
       VideoIntegrationQueries.update(integration, attrs)
     end
@@ -253,18 +327,55 @@ defmodule Tymeslot.Integrations.Video.Update do
 
   # A new MiroTalk address is checked as a create checks it. The one stored
   # is not, so a rename resubmitting it is never refused over a rule added
-  # after it was saved.
+  # after it was saved. The probe then runs with the configuration the row
+  # will hold, and carries no integration id.
   defp validate_update(%VideoIntegrationSchema{provider: "mirotalk"} = integration, attrs) do
-    case Map.fetch(attrs, :base_url) do
-      {:ok, base_url} when base_url != integration.base_url ->
-        MiroTalkProvider.validate_config_for_save(%{base_url: base_url})
+    with :ok <- validate_mirotalk_address(integration, attrs),
+         true <- mirotalk_proof_needed?(integration, attrs),
+         config = mirotalk_config_after_update(integration, attrs),
+         {:ok, _message} <- Connection.probe(:mirotalk, config, {:user, integration.user_id}) do
+      :ok
+    else
+      false -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
 
-      _unchanged ->
-        :ok
+  # As for Nextcloud Talk, the probe carries no integration id, so a refused
+  # new key does not flag the row.
+  defp validate_update(%VideoIntegrationSchema{provider: "whereby"} = integration, attrs) do
+    if blank?(attrs[:api_key]) do
+      :ok
+    else
+      config = %{api_key: String.trim(attrs.api_key)}
+
+      with {:ok, _message} <- Connection.probe(:whereby, config, {:user, integration.user_id}),
+           do: :ok
     end
   end
 
   defp validate_update(_integration, _attrs), do: :ok
+
+  defp validate_mirotalk_address(integration, attrs) do
+    if mirotalk_address_changed?(integration, attrs),
+      do: MiroTalkProvider.validate_config_for_save(%{base_url: attrs.base_url}),
+      else: :ok
+  end
+
+  defp mirotalk_proof_needed?(integration, attrs) do
+    mirotalk_address_changed?(integration, attrs) or credentials_changed?(integration, attrs) or
+      (integration.needs_reauth and not blank?(attrs[:api_key]))
+  end
+
+  defp mirotalk_address_changed?(integration, attrs),
+    do: Map.get(attrs, :base_url, integration.base_url) != integration.base_url
+
+  defp mirotalk_config_after_update(integration, attrs) do
+    api_key =
+      if blank?(attrs[:api_key]), do: integration.api_key, else: String.trim(attrs.api_key)
+
+    %{api_key: api_key, base_url: Map.get(attrs, :base_url, integration.base_url)}
+  end
 
   defp talk_connection_changed?(attrs),
     do: Enum.any?(@server_config_fields, &Map.has_key?(attrs, &1))
@@ -325,17 +436,14 @@ defmodule Tymeslot.Integrations.Video.Update do
   defp blank?(value) when is_binary(value), do: String.trim(value) == ""
   defp blank?(value), do: is_nil(value)
 
-  defp update_with_credentials(integration, attrs, proof) do
-    with {:ok, updated} = ok <- save_credentials(integration, attrs, proof) do
-      HealthCheck.mark_user_recovered(:video, updated.id)
+  # Credentials the provider has not yet accepted; a proven change goes through
+  # `Reconnect.save/2`, which resets the health row itself.
+  defp update_with_credentials(integration, attrs) do
+    with {:ok, updated} = ok <- VideoIntegrationQueries.update_credentials(integration, attrs) do
+      UserRecovery.mark_user_recovered(:video, updated.id)
       ok
     end
   end
-
-  defp save_credentials(integration, attrs, :proven), do: Reconnect.save(integration, attrs)
-
-  defp save_credentials(integration, attrs, :unproven),
-    do: VideoIntegrationQueries.update_credentials(integration, attrs)
 
   # A credential counts as supplied only when it would change what is stored.
   # The edit dialog fills in the stored App ID, so resubmitting it unchanged

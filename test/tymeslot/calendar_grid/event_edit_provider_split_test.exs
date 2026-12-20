@@ -12,16 +12,17 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
   made. Carrying the changed occurrences to the new series is pinned in
   `Tymeslot.CalendarGrid.EventEditProviderSplitExceptionsTest`.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.CalendarGrid.EventVideoRooms
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
@@ -35,21 +36,10 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
 
   setup :verify_on_exit!
 
-  defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
-  end
-
   setup do
-    swap_env(:calendar_module, Operations)
-    swap_env(:google_calendar_api_module, GoogleAPI)
-    swap_env(:outlook_calendar_api_module, OutlookAPI)
+    with_scoped_config(:tymeslot, :calendar_module, Operations)
+    with_scoped_config(:tymeslot, :google_calendar_api_module, GoogleAPI)
+    with_scoped_config(:tymeslot, :outlook_calendar_api_module, OutlookAPI)
 
     %{user: insert(:user)}
   end
@@ -177,7 +167,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  Map.put(an_hour_later(), :summary, "Standup"),
@@ -249,7 +239,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -296,7 +286,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google(500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -318,7 +308,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google(200, 500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -343,7 +333,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       end)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -364,7 +354,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, first, %{summary: "Standup"},
+               Changes.update_event(user.id, first, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -445,7 +435,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(outlook(200))
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -504,7 +494,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       end)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -525,7 +515,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(outlook(500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -548,7 +538,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
         serve(outlook(200, calendar))
 
         assert {:error, %{retry: :not_queued}} =
-                 CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+                 Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                    recurrence_scope: :following
                  )
 

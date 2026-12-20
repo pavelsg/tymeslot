@@ -12,6 +12,11 @@ defmodule Tymeslot.Workers.ReregisterOutlookSubscriptionWorker do
     events for the same subscription).
   - **Retries**: Oban retries on transient failures with backoff.
   - **Observability**: Jobs are visible in the Oban dashboard.
+
+  Refused credentials flag the integration for reconnection instead of
+  retrying. Graph keeps sending lifecycle events for a subscription that
+  outlives the owner's grant, so an integration already awaiting reconnection
+  can reach this worker.
   """
 
   use Oban.Worker,
@@ -19,23 +24,28 @@ defmodule Tymeslot.Workers.ReregisterOutlookSubscriptionWorker do
     max_attempts: 3,
     unique: [period: 120, keys: [:calendar_integration_id]]
 
+  use Gettext, backend: TymeslotWeb.Gettext
+
   require Logger
 
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
-  alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookCalendarAPI
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Workers.ReauthOutcome
 
   @behaviour ExpectedJobOutcome
 
   # The integration is gone, or only its owner can fix it by reconnecting.
   @integration_gone "Integration not found"
+  @credentials_rejected "Microsoft Graph rejected credentials — reauthentication required"
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason),
-    do: reason in [@integration_gone] or reason == ReauthHandling.discard_reason()
+    do:
+      reason in [@integration_gone, @credentials_rejected] or
+        reason == ReauthHandling.discard_reason()
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"calendar_integration_id" => integration_id}}) do
@@ -49,8 +59,16 @@ defmodule Tymeslot.Workers.ReregisterOutlookSubscriptionWorker do
 
             :ok
 
-          # A Graph error status arrives as `{:error, type, message}`, every
-          # other failure as `{:error, reason}`; both are worth a retry.
+          {:error, :unauthorized, _message} ->
+            Logger.warning(
+              "Outlook Graph subscription re-registration unauthorised; flagging for reauth",
+              integration_id: integration.id
+            )
+
+            handle_credentials_rejected(integration)
+
+          # Any other Graph error status arrives as `{:error, type, message}`,
+          # every other failure as `{:error, reason}`; both are worth a retry.
           {:error, type, message} ->
             log_failure(integration, {type, message})
             {:error, type}
@@ -68,8 +86,21 @@ defmodule Tymeslot.Workers.ReregisterOutlookSubscriptionWorker do
         {:discard, @integration_gone}
 
       {:error, :requires_reencryption, integration} ->
-        Management.handle_reauth_required(integration)
+        ReauthOutcome.handle_reauth_required(integration)
     end
+  end
+
+  # Retrying a refused credential cannot help; only the owner reconnecting can.
+  defp handle_credentials_rejected(integration) do
+    ReauthOutcome.flag_for_reconnection(
+      integration,
+      dgettext_noop(
+        "integrations_calendar",
+        "Microsoft rejected the stored credentials. Please reconnect the integration."
+      ),
+      @credentials_rejected,
+      :rejected_credentials
+    )
   end
 
   defp log_failure(integration, reason) do

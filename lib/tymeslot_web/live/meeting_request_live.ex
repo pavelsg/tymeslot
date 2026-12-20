@@ -23,9 +23,12 @@ defmodule TymeslotWeb.MeetingRequestLive do
 
   use TymeslotWeb, :live_view
   use Gettext, backend: TymeslotWeb.Gettext
+  # The host answers here, on the admin surface, in their own language.
+  use TymeslotWeb.Gettext.Audience, :host
 
   require Logger
 
+  alias Tymeslot.BookingSeries
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings.Approval
   alias Tymeslot.Meetings.ApprovalToken
@@ -42,11 +45,12 @@ defmodule TymeslotWeb.MeetingRequestLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(:page_title, dgettext("booking_manage", "Booking request"))
+     |> assign(:page_title, dgettext("dashboard_booking_requests", "Booking request"))
      |> assign(:decline_reason, "")
      |> assign(:token, nil)
      |> assign(:choosing, :approve)
      |> assign(:meeting, nil)
+     |> assign(:series_sessions, nil)
      |> assign(:state, :invalid)}
   end
 
@@ -77,12 +81,25 @@ defmodule TymeslotWeb.MeetingRequestLive do
   defp load_request(socket, token) do
     case ApprovalToken.verify(token) do
       {:ok, meeting} ->
-        assign(socket, meeting: meeting, state: state_for(meeting))
+        assign(socket,
+          meeting: meeting,
+          state: state_for(meeting),
+          series_sessions: series_sessions(meeting)
+        )
 
       {:error, reason} ->
         Logger.info("Rejected booking request link", reason: LogFormat.reason(reason))
-        assign(socket, meeting: nil, state: :invalid)
+        assign(socket, meeting: nil, state: :invalid, series_sessions: nil)
     end
+  end
+
+  # A session of a series request is answered with every other session of
+  # it (`Tymeslot.BookingSeries.Approval`), so the page lists them all while
+  # it is open, and its outcome speaks of all of them once answered, also
+  # when the page is opened (or reconnects) after the answer.
+  defp series_sessions(meeting) do
+    loaded = BookingSeries.with_request_sessions(meeting)
+    BookingSeries.request_sessions(loaded) || BookingSeries.sessions_requested_with(loaded)
   end
 
   # `:declined` is the host's own refusal and nothing else. `Approval.declined?/1`
@@ -162,7 +179,8 @@ defmodule TymeslotWeb.MeetingRequestLive do
       RateLimiter.check(:meeting_approval, ClientIP.get(socket)),
       socket,
       fn -> apply_answer(socket, meeting, action, success_state) end,
-      message: dgettext("booking_manage", "Too many attempts. Try again in a moment."),
+      message:
+        dgettext("dashboard_booking_requests", "Too many attempts. Try again in a moment."),
       flash: :socket,
       reply: :socket
     )
@@ -213,7 +231,7 @@ defmodule TymeslotWeb.MeetingRequestLive do
     |> put_flash(
       :error,
       dgettext(
-        "booking_manage",
+        "dashboard_booking_requests",
         "This request has changed since this page was opened, so it can no longer be answered here. Open the most recent request email to answer it."
       )
     )
@@ -229,19 +247,22 @@ defmodule TymeslotWeb.MeetingRequestLive do
       {:error, :not_awaiting_approval} ->
         socket
         |> load_request(socket.assigns.token)
-        |> put_flash(:info, dgettext("booking_manage", "This request had already been answered."))
+        |> put_flash(
+          :info,
+          dgettext("dashboard_booking_requests", "This request had already been answered.")
+        )
 
       {:error, :meeting_started} ->
         socket
         |> assign(:state, :too_late)
         |> put_flash(
           :error,
-          dgettext("booking_manage", "This meeting's start time has already passed.")
+          dgettext("dashboard_booking_requests", "This meeting's start time has already passed.")
         )
 
       # Another booking took the slot while this request was held, and the
       # partial unique index refused the confirmation
-      # (`MeetingQueries.transition_from_awaiting_approval/2`). The request is
+      # (`MeetingTransitionQueries.transition_from_awaiting_approval/2`). The request is
       # still awaiting an answer, so it is reloaded rather than resolved: the
       # host can still decline it, and approving is what has become
       # impossible.
@@ -251,7 +272,7 @@ defmodule TymeslotWeb.MeetingRequestLive do
         |> put_flash(
           :error,
           dgettext(
-            "booking_manage",
+            "dashboard_booking_requests",
             "That time has since been booked by somebody else, so this request can no longer be approved."
           )
         )
@@ -261,7 +282,10 @@ defmodule TymeslotWeb.MeetingRequestLive do
       {:error, _reason} ->
         socket
         |> load_request(socket.assigns.token)
-        |> put_flash(:error, dgettext("booking_manage", "Please wait a moment and try again."))
+        |> put_flash(
+          :error,
+          dgettext("dashboard_booking_requests", "Please wait a moment and try again.")
+        )
     end
   end
 end

@@ -19,23 +19,14 @@ defmodule TymeslotWeb.Live.FlashGroupPlacementTest do
   @moduletag :ui
   @moduletag :live
   @moduletag :integration
+  @moduletag sync: :global_state
 
   import Tymeslot.AuthTestHelpers
   import Tymeslot.Factory
 
   alias Phoenix.Controller
-  alias Tymeslot.Infrastructure.DashboardCache
 
   @flash_message "Flash placement canary"
-
-  setup_all do
-    case Process.whereis(DashboardCache) do
-      nil -> start_supervised!(DashboardCache)
-      _pid -> :ok
-    end
-
-    :ok
-  end
 
   describe "public booking page (scheduling_root layout)" do
     setup %{conn: conn} do
@@ -70,8 +61,6 @@ defmodule TymeslotWeb.Live.FlashGroupPlacementTest do
 
   describe "dashboard (root layout plus page template)" do
     setup %{conn: conn} do
-      DashboardCache.clear_all()
-
       user =
         insert(:user,
           onboarding_completed_at: DateTime.utc_now(),

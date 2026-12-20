@@ -13,12 +13,17 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
   """
   attr :selected_embed_type, :string, required: true
   attr :username, :string, required: true
+  attr :meeting_type, :string, default: nil
   attr :base_url, :string, required: true
   attr :booking_url, :string, required: true
   attr :embed_layout, :string, default: "column"
   attr :embed_locale, :string, default: ""
+  attr :offered_locales, :list, required: true, doc: "the locale codes the organiser offers"
+  attr :profile, :map, required: true, doc: "the organiser's, whose languages the labels are in"
   attr :initial_height, :any, default: nil
   attr :max_width, :any, default: nil
+  attr :prefill_name, :string, default: ""
+  attr :prefill_email, :string, default: ""
   attr :myself, :any, required: true
 
   @spec options_grid(map()) :: Phoenix.LiveView.Rendered.t()
@@ -29,6 +34,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
     <.customise_panel
       embed_layout={@embed_layout}
       embed_locale={@embed_locale}
+      offered_locales={@offered_locales}
       initial_height={@initial_height}
       max_width={@max_width}
       myself={@myself}
@@ -37,6 +43,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <.embed_option_card
         type="inline"
+        snippet={Helpers.embed_code("inline", @snippet_options)}
         selected={@selected_embed_type == "inline"}
         title={dgettext("dashboard_embed", "Inline Embed")}
         description={dgettext("dashboard_embed", "Embed directly into your webpage")}
@@ -66,9 +73,6 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
             </div>
           </div>
         </:preview>
-        <:code>
-          {Helpers.embed_code("inline", @snippet_options)}
-        </:code>
         <:footer_info>
           {dgettext(
             "dashboard_embed",
@@ -80,6 +84,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
       <%!-- Popup Modal option card --%>
       <.embed_option_card
         type="popup"
+        snippet={Helpers.embed_code("popup", @snippet_options)}
         selected={@selected_embed_type == "popup"}
         title={dgettext("dashboard_embed", "Popup Modal")}
         description={dgettext("dashboard_embed", "Trigger a modal overlay with a button")}
@@ -106,9 +111,6 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
             </div>
           </div>
         </:preview>
-        <:code>
-          {Helpers.embed_code("popup", @snippet_options)}
-        </:code>
         <:footer_info>
           {dgettext(
             "dashboard_embed",
@@ -119,6 +121,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
 
       <.embed_option_card
         type="link"
+        snippet={Helpers.embed_code("link", @snippet_options)}
         selected={@selected_embed_type == "link"}
         title={dgettext("dashboard_embed", "Direct Link")}
         description={dgettext("dashboard_embed", "Simple link to your booking page")}
@@ -145,9 +148,14 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
             </div>
           </div>
         </:preview>
-        <:code>
-          {Helpers.embed_code("link", @snippet_options)}
-        </:code>
+        <:settings>
+          <.link_prefill_form
+            snippet_options={@snippet_options}
+            prefill_name={@prefill_name}
+            prefill_email={@prefill_email}
+            myself={@myself}
+          />
+        </:settings>
         <:footer_info>
           {dgettext(
             "dashboard_embed",
@@ -158,11 +166,10 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
 
       <.embed_option_card
         type="floating"
+        snippet={Helpers.embed_code("floating", @snippet_options)}
         selected={@selected_embed_type == "floating"}
         title={dgettext("dashboard_embed", "Floating Button")}
         description={dgettext("dashboard_embed", "Fixed button in corner of page")}
-        badge={dgettext("dashboard_embed", "Pro")}
-        badge_tone={:brand}
         myself={@myself}
       >
         <:preview>
@@ -187,9 +194,6 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
             </div>
           </div>
         </:preview>
-        <:code>
-          {Helpers.embed_code("floating", @snippet_options)}
-        </:code>
         <:footer_info>
           {dgettext(
             "dashboard_embed",
@@ -257,6 +261,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
   #   - max-width: container max-width (px) for inline + popup + floating
   attr :embed_layout, :string, required: true
   attr :embed_locale, :string, required: true
+  attr :offered_locales, :list, required: true
   attr :initial_height, :any, required: true
   attr :max_width, :any, required: true
   attr :myself, :any, required: true
@@ -287,9 +292,13 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
         class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4"
         novalidate
       >
+        <%!-- Each field fills its grid cell and its description takes the
+        spare height, so the controls line up whichever description runs
+        longest in the dashboard's language. --%>
         <%!-- Layout --%>
         <.select
           id="embed-layout"
+          class="flex flex-col [&>p]:grow"
           name="customise[layout]"
           label={dgettext("dashboard_embed", "Layout")}
           options={[
@@ -311,11 +320,12 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
         <%!-- Language --%>
         <.select
           id="embed-language"
+          class="flex flex-col [&>p]:grow"
           name="customise[locale]"
           label={dgettext("dashboard_embed", "Language")}
           options={[
             {dgettext("dashboard_embed", "Auto - visitor's browser"), ""}
-            | Helpers.language_options()
+            | Helpers.language_options(@offered_locales)
           ]}
           value={@embed_locale}
         >
@@ -335,6 +345,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
         <.input
           type="number"
           id="embed-initial-height"
+          class="flex flex-col [&>p]:grow"
           name="customise[initial_height]"
           label={dgettext("dashboard_embed", "Initial height (px)")}
           min="200"
@@ -355,6 +366,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
         <.input
           type="number"
           id="embed-max-width"
+          class="flex flex-col [&>p]:grow"
           name="customise[max_width]"
           label={dgettext("dashboard_embed", "Max width (px)")}
           min="200"
@@ -372,11 +384,87 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
     """
   end
 
+  # The visitor details the direct link opens with. A value the booking form
+  # would refuse is left out of the link (`Helpers.link_prefill/1`), and the
+  # field says so rather than let the organiser send a link that silently
+  # drops it.
+  attr :snippet_options, :map, required: true
+  attr :prefill_name, :string, required: true
+  attr :prefill_email, :string, required: true
+  attr :myself, :any, required: true
+
+  defp link_prefill_form(assigns) do
+    carried = Helpers.link_prefill(assigns.snippet_options)
+
+    assigns =
+      assign(assigns,
+        name_errors: prefill_errors(assigns.prefill_name, carried["name"]),
+        email_errors: prefill_errors(assigns.prefill_email, carried["email"])
+      )
+
+    ~H"""
+    <.form
+      for={%{}}
+      as={:prefill}
+      id="embed-link-prefill-form"
+      phx-change="update_link_prefill"
+      phx-target={@myself}
+      class="mb-4 space-y-3"
+      novalidate
+    >
+      <.input
+        type="text"
+        id="embed-prefill-name"
+        name="prefill[name]"
+        label={dgettext("dashboard_embed", "Visitor's name (optional)")}
+        value={@prefill_name}
+        errors={@name_errors}
+        maxlength="100"
+        autocomplete="off"
+        phx-debounce="300"
+      />
+      <.input
+        type="email"
+        id="embed-prefill-email"
+        name="prefill[email]"
+        label={dgettext("dashboard_embed", "Visitor's email (optional)")}
+        value={@prefill_email}
+        errors={@email_errors}
+        maxlength="254"
+        autocomplete="off"
+        phx-debounce="300"
+      />
+      <p class="text-token-xs text-tymeslot-600">
+        {dgettext(
+          "dashboard_embed",
+          "The booking form opens with these filled in, and the visitor can still change them. That makes the link personal: send it only to this person. The details sit after the # in the link, which browsers never send to a server, but anyone who has the link can read them."
+        )}
+      </p>
+    </.form>
+    """
+  end
+
+  defp prefill_errors(typed, carried) do
+    if String.trim(typed) == "" or carried,
+      do: [],
+      else: [
+        dgettext(
+          "dashboard_embed",
+          "The booking form would not accept this, so the link leaves it out."
+        )
+      ]
+  end
+
   # Internal component for an individual embed option card.
   slot :preview, required: true
-  slot :code, required: true
+  slot :settings, doc: "controls of this option's own, shown above its snippet"
   slot :footer_info, required: true
   attr :type, :string, required: true
+
+  attr :snippet, :string,
+    required: true,
+    doc: "the code shown on the card and copied by its button"
+
   attr :selected, :boolean, default: false
   attr :title, :string, required: true
   attr :description, :string, required: true
@@ -416,16 +504,34 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid do
           {render_slot(@preview)}
         </div>
 
+        {render_slot(@settings)}
+
         <%!-- Code Snippet: lines keep their shape and scroll sideways inside
-              the block rather than breaking mid-token. --%>
+              the block rather than breaking mid-token. The block takes focus
+              so a keyboard user can scroll it to the end of a line. --%>
         <div class="relative">
-          <pre class="bg-tymeslot-900 text-tymeslot-100 rounded-token-lg p-4 pr-20 text-token-xs whitespace-pre overflow-x-auto"><code class="block"><%= @code |> render_slot() |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary() |> String.split("\n") |> Enum.map_join("\n", &String.trim/1) |> String.trim() |> Phoenix.HTML.raw() %></code></pre>
+          <pre
+            data-testid={"embed-snippet-#{@type}"}
+            tabindex="0"
+            role="region"
+            aria-label={dgettext("dashboard_embed", "%{title} code", title: @title)}
+            class="bg-tymeslot-900 text-tymeslot-100 rounded-token-lg p-4 pr-20 text-token-xs whitespace-pre overflow-x-auto focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-turquoise-400 focus-visible:ring-offset-2"
+          ><code class="block">{@snippet}</code></pre>
+          <%!-- Copied in the browser, inside the click, so the copy works
+                over plain HTTP and the toast only says so when it did.
+                `booking_link_copied` goes to the LiveView, which records
+                the share. The snippet is re-rendered with every option
+                change, so the button always carries the code shown. --%>
           <.action_button
+            id={"embed-copy-#{@type}"}
+            type="button"
             size={:sm}
             class="absolute top-2 right-2"
-            phx-click="copy_code"
-            phx-value-type={@type}
-            phx-target={@myself}
+            phx-hook="CopyOnClick"
+            phx-click="booking_link_copied"
+            phx-value-channel="embed"
+            data-copy-text={@snippet}
+            data-copy-feedback={dgettext("dashboard_embed", "Code copied to clipboard!")}
           >
             {dgettext("dashboard_embed", "Copy")}
           </.action_button>

@@ -3,7 +3,7 @@ defmodule Tymeslot.Bookings.CancelTest do
   Tests for the booking cancellation module.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
   @moduletag :bookings
 
@@ -14,9 +14,10 @@ defmodule Tymeslot.Bookings.CancelTest do
   alias Tymeslot.HTTPClientMock
   alias Tymeslot.Integrations.Video
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.SendBookingPaymentRefunded
@@ -97,6 +98,23 @@ defmodule Tymeslot.Bookings.CancelTest do
                Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
     end
 
+    test "the host can withdraw an unanswered reschedule request after its original slot passed" do
+      %{user: user} = create_user_with_profile()
+
+      meeting =
+        insert_meeting_for_user(user, %{
+          start_offset: -7_200,
+          duration: 3_600,
+          reschedule_requested_at: DateTime.add(DateTime.utc_now(), -86_400, :second)
+        })
+
+      assert {:ok, cancelled} =
+               Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid), caller: :organizer)
+
+      assert cancelled.status == :cancelled
+      assert Repo.get!(MeetingSchema, meeting.id).status == :cancelled
+    end
+
     test "refuses the withdraw link on a request that already expired" do
       %{user: user} = create_user_with_profile()
 
@@ -174,6 +192,25 @@ defmodule Tymeslot.Bookings.CancelTest do
     end
   end
 
+  describe "an unverified booking" do
+    test "the cancel page refuses an unverified booking" do
+      %{user: user} = create_user_with_profile()
+
+      meeting =
+        insert_meeting_for_user(user, %{
+          start_offset: 86_400,
+          duration: 3600,
+          status: :awaiting_verification
+        })
+
+      assert {:error, {:not_cancellable, :awaiting_verification}} =
+               Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
+
+      assert Repo.get!(MeetingSchema, meeting.id).status == :awaiting_verification
+      refute_enqueued(worker: EmailWorker)
+    end
+  end
+
   describe "withdrawing a held booking request" do
     # The invitee is invited to withdraw by the "withdraw your request" link in
     # the request-received email, and that link reaches `Cancel.execute/1`
@@ -185,14 +222,16 @@ defmodule Tymeslot.Bookings.CancelTest do
       meeting = insert_held_paid_request(user)
       payment = BookingPaymentQueries.by_meeting_id(meeting.id)
 
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == payment.stripe_charge_id
-        assert params.amount == 5000
-        {:ok, %{id: "re_withdrawn"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == payment.stripe_charge_id
+        assert request.form["amount"] == "5000"
+        StripeStubResponses.refund(request, "re_withdrawn")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
       assert cancelled.status == :cancelled
+      # The release records the refund; its job makes it.
+      assert %{success: 1} = Oban.drain_queue(queue: :payments, with_scheduled: true)
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)
       assert reloaded.status == :refunded
@@ -217,11 +256,11 @@ defmodule Tymeslot.Bookings.CancelTest do
       test_pid = self()
 
       # A stub rather than a missing expectation: the withdrawal runs its
-      # refund step inside a rescue, so an unexpected Mox call would be
+      # refund step inside a rescue, so an unexpected Stripe call would be
       # swallowed and this test would pass over the refund it exists to catch.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
+      StripeStub.stub(:create_refund, fn request ->
         send(test_pid, :refund_attempted)
-        {:ok, %{id: "re_unexpected"}}
+        StripeStubResponses.refund(request, "re_unexpected")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
@@ -270,12 +309,12 @@ defmodule Tymeslot.Bookings.CancelTest do
       test_pid = self()
 
       # A stub rather than a missing expectation: the withdrawal runs its
-      # refund step inside a rescue, so an unexpected Mox call would be
+      # refund step inside a rescue, so an unexpected Stripe call would be
       # swallowed and every assertion below would still pass over a refund
       # that had just gone out.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
+      StripeStub.stub(:create_refund, fn request ->
         send(test_pid, :refund_attempted)
-        {:ok, %{id: "re_unexpected"}}
+        StripeStubResponses.refund(request, "re_unexpected")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
@@ -324,14 +363,16 @@ defmodule Tymeslot.Bookings.CancelTest do
       meeting = insert_held_paid_request(user)
       payment = BookingPaymentQueries.by_meeting_id(meeting.id)
 
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == payment.stripe_charge_id
-        assert params.amount == 5000
-        {:ok, %{id: "re_external"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == payment.stripe_charge_id
+        assert request.form["amount"] == "5000"
+        StripeStubResponses.refund(request, "re_external")
       end)
 
       assert {:ok, cancelled} = Cancel.execute_external(meeting)
       assert cancelled.status == :cancelled
+      # The release records the refund; its job makes it.
+      assert %{success: 1} = Oban.drain_queue(queue: :payments, with_scheduled: true)
       assert cancelled.cancellation_reason == "Cancelled externally via calendar sync"
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)

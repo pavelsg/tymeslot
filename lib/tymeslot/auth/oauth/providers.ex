@@ -39,6 +39,7 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   it does not recognise, so no per-provider switch is needed.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.AppSettings
   alias Tymeslot.Auth.UserQueries
   alias Tymeslot.Integrations.Shared.GoogleConfig
@@ -93,6 +94,9 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   # Display order of the sign-in buttons.
   @button_order [:google, :github, :oauth]
 
+  # What the generic provider's configuration must name.
+  @endpoints [:authorize_url, :token_url, :userinfo_url]
+
   @slugs Map.new(@providers, fn {provider, %{slug: slug}} -> {slug, provider} end)
 
   @doc """
@@ -119,7 +123,7 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   """
   @spec name(provider()) :: String.t()
   def name(:oauth) do
-    case String.trim(Application.get_env(:tymeslot, :oauth_provider, [])[:name] || "") do
+    case String.trim(AppEnv.get_env(:tymeslot, :oauth_provider, [])[:name] || "") do
       "" -> fetch!(:oauth).name
       name -> name
     end
@@ -136,6 +140,41 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   def enabled?(provider), do: AppSettings.get(fetch!(provider).setting) == true
 
   @doc """
+  Whether `provider` has what a sign-in needs: its client credentials and,
+  for the generic provider, endpoints that resolve to absolute URLs. A blank
+  value counts as missing.
+  """
+  @spec configured?(provider()) :: boolean()
+  def configured?(:oauth) do
+    config = AppEnv.get_env(:tymeslot, :oauth_provider, [])
+
+    credentials?(config[:client_id], config[:client_secret]) and
+      Enum.all?(@endpoints, &resolvable?(config[&1], config[:site]))
+  end
+
+  def configured?(provider) do
+    %{client_id: id, client_secret: secret} = config(provider)
+    credentials?(id, secret)
+  end
+
+  defp credentials?(id, secret), do: present?(id) and present?(secret)
+
+  defp present?(value), do: is_binary(value) and String.trim(value) != ""
+
+  # A relative endpoint needs an absolute base URL to resolve against.
+  defp resolvable?(endpoint, site) do
+    present?(endpoint) and
+      (absolute?(endpoint) or (is_nil(URI.parse(endpoint).scheme) and absolute?(site)))
+  end
+
+  defp absolute?(url) when is_binary(url) do
+    %URI{scheme: scheme, host: host} = URI.parse(url)
+    scheme in ["http", "https"] and present?(host)
+  end
+
+  defp absolute?(_missing), do: false
+
+  @doc """
   The enabled providers in button order, as `%{slug: _, name: _}`.
   """
   @spec enabled() :: [%{slug: String.t(), name: String.t()}]
@@ -144,6 +183,20 @@ defmodule Tymeslot.Auth.OAuth.Providers do
       %{slug: fetch!(provider).slug, name: name(provider)}
     end
   end
+
+  @doc """
+  The enabled providers `user` can sign in with, in button order: those whose
+  ID the account carries. The generic provider's ID is only its own when the
+  account was created through it.
+  """
+  @spec linked(map()) :: [provider()]
+  def linked(user) when is_map(user) do
+    Enum.filter(@button_order, &(enabled?(&1) and linked?(user, &1)))
+  end
+
+  defp linked?(%{provider: "oauth", provider_uid: uid}, :oauth), do: present?(uid)
+  defp linked?(_user, :oauth), do: false
+  defp linked?(user, provider), do: present?(Map.get(user, fetch!(provider).uid_field))
 
   @doc """
   Finds the account carrying `uid` as its ID at `provider`.
@@ -166,8 +219,8 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   @spec config(provider()) :: config()
   def config(:github) do
     %{
-      client_id: System.get_env("GITHUB_CLIENT_ID"),
-      client_secret: System.get_env("GITHUB_CLIENT_SECRET"),
+      client_id: AppEnv.get_system_env("GITHUB_CLIENT_ID"),
+      client_secret: AppEnv.get_system_env("GITHUB_CLIENT_SECRET"),
       authorize_url: "https://github.com/login/oauth/authorize",
       token_url: "https://github.com/login/oauth/access_token",
       userinfo_url: "https://api.github.com/user",
@@ -177,8 +230,8 @@ defmodule Tymeslot.Auth.OAuth.Providers do
 
   def config(:google) do
     %{
-      client_id: System.get_env("GOOGLE_CLIENT_ID"),
-      client_secret: System.get_env("GOOGLE_CLIENT_SECRET"),
+      client_id: AppEnv.get_system_env("GOOGLE_CLIENT_ID"),
+      client_secret: AppEnv.get_system_env("GOOGLE_CLIENT_SECRET"),
       authorize_url: GoogleConfig.authorize_url(),
       token_url: GoogleConfig.token_url(),
       userinfo_url: GoogleConfig.userinfo_url(),
@@ -187,15 +240,14 @@ defmodule Tymeslot.Auth.OAuth.Providers do
   end
 
   def config(:oauth) do
-    config = Application.get_env(:tymeslot, :oauth_provider, [])
-    endpoints = [:authorize_url, :token_url, :userinfo_url]
+    config = AppEnv.get_env(:tymeslot, :oauth_provider, [])
 
-    case Enum.filter([:client_id, :client_secret | endpoints], &is_nil(config[&1])) do
+    case Enum.filter([:client_id, :client_secret | @endpoints], &is_nil(config[&1])) do
       [] ->
         config
         |> Keyword.take([:client_id, :client_secret])
         |> Map.new()
-        |> Map.merge(Map.new(endpoints, &{&1, absolute_url(config[&1], config[:site])}))
+        |> Map.merge(Map.new(@endpoints, &{&1, absolute_url(config[&1], config[:site])}))
         |> Map.put(:scope, Keyword.get(config, :scope, "openid email profile"))
 
       missing ->

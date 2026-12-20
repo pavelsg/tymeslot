@@ -55,10 +55,8 @@ defmodule Tymeslot.Emails.Branding do
   # `deep` clears the same 4.5:1 floor against band text that
   # `BrandPalette.@band_min_contrast` clamps *derived* families to, so a
   # self-hosted instance's custom brand band is never held to a stricter bar
-  # than Tymeslot's own default one. Reaching it moved `deep` from the
-  # "#0d9488" that shipped before (3.52:1 against band text, and only ever
-  # used for the band) to "#0d786c" at 5.03:1, so the default stage band and
-  # button both render a shade deeper than they did.
+  # than Tymeslot's own default one. `deep` is "#0d786c", at 5.03:1 against
+  # band text; it colours the default stage band and button.
   @stock_family %{accent: "#14b8a6", deep: "#0d786c", ink: "#0f5954", tint: "#e1f7f3"}
 
   @doc """
@@ -164,9 +162,8 @@ defmodule Tymeslot.Emails.Branding do
   # This runs on the unconditional per-email path (every template ultimately
   # calls `logo_bytes/0`), so a detached volume or a deleted file must not log
   # once per email — that is one warning-level line, with an absolute
-  # filesystem path, per send, forever. Memoised the same way
-  # `BrandPalette` memoises its derived family: a `:persistent_term` slot that
-  # a changed setting simply replaces, so a genuinely new missing path (a
+  # filesystem path, per send, forever. The path warned about is held in a
+  # `:persistent_term` slot that a changed setting simply replaces, so a genuinely new missing path (a
   # different logo was configured and is also missing) still gets reported.
   @missing_logo_warning_key {__MODULE__, :missing_logo_warned_path}
 

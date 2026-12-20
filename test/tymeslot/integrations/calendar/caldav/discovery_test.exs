@@ -1,5 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.CalDAV.DiscoveryTest do
-  use Tymeslot.HttpTransportCase, async: false
+  use Tymeslot.HttpTransportCase, async: true
   @moduletag :integrations
 
   import Tymeslot.CalDAVTestHelpers
@@ -212,6 +212,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.DiscoveryTest do
             conn
             |> Conn.put_resp_header("content-type", "application/xml")
             |> Conn.send_resp(207, "<D:multistatus xmlns:D=\"DAV:\"/>")
+
+          n == 5 ->
+            # The delegated-calendar step asks the same principal who
+            # delegated to it; this server has no proxy extension.
+            assert conn.request_path == "/principals/users/user/"
+            Conn.send_resp(conn, 404, "")
         end
       end)
 
@@ -529,9 +535,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.DiscoveryTest do
     end
 
     test "refuses, before sending the credentials, a name that resolves to a public address" do
-      with_config(:tymeslot, :environment, :prod)
-      with_config(:tymeslot, :allow_private_ips_for_calendar, true)
-      with_config(:tymeslot, :dns_resolver_module, DiscoveryPublicInternalNameResolver)
+      with_scoped_config(:tymeslot, :environment, :prod)
+      with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, true)
+      with_scoped_config(:tymeslot, :dns_resolver_module, DiscoveryPublicInternalNameResolver)
 
       ReqTest.stub(:tymeslot_http, fn _conn ->
         flunk("the app password went over plain http to a public address")

@@ -8,10 +8,9 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
   ## Linked meetings
 
   An event that is the calendar copy of a Tymeslot booking takes the booking
-  with it: once the provider has deleted the event, the meeting is reconciled
-  as externally deleted (see `Calendar.Events.delete_event_and_reconcile/4`),
-  and the result says whether that cancellation went through. Nothing is
-  reconciled when the delete fails.
+  with it: once the provider has deleted it, the meeting is reconciled as
+  externally deleted (see `BookingCopy.delete_event_and_reconcile/4`), and the
+  result says whether that went through. A failed delete reconciles nothing.
 
   ## Recurring events
 
@@ -44,11 +43,23 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
   calendar, nor for a booking, whose cancelled meeting tells its attendee
   itself.
 
+  ## An event that is already gone
+
+  A delete the calendar answers with `:not_found` counts as done once no
+  writable calendar of the account has the event, series and occurrences
+  included (see `Calendar.Events.delete_confirmed/3`): the attendees are told
+  and the local traces go as after any delete. An event found on another
+  calendar of the account, moved there since the last sync, is still there,
+  so its delete fails with `:not_found` and nothing changes here. When the
+  calendar cannot tell whether the event is gone, the delete fails with
+  `:unconfirmed`, and nothing changes either: an Outlook series is looked for
+  by its iCalendar UID, so one whose UID is not cached cannot be found
+  anywhere, and the occurrence's own UID names only that occurrence.
+
   ## Failure
 
-  A failed delete is queued for replay on the next sync when the error is one
-  a retry can recover (see `Calendar.Events.queueable_error?/1`) and the
-  integration has an offline queue (the CalDAV family). The queue marks the
+  A failed delete is queued for replay on the next sync under the rule
+  stated in `Tymeslot.CalendarGrid.EventCreation`. The queue marks the
   cached row `locally_deleted`, and the replay removes it once the server has
   deleted the event.
 
@@ -68,19 +79,26 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
   require Logger
 
   alias Tymeslot.Availability
+  alias Tymeslot.CalendarGrid.BookingCopy
+  alias Tymeslot.CalendarGrid.DeletionAddress
+  alias Tymeslot.CalendarGrid.EditGuard
   alias Tymeslot.CalendarGrid.EventVideoDiscard
   alias Tymeslot.CalendarGrid.EventVideoRooms
-  alias Tymeslot.CalendarGrid.Occurrence
+  alias Tymeslot.CalendarGrid.ExchangeItem
   alias Tymeslot.CalendarGrid.UndeliveredUpdates
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Integrations.Calendar.Attendee
   alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarResourceQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarSeriesQueries
+  alias Tymeslot.Integrations.Calendar.Recurrence.Occurrence
   alias Tymeslot.Integrations.Calendar.SeriesRules
   alias Tymeslot.Meetings.AttendeeNotifications
   alias Tymeslot.Meetings.AttendeeNotifications.SeriesEntries
+  alias Tymeslot.Meetings.ExternalCalendar
+  alias Tymeslot.Meetings.MeetingState
 
   @type event :: %{
           required(:uid) => String.t(),
@@ -116,7 +134,15 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
 
   @type option :: {:notify_attendees, boolean()}
 
-  @type failure :: %{reason: term(), retry: :queued | :not_queued}
+  @typedoc """
+  Why a delete failed, and whether it was queued for the next sync. An
+  `:unconfirmed` failure carries the `cause` its lookup failed with.
+  """
+  @type failure :: %{
+          required(:reason) => term(),
+          required(:retry) => :queued | :not_queued,
+          optional(:cause) => term()
+        }
 
   @doc """
   How `event` may be deleted from the grid: `{:ok, :single}` for an event
@@ -135,6 +161,112 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
   end
 
   @doc """
+  Whether deleting `event` would tell anyone, asked before the calendar
+  offers a delete without a confirmation: `{:notifies, :booking}` when it is
+  the calendar copy of a live Tymeslot booking, whose meeting the delete
+  cancels; `{:notifies, {:attendees, count}}` when `user_id` organises it
+  and it has attendees with an address; `:silent` otherwise. The copy of a
+  meeting that is no longer live (cancelled, declined, expired or voided) is
+  always `:silent`: it deletes like a plain event, and its guests were told
+  when the booking ended, so the delete never offers to email them again.
+  """
+  @spec notice(pos_integer(), map()) ::
+          :silent | {:notifies, :booking | {:attendees, pos_integer()}}
+  def notice(user_id, event) do
+    case booking_link(event) do
+      :live ->
+        {:notifies, :booking}
+
+      :ended ->
+        :silent
+
+      :none ->
+        case AttendeeNotifications.event_deleted(event, addressed_attendees(event), user_id) do
+          {:needs_confirmation, count} -> {:notifies, {:attendees, count}}
+          {:ok, _nobody} -> :silent
+        end
+    end
+  end
+
+  # Whether the event is the copy of a meeting that still expects its
+  # calendar event (`:live`, deleting it cancels the meeting), of one that
+  # has ended (`:ended`), or of none.
+  defp booking_link(event) do
+    case ExternalCalendar.find_meeting_by_calendar_event(
+           event.calendar_integration_id,
+           Map.get(event, :provider_event_id),
+           event.uid
+         ) do
+      {:ok, meeting} ->
+        if MeetingState.expects_calendar_event?(meeting), do: :live, else: :ended
+
+      {:error, :not_found} ->
+        :none
+    end
+  end
+
+  @doc "Whether `event` is the synced calendar copy of a Tymeslot booking."
+  @spec booking_copy?(map()) :: boolean()
+  def booking_copy?(event) do
+    CalendarEvents.event_linked_to_booking?(
+      event.calendar_integration_id,
+      Map.get(event, :provider_event_id),
+      event.uid
+    )
+  end
+
+  @doc """
+  The events of `events` that are booking copies, by the rule `booking_copy?/1`
+  asks of one (a meeting on the same integration with the event's provider
+  event id, or with the event's uid as its `calendar_uid`), in one query for
+  them all.
+  """
+  @spec booking_copies([map()]) :: [map()]
+  def booking_copies([]), do: []
+
+  def booking_copies(events) do
+    links =
+      ExternalCalendar.list_calendar_links(
+        events |> Enum.map(& &1.calendar_integration_id) |> Enum.uniq(),
+        present(events, &Map.get(&1, :provider_event_id)),
+        present(events, & &1.uid)
+      )
+
+    keys =
+      links
+      |> Enum.flat_map(fn {integration_id, provider_event_id, calendar_uid} ->
+        [
+          {integration_id, :provider_event_id, provider_event_id},
+          {integration_id, :uid, calendar_uid}
+        ]
+      end)
+      |> MapSet.new()
+
+    Enum.filter(events, &linked?(&1, keys))
+  end
+
+  defp present(events, field),
+    do: events |> Enum.map(field) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+  # A nil identifier links nothing, as `booking_copy?/1` looks neither up.
+  defp linked?(event, keys) do
+    Enum.any?(
+      [provider_event_id: Map.get(event, :provider_event_id), uid: event.uid],
+      fn {field, value} ->
+        value != nil and MapSet.member?(keys, {event.calendar_integration_id, field, value})
+      end
+    )
+  end
+
+  defp addressed_attendees(event) do
+    event
+    |> Map.get(:attendees)
+    |> List.wrap()
+    |> Enum.map(&Attendee.normalise/1)
+    |> Enum.reject(&(is_nil(&1.email) or &1.email == ""))
+  end
+
+  @doc """
   Deletes `event` from its calendar on behalf of `user_id`, cancels the
   meeting it was booked as, and removes its cached row.
 
@@ -146,19 +278,32 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
   `opts` takes `notify_attendees: true` to send the attendees a cancellation
   once the event is deleted (see the moduledoc).
 
+  An event `EditGuard.write_gates/3` refuses, for a change that is not one
+  of timing, is refused with its reason and `retry: :not_queued` before
+  anything is written: one not on a writable calendar of the organiser's
+  own, or held by live seats. The calendar copy of a booking may be
+  deleted.
+
   Returns `{:ok, deleted}`, or `{:error, %{reason: reason, retry: :queued |
   :not_queued}}` where `:queued` means the delete will be replayed on the
   next sync. A series member is refused with `:recurring_event` when its
-  provider has no scoped delete, and with `:unaddressable_occurrence` or
+  provider has no scoped delete, with `:unaddressable_occurrence` or
   `:unaddressable_series` when its cached row does not say which occurrence
-  or series it is.
+  or series it is, and with `:unconfirmed` when the calendar answered 404
+  but could not say whether the event is gone (see the moduledoc).
   """
   @spec delete_event(pos_integer(), event(), scope(), [option()]) ::
           {:ok, deleted()} | {:error, failure()}
   def delete_event(user_id, event, scope \\ :occurrence, opts \\ [])
       when scope in [:occurrence, :series] do
+    case EditGuard.write_gates(user_id, event, :change) do
+      :ok -> delete_allowed(user_id, event, scope, Keyword.get(opts, :notify_attendees, false))
+      {:error, reason} -> {:error, %{reason: reason, retry: :not_queued}}
+    end
+  end
+
+  defp delete_allowed(user_id, event, scope, notify?) do
     stored = Occurrence.cached_row(event)
-    notify? = Keyword.get(opts, :notify_attendees, false)
 
     case Occurrence.series_family(stored) do
       :single -> delete_single_event(user_id, event, stored, notify?)
@@ -173,23 +318,11 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
          stored,
          notify?
        ) do
-    provider_event_id = Map.get(event, :provider_event_id)
-
-    # Both halves of the event's address: its own id, and the calendar it is
-    # on. Without the calendar a Google or Outlook delete could only address
-    # the integration's default booking calendar, so deleting an event on any
-    # other one 404'd.
-    opts =
-      compact(
-        provider_event_id: provider_event_id,
-        calendar_id: Map.get(event, :provider_calendar_id)
-      )
-
-    case CalendarEvents.delete_event_and_reconcile(
+    case BookingCopy.delete_event_and_reconcile(
            uid,
-           provider_event_id,
+           Map.get(event, :provider_event_id),
            {integration_id, user_id},
-           opts
+           DeletionAddress.single(event, stored)
          ) do
       {:ok, result} ->
         linked_meeting = linked_meeting(result)
@@ -203,6 +336,10 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
            linked_meeting: linked_meeting,
            attendees_notified: notified
          }}
+
+      # Not queued: the replayed delete would take the same 404 for done.
+      {:error, {:unconfirmed, cause}} ->
+        unconfirmed(user_id, event, cause)
 
       {:error, reason} ->
         {:error, %{reason: reason, retry: queue_retry(event, reason)}}
@@ -220,7 +357,7 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
          family,
          {scope, notify?}
        ) do
-    with {:ok, opts, removal} <- series_delete(family, scope, stored),
+    with {:ok, opts, removal} <- DeletionAddress.series(family, scope, stored),
          {:ok, removal} <- provider_delete(uid, {integration_id, user_id}, opts, removal) do
       notified = notify_attendees(notify?, stored, user_id, scope)
       purge_local_traces(user_id, event, stored, removal)
@@ -233,57 +370,29 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
          attendees_notified: notified
        }}
     else
+      {:error, {:unconfirmed, cause}} -> unconfirmed(user_id, event, cause)
       {:error, reason} -> {:error, %{reason: reason, retry: :not_queued}}
     end
   end
 
-  defp series_delete(:provider_ids, :occurrence, %{recurring_event_id: master_id} = stored)
-       when is_binary(master_id) and master_id != "",
-       do: {:ok, provider_ids_opts(stored, stored.provider_event_id), :occurrence}
+  # Whatever stopped the lookup (a timeout, a refused folder, a view the
+  # server cut short), the organiser is told the same thing: the event may
+  # still exist. The cause is logged, and kept as `cause` for a caller that
+  # retries a failure that may pass.
+  defp unconfirmed(user_id, event, cause) do
+    Logger.warning("Calendar delete could not confirm the event gone",
+      user_id: user_id,
+      calendar_integration_id: event.calendar_integration_id,
+      reason: LogFormat.reason(cause)
+    )
 
-  # A row naming no master is the master itself, whose id would take the whole
-  # series.
-  defp series_delete(:provider_ids, :occurrence, _stored),
-    do: {:error, :unaddressable_occurrence}
-
-  # The whole series goes by the address that names it: the master's id, or
-  # the resource's href.
-  defp series_delete(_family, :series, stored) do
-    with {:ok, {_kind, id} = address} <- Occurrence.series_address(stored),
-         do: {:ok, provider_ids_opts(stored, id), address}
+    {:error, %{reason: :unconfirmed, retry: :not_queued, cause: cause}}
   end
-
-  defp series_delete(:caldav, :occurrence, %{provider_event_id: href} = stored)
-       when is_binary(href) and href != "",
-       do: caldav_occurrence_delete(stored, href)
-
-  defp series_delete(:caldav, :occurrence, _stored), do: {:error, :unaddressable_occurrence}
-
-  defp caldav_occurrence_delete(stored, href) do
-    with {:ok, key} <- Occurrence.occurrence_key(stored) do
-      occurrence = %{
-        href: href,
-        key: key,
-        timezone: Map.get(stored, :timezone),
-        document: Map.get(stored, :raw_ical),
-        etag: Map.get(stored, :etag)
-      }
-
-      {:ok, [provider_event_id: href, occurrence: occurrence], {:caldav_occurrence, href, nil}}
-    end
-  end
-
-  defp provider_ids_opts(stored, provider_event_id),
-    do:
-      compact(
-        provider_event_id: provider_event_id,
-        calendar_id: Map.get(stored, :provider_calendar_id)
-      )
 
   defp provider_delete(uid, context, opts, removal) do
-    case CalendarEvents.delete_event(uid, context, opts) do
-      :ok -> {:ok, removal}
+    case CalendarEvents.delete_confirmed(uid, context, opts) do
       {:ok, %{document: document}} -> {:ok, with_document(removal, document)}
+      {:ok, _deleted_or_already_gone} -> {:ok, removal}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -293,12 +402,8 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
 
   defp with_document(removal, _document), do: removal
 
-  # `removal` is what the cached rows lose, now the provider has deleted:
-  # `:single` or `:occurrence`, the event's own row;
-  # `{:caldav_occurrence, href, document}`, the occurrence's row, with the
-  # resource's new document on its siblings (all of them when `nil`, the
-  # resource having been deleted); a series address (`{:master, master_id}`
-  # or `{:resource, href}`), every row of the series.
+  # `removal` is what the cached rows lose, now the provider has deleted
+  # (`DeletionAddress.removal/0`).
   #
   # Every step runs after the event has already gone from the calendar, so none
   # of them may turn a delete that happened into one the organiser is told to
@@ -315,6 +420,10 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
          removal
        ) do
     context = %{user_id: user_id, calendar_integration_id: integration_id}
+
+    after_delete("ask for the sync that frees the event's time", context, fn ->
+      ExchangeItem.free_old_time(stored)
+    end)
 
     # Read before the rows go, which name the uids of a series' occurrences.
     after_delete("forget the event's undelivered update notices", context, fn ->
@@ -463,8 +572,6 @@ defmodule Tymeslot.CalendarGrid.EventDeletion do
 
   defp email_scope(:series), do: :series
   defp email_scope(_scope), do: :occurrence
-
-  defp compact(opts), do: Enum.reject(opts, fn {_key, value} -> is_nil(value) end)
 
   defp linked_meeting(%{meeting_attendee_email: _email, reconcile_result: :ok}), do: :cancelled
 

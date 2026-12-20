@@ -1,66 +1,38 @@
 defmodule Tymeslot.LocalesTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :utils
+
+  import Tymeslot.ConfigTestHelpers
+  import Tymeslot.LocaleTestHelpers
 
   alias Tymeslot.Locales
 
-  setup do
-    existing = Application.get_env(:tymeslot, :locales)
-    existing_pseudo = Application.get_env(:tymeslot, :pseudo_locale_enabled)
-
-    surface_defaults =
-      Map.new([:admin_default_locale, :booking_default_locale], fn key ->
-        {key, Application.get_env(:tymeslot, key)}
-      end)
-
-    on_exit(fn ->
-      Enum.each(surface_defaults, fn
-        {key, nil} -> Application.delete_env(:tymeslot, key)
-        {key, value} -> Application.put_env(:tymeslot, key, value)
-      end)
-
-      if existing do
-        Application.put_env(:tymeslot, :locales, existing)
-      else
-        Application.delete_env(:tymeslot, :locales)
-      end
-
-      if is_nil(existing_pseudo) do
-        Application.delete_env(:tymeslot, :pseudo_locale_enabled)
-      else
-        Application.put_env(:tymeslot, :pseudo_locale_enabled, existing_pseudo)
-      end
-    end)
-
-    :ok
-  end
-
   describe "default_locale/0" do
     test "returns configured default locale" do
-      Application.put_env(:tymeslot, :locales, default: "de", supported: [])
+      with_scoped_config(:tymeslot, :locales, default: "de", supported: [])
       assert Locales.default_locale() == "de"
     end
 
     test "falls back to 'en' when config key is absent" do
-      Application.delete_env(:tymeslot, :locales)
+      without_scoped_config(:tymeslot, :locales)
       assert Locales.default_locale() == "en"
     end
 
     test "falls back to 'en' when default key is missing from locales config" do
-      Application.put_env(:tymeslot, :locales, supported: [])
+      with_scoped_config(:tymeslot, :locales, supported: [])
       assert Locales.default_locale() == "en"
     end
   end
 
   describe "guest_default_locale/1" do
     setup do
-      Application.put_env(:tymeslot, :locales,
+      with_scoped_config(:tymeslot, :locales,
         default: "en",
         supported: [%{code: "en"}, %{code: "de"}, %{code: "fr"}]
       )
 
-      Application.put_env(:tymeslot, :admin_default_locale, "de")
-      Application.put_env(:tymeslot, :booking_default_locale, "fr")
+      with_scoped_config(:tymeslot, :admin_default_locale, "de")
+      with_scoped_config(:tymeslot, :booking_default_locale, "fr")
       :ok
     end
 
@@ -68,8 +40,16 @@ defmodule Tymeslot.LocalesTest do
       assert Locales.guest_default_locale(%{locale: "de"}) == "de"
     end
 
+    test "is the language the host's browser asked for when they have chosen none" do
+      assert Locales.guest_default_locale(%{locale: nil, detected_locale: "de"}) == "de"
+    end
+
+    test "is the host's chosen language over the one their browser asked for" do
+      assert Locales.guest_default_locale(%{locale: "en", detected_locale: "de"}) == "en"
+    end
+
     test "falls back to the booking pages' language, not the dashboard's" do
-      for host <- [%{locale: nil}, %{locale: "kl"}, nil] do
+      for host <- [%{locale: nil}, %{locale: "kl", detected_locale: "kl"}, nil] do
         assert Locales.guest_default_locale(host) == "fr"
       end
     end
@@ -77,7 +57,7 @@ defmodule Tymeslot.LocalesTest do
 
   describe "admin_default_locale/0 and booking_default_locale/0" do
     setup do
-      Application.put_env(:tymeslot, :locales,
+      with_scoped_config(:tymeslot, :locales,
         default: "en",
         supported: [%{code: "en"}, %{code: "de"}, %{code: "fr"}]
       )
@@ -86,24 +66,24 @@ defmodule Tymeslot.LocalesTest do
     end
 
     test "each falls back to the instance default when no override is set" do
-      Application.delete_env(:tymeslot, :admin_default_locale)
-      Application.delete_env(:tymeslot, :booking_default_locale)
+      without_scoped_config(:tymeslot, :admin_default_locale)
+      without_scoped_config(:tymeslot, :booking_default_locale)
 
       assert Locales.admin_default_locale() == "en"
       assert Locales.booking_default_locale() == "en"
     end
 
     test "each returns its own override, independently of the other" do
-      Application.put_env(:tymeslot, :admin_default_locale, "de")
-      Application.put_env(:tymeslot, :booking_default_locale, "fr")
+      with_scoped_config(:tymeslot, :admin_default_locale, "de")
+      with_scoped_config(:tymeslot, :booking_default_locale, "fr")
 
       assert Locales.admin_default_locale() == "de"
       assert Locales.booking_default_locale() == "fr"
     end
 
     test "an override for one surface leaves the other on the instance default" do
-      Application.delete_env(:tymeslot, :admin_default_locale)
-      Application.put_env(:tymeslot, :booking_default_locale, "de")
+      without_scoped_config(:tymeslot, :admin_default_locale)
+      with_scoped_config(:tymeslot, :booking_default_locale, "de")
 
       assert Locales.admin_default_locale() == "en"
       assert Locales.booking_default_locale() == "de"
@@ -113,10 +93,10 @@ defmodule Tymeslot.LocalesTest do
       # The override outlives the language: an admin picks German, a later
       # deploy drops "de" from :supported. Returning "de" here would render
       # untranslated msgids on every unmatched request.
-      Application.put_env(:tymeslot, :admin_default_locale, "de")
-      Application.put_env(:tymeslot, :booking_default_locale, "de")
+      with_scoped_config(:tymeslot, :admin_default_locale, "de")
+      with_scoped_config(:tymeslot, :booking_default_locale, "de")
 
-      Application.put_env(:tymeslot, :locales,
+      with_scoped_config(:tymeslot, :locales,
         default: "en",
         supported: [%{code: "en"}, %{code: "fr"}]
       )
@@ -126,151 +106,322 @@ defmodule Tymeslot.LocalesTest do
     end
 
     test "a non-string override is ignored" do
-      Application.put_env(:tymeslot, :admin_default_locale, :de)
+      with_scoped_config(:tymeslot, :admin_default_locale, :de)
 
       assert Locales.admin_default_locale() == "en"
     end
 
     test "the instance default they fall back to is the configured one, not a hardcoded en" do
-      Application.put_env(:tymeslot, :locales,
+      with_scoped_config(:tymeslot, :locales,
         default: "fr",
         supported: [%{code: "en"}, %{code: "fr"}]
       )
 
-      Application.delete_env(:tymeslot, :admin_default_locale)
-      Application.delete_env(:tymeslot, :booking_default_locale)
+      without_scoped_config(:tymeslot, :admin_default_locale)
+      without_scoped_config(:tymeslot, :booking_default_locale)
 
       assert Locales.admin_default_locale() == "fr"
       assert Locales.booking_default_locale() == "fr"
     end
   end
 
-  describe "supported_codes/0" do
+  describe "supported_codes/1" do
     test "returns list of locale codes from config" do
-      Application.put_env(:tymeslot, :locales,
+      with_scoped_config(:tymeslot, :locales,
         supported: [%{code: "en"}, %{code: "de"}, %{code: "fr"}]
       )
 
-      assert Locales.supported_codes() == ["en", "de", "fr"]
+      assert Locales.supported_codes(:admin) == ["en", "de", "fr"]
     end
 
     test "returns empty list when config key is absent" do
-      Application.delete_env(:tymeslot, :locales)
-      assert Locales.supported_codes() == []
+      without_scoped_config(:tymeslot, :locales)
+      assert Locales.supported_codes(:admin) == []
+      assert Locales.supported_codes(:booking) == []
     end
 
     test "returns empty list when supported key is missing from locales config" do
-      Application.put_env(:tymeslot, :locales, default: "en")
-      assert Locales.supported_codes() == []
+      with_scoped_config(:tymeslot, :locales, default: "en")
+      assert Locales.supported_codes(:admin) == []
+      assert Locales.supported_codes(:booking) == []
     end
   end
 
-  describe "supported/0" do
+  describe "supported/1" do
     test "returns metadata for every supported locale, well-formed" do
-      locales = Locales.supported()
+      locales = Locales.supported(:booking)
 
       # Derived from config so adding a locale never requires editing this test.
       refute locales == []
 
       # The default locale must itself be offered, or the language picker can
       # never render the locale the app falls back to.
-      assert Locales.default_locale() in Enum.map(locales, & &1.code)
+      assert Locales.default_locale() in Locales.supported_codes(:admin)
 
       Enum.each(locales, fn locale ->
         # Each entry carries exactly the three keys callers read: an ISO 639-1
-        # language code, the locale's own endonym, and the ISO 3166-1 alpha-3
-        # country code the flag is picked from.
+        # language code (with a region only for a regional variant such as
+        # pt_PT), the locale's own endonym, and the ISO 3166-1 alpha-3 country
+        # code the flag is picked from.
         assert Enum.sort(Map.keys(locale)) == [:code, :country_code, :name]
-        assert locale.code =~ ~r/^[a-z]{2}$/
+        assert locale.code =~ ~r/^[a-z]{2}(_[A-Z]{2})?$/
         assert String.trim(locale.name) != ""
         assert Atom.to_string(locale.country_code) =~ ~r/^[a-z]{3}$/
       end)
     end
 
     test "includes English metadata" do
-      english = Enum.find(Locales.supported(), &(&1.code == "en"))
+      english = Enum.find(Locales.supported(:admin), &(&1.code == "en"))
 
       assert english.name == "English"
       assert english.country_code == :gbr
     end
 
     test "includes German metadata" do
-      german = Enum.find(Locales.supported(), &(&1.code == "de"))
+      german = Enum.find(Locales.supported(:admin), &(&1.code == "de"))
 
       assert german.name == "Deutsch"
       assert german.country_code == :deu
     end
 
-    test "supported_codes/0 lists the configured codes, in configured order" do
-      assert Locales.supported_codes() == ["cs", "de", "en", "es", "fr", "it", "pl", "pt", "uk"]
+    test "supported_codes(:admin) lists the configured codes, in configured order" do
+      assert Locales.supported_codes(:admin) == [
+               "cs",
+               "de",
+               "en",
+               "es",
+               "fr",
+               "it",
+               "pl",
+               "pt",
+               "pt_PT",
+               "uk"
+             ]
     end
   end
 
-  describe "acceptable?/1" do
+  describe "booking-only locales" do
+    setup :with_booking_only_dutch
+
+    test "the admin tier is the supported list" do
+      refute "nl" in Locales.supported_codes(:admin)
+      assert Locales.supported(:admin) == Application.get_env(:tymeslot, :locales)[:supported]
+    end
+
+    test "the booking tier adds booking-only locales in name order" do
+      assert Locales.supported_codes(:booking) ==
+               ["cs", "de", "en", "es", "fr", "it", "nl", "pl", "pt", "pt_PT", "uk"]
+
+      assert dutch() in Locales.supported(:booking)
+    end
+
+    test "booking_only?/1 names only the booking-only codes" do
+      assert Locales.booking_only?("nl")
+      refute Locales.booking_only?("de")
+      refute Locales.booking_only?("zz")
+    end
+
+    test "a booking-only code is acceptable only on the booking surface" do
+      assert Locales.acceptable?("nl", :booking)
+      refute Locales.acceptable?("nl", :admin)
+
+      assert Locales.acceptable("nl", :booking) == "nl"
+      assert Locales.acceptable("nl", :admin) == nil
+    end
+
+    test "resolve skips a booking-only candidate on the admin surface" do
+      assert Locales.resolve(["nl", "de"], "en", :admin) == "de"
+      assert Locales.resolve(["nl", "de"], "en", :booking) == "nl"
+    end
+
+    test "an admin default stored as a booking-only code falls back" do
+      with_scoped_config(:tymeslot, :admin_default_locale, "nl")
+      with_scoped_config(:tymeslot, :booking_default_locale, "nl")
+
+      assert Locales.admin_default_locale() == "en"
+      assert Locales.booking_default_locale() == "nl"
+    end
+
+    test "the guest default checks the host's language against the booking tier" do
+      assert Locales.guest_default_locale(%{locale: "nl"}) == "nl"
+    end
+  end
+
+  describe "validate_config!/0" do
+    test "accepts the shipped config and a well-formed booking-only entry" do
+      assert Locales.validate_config!() == :ok
+
+      with_booking_only_dutch(%{})
+      assert Locales.validate_config!() == :ok
+    end
+
+    test "a code listed in both tiers raises" do
+      with_scoped_config(:tymeslot, :locales,
+        supported: [%{code: "en", name: "English", country_code: :gbr}],
+        booking_only: [%{code: "en", name: "English", country_code: :gbr}],
+        default: "en"
+      )
+
+      assert_raise ArgumentError, ~r/both supported: and booking_only:/, fn ->
+        Locales.validate_config!()
+      end
+    end
+
+    test "a booking-only default raises" do
+      with_scoped_config(:tymeslot, :locales,
+        supported: [%{code: "en", name: "English", country_code: :gbr}],
+        booking_only: [dutch()],
+        default: "nl"
+      )
+
+      assert_raise ArgumentError, ~r/default: "nl"/, fn -> Locales.validate_config!() end
+    end
+
+    test "a booking-only entry missing a key raises" do
+      for missing <- [:code, :name, :country_code] do
+        with_scoped_config(:tymeslot, :locales,
+          supported: [%{code: "en", name: "English", country_code: :gbr}],
+          booking_only: [Map.delete(dutch(), missing)],
+          default: "en"
+        )
+
+        assert_raise ArgumentError, ~r/booking_only: entry without/, fn ->
+          Locales.validate_config!()
+        end
+      end
+    end
+  end
+
+  describe "default_locale_for/1 and surface_for_setting/1" do
+    test "each surface ends on its own default" do
+      with_scoped_config(:tymeslot, :admin_default_locale, "de")
+      with_scoped_config(:tymeslot, :booking_default_locale, "fr")
+
+      assert Locales.default_locale_for(:admin) == "de"
+      assert Locales.default_locale_for(:booking) == "fr"
+    end
+
+    test "each default setting belongs to its own surface" do
+      assert Locales.surface_for_setting(:admin_default_locale) == :admin
+      assert Locales.surface_for_setting(:booking_default_locale) == :booking
+    end
+  end
+
+  describe "acceptable?/2" do
     setup do
-      Application.put_env(:tymeslot, :locales, supported: [%{code: "en"}, %{code: "de"}])
+      with_scoped_config(:tymeslot, :locales,
+        supported: [
+          %{code: "en", name: "English", country_code: :gbr},
+          %{code: "de", name: "Deutsch", country_code: :deu}
+        ]
+      )
 
       :ok
     end
 
     test "accepts supported locale codes" do
-      assert Locales.acceptable?("en")
-      assert Locales.acceptable?("de")
+      assert Locales.acceptable?("en", :admin)
+      assert Locales.acceptable?("de", :admin)
     end
 
     test "rejects unknown locale codes" do
-      refute Locales.acceptable?("zz")
+      refute Locales.acceptable?("zz", :admin)
+      refute Locales.acceptable?("zz", :booking)
     end
 
     test "rejects non-string input" do
-      refute Locales.acceptable?(nil)
-      refute Locales.acceptable?(:de)
+      refute Locales.acceptable?(nil, :booking)
+      refute Locales.acceptable?(:de, :booking)
     end
 
     test "accepts the pseudo locale only when pseudo-localisation is enabled" do
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, false)
-      refute Locales.acceptable?("pseudo")
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, false)
+      refute Locales.acceptable?("pseudo", :admin)
+      refute Locales.acceptable?("pseudo", :booking)
 
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, true)
-      assert Locales.acceptable?("pseudo")
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, true)
+      assert Locales.acceptable?("pseudo", :admin)
+      assert Locales.acceptable?("pseudo", :booking)
+    end
+
+    test "pseudo?/1 names the pseudo locale only when pseudo-localisation is enabled" do
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, false)
+      refute Locales.pseudo?("pseudo")
+
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, true)
+      assert Locales.pseudo?("pseudo")
+      refute Locales.pseudo?("de")
+      refute Locales.pseudo?(nil)
     end
 
     test "the pseudo locale is never a supported locale" do
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, true)
-      refute "pseudo" in Locales.supported_codes()
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, true)
+      refute "pseudo" in Locales.supported_codes(:admin)
+      refute "pseudo" in Locales.supported_codes(:booking)
     end
   end
 
   describe "pseudo_enabled?/0" do
     test "reflects the configuration flag" do
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, true)
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, true)
       assert Locales.pseudo_enabled?()
 
-      Application.put_env(:tymeslot, :pseudo_locale_enabled, false)
+      with_scoped_config(:tymeslot, :pseudo_locale_enabled, false)
       refute Locales.pseudo_enabled?()
     end
 
     test "defaults to false when the flag is absent" do
-      Application.delete_env(:tymeslot, :pseudo_locale_enabled)
+      without_scoped_config(:tymeslot, :pseudo_locale_enabled)
       refute Locales.pseudo_enabled?()
     end
   end
 
-  describe "resolve/2" do
-    doctest Tymeslot.Locales, only: [resolve: 2]
+  describe "normalize/1" do
+    doctest Tymeslot.Locales, only: [normalize: 1]
+
+    test "keeps a registered region in any spelling and drops any other" do
+      for tag <- ["pt-PT", "pt_PT", "PT_pt", " pt-pt "],
+          do: assert(Locales.normalize(tag) == "pt_PT")
+
+      assert Locales.normalize("pt-BR") == "pt"
+      assert Locales.normalize("DE_at") == "de"
+    end
+
+    test "refuses what is not a plausible tag" do
+      assert Locales.normalize(nil) == nil
+      assert Locales.normalize(String.duplicate("a", 36)) == nil
+      assert Locales.normalize(<<0xFF>>) == nil
+    end
+  end
+
+  describe "bcp47/1" do
+    doctest Tymeslot.Locales, only: [bcp47: 1]
+
+    test "writes a regional Gettext code as a BCP 47 tag, every underscore included" do
+      assert Locales.bcp47("pt_PT") == "pt-PT"
+      assert Locales.bcp47("zh_Hant_TW") == "zh-Hant-TW"
+    end
+
+    test "leaves a bare language code as it is" do
+      assert Locales.bcp47("pt") == "pt"
+    end
+  end
+
+  describe "resolve/3" do
+    doctest Tymeslot.Locales, only: [resolve: 3]
 
     test "takes the first acceptable candidate in priority order" do
-      assert Locales.resolve(["fr", "de"], "en") == "fr"
-      assert Locales.resolve(["de", "fr"], "en") == "de"
+      assert Locales.resolve(["fr", "de"], "en", :admin) == "fr"
+      assert Locales.resolve(["de", "fr"], "en", :admin) == "de"
     end
 
     test "skips absent and unsupported candidates instead of stopping at them" do
-      assert Locales.resolve([nil, "ja", "", "it"], "en") == "it"
+      assert Locales.resolve([nil, "ja", "", "it"], "en", :admin) == "it"
     end
 
     test "returns the fallback when nothing is acceptable" do
-      assert Locales.resolve([nil, "xx"], "uk") == "uk"
-      assert Locales.resolve([], "uk") == "uk"
+      assert Locales.resolve([nil, "xx"], "uk", :booking) == "uk"
+      assert Locales.resolve([], "uk", :booking) == "uk"
     end
   end
 end

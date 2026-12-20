@@ -6,7 +6,7 @@ defmodule TymeslotWeb.Live.Scheduling.OfferedTimesBookingJourneyTest do
   it.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :scheduling
   @moduletag :bookings
@@ -16,7 +16,7 @@ defmodule TymeslotWeb.Live.Scheduling.OfferedTimesBookingJourneyTest do
   import Tymeslot.BookingTestHelpers, only: [seed_booking_account: 3]
 
   alias Ecto.Changeset
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.MeetingTypes.{MeetingTypeSchema, OfferedTimes}
   alias Tymeslot.Repo
@@ -29,7 +29,6 @@ defmodule TymeslotWeb.Live.Scheduling.OfferedTimesBookingJourneyTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    AvailabilityCache.clear_all()
     TestMocks.setup_email_mocks()
     TestMocks.setup_subscription_mocks()
 
@@ -77,7 +76,7 @@ defmodule TymeslotWeb.Live.Scheduling.OfferedTimesBookingJourneyTest do
 
       # The next visitor finds only the other offered time on that day: not
       # the booked one, and none of the weekly hours'.
-      AvailabilityCache.clear_all()
+      Cache.invalidate_for_user(profile.user_id)
       {:ok, next_view, _html} = live(build_conn(), "/#{profile.username}?timezone=#{@timezone}")
       [slug] = BookingDriver.meeting_types(next_view)
       BookingDriver.choose_meeting_type(next_view, slug)

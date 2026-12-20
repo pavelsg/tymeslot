@@ -18,7 +18,7 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.DeliveryCompositionTest do
       for the organiser.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :workers
@@ -74,6 +74,8 @@ defmodule Tymeslot.Meetings.AttendeeNotifications.DeliveryCompositionTest do
 
         {:ok, "sent"}
       end)
+
+      invited_guests!(event)
 
       assert :ok =
                perform_job(AttendeeWorker, %{

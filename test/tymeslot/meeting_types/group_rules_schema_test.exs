@@ -2,7 +2,7 @@ defmodule Tymeslot.MeetingTypes.GroupRulesSchemaTest do
   @moduledoc """
   What a group meeting type (more than one participant per slot) cannot also
   be: a type requiring approval, or one whose location is not fixed in
-  advance. Payment's exclusivity is covered in `MeetingTypeSchemaTest`.
+  advance. A group type may require payment (`MeetingTypeSchemaTest`).
   """
 
   use Tymeslot.DataCase, async: true
@@ -24,6 +24,25 @@ defmodule Tymeslot.MeetingTypes.GroupRulesSchemaTest do
 
   defp group_with_locations(locations),
     do: changeset(%{max_participants: 5, locations: locations})
+
+  describe "email verification" do
+    test "a group type can require email verification" do
+      cs =
+        changeset(%{
+          max_participants: 3,
+          requires_email_verification: true,
+          locations: [@fixed_location]
+        })
+
+      assert cs.valid?
+    end
+
+    test "a one-to-one type may require email verification" do
+      cs = changeset(%{max_participants: 1, requires_email_verification: true})
+
+      assert cs.valid?
+    end
+  end
 
   describe "approval" do
     test "a group type cannot require approval" do

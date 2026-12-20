@@ -3,15 +3,19 @@ defmodule TymeslotWeb.AdminLiveTest do
 
   @moduletag :live
   @moduletag :auth
+  @moduletag sync: :app_env
 
   import Phoenix.LiveViewTest
   import Tymeslot.Factory
+  import Tymeslot.AppSettingsEnvHelpers
   import Tymeslot.AuthTestHelpers
 
   alias Phoenix.Flash
   alias Tymeslot.Analytics
   alias Tymeslot.AppSettings
   alias Tymeslot.Auth
+  alias Tymeslot.Auth.AdminRoles
+  alias Tymeslot.EmailSending
   alias TymeslotWeb.Helpers.ClientIP
 
   setup do
@@ -60,7 +64,7 @@ defmodule TymeslotWeb.AdminLiveTest do
       assert html =~ "Admin"
       # The first tab's own sections, not another tab's.
       assert html =~ "Password authentication"
-      assert html =~ "reCAPTCHA on signup"
+      assert html =~ "Bot protection on signup"
       refute html =~ "Booking analytics"
     end
 
@@ -84,7 +88,7 @@ defmodule TymeslotWeb.AdminLiveTest do
       {:ok, lv, _html} = live(conn, ~p"/admin/users")
 
       # Revoke admin_a's admin status via another admin (admin_b acting as the actor)
-      {:ok, _demoted} = Auth.demote_admin(admin_b, admin_a.id)
+      {:ok, _demoted} = AdminRoles.demote(admin_b, admin_a.id)
 
       # Sending any event through the now-demoted socket must be halted and redirected
       assert {:error, {:live_redirect, %{to: redirect_to}}} =
@@ -103,7 +107,7 @@ defmodule TymeslotWeb.AdminLiveTest do
       {:ok, lv, _html} = live(conn, ~p"/admin/settings")
 
       # Revoke admin_a while their socket is still open.
-      {:ok, _demoted} = Auth.demote_admin(admin_b, admin_a.id)
+      {:ok, _demoted} = AdminRoles.demote(admin_b, admin_a.id)
 
       # A live_patch to the users tab runs handle_params → load_data, which
       # would re-query admin-only data for the just-revoked admin unless the
@@ -165,6 +169,35 @@ defmodule TymeslotWeb.AdminLiveTest do
       assert %{booking_analytics_enabled: false} = AppSettings.get!()
       refute Analytics.enabled?()
       assert html =~ "Booking analytics turned off."
+    end
+
+    test "the admin email tab shows the custom sender setting and toggles it", %{conn: conn} do
+      # A CUSTOM_SENDER_ENABLED exported in the shell reaches the test BEAM
+      # through runtime.exs; start from the shipped default, unpinned.
+      restore_app_settings_env(%{})
+      unpin_setting(:custom_sender_enabled)
+      Application.put_env(:tymeslot, :custom_sender_enabled, false)
+      user = insert(:user)
+
+      {:ok, lv, html} = live(conn, ~p"/admin/email")
+      assert html =~ "Let users send booking emails from their own email server"
+      assert html =~ "Off hides the option entirely."
+      # Off by default: the Disabled tag is the active one.
+      assert has_element?(
+               lv,
+               ~s|button[phx-value-key="custom_sender_enabled"][phx-value-enabled="false"][disabled]|
+             )
+
+      html = lv |> setting_tag(:custom_sender_enabled, "true") |> render_click()
+
+      assert %{custom_sender_enabled: true} = AppSettings.get!()
+      assert EmailSending.available?(user.id)
+      assert html =~ "Users can now send booking emails from their own email server."
+
+      lv |> setting_tag(:custom_sender_enabled, "false") |> render_click()
+
+      assert %{custom_sender_enabled: false} = AppSettings.get!()
+      refute EmailSending.available?(user.id)
     end
 
     test "the tag matching the effective value is disabled so re-clicks are no-ops", %{conn: conn} do
@@ -235,7 +268,7 @@ defmodule TymeslotWeb.AdminLiveTest do
       assert html =~ "Cannot disable password authentication"
     end
 
-    test "reCAPTCHA toggle descriptions mention the key requirement",
+    test "the bot-protection provider description names the reCAPTCHA keys",
          %{conn: conn} do
       {:ok, _lv, html} = live(conn, ~p"/admin/settings")
 
@@ -395,7 +428,10 @@ defmodule TymeslotWeb.AdminLiveTest do
 
       Application.put_env(:tymeslot, :oauth_provider,
         client_id: "oidc-id",
-        client_secret: "oidc-secret"
+        client_secret: "oidc-secret",
+        authorize_url: "https://idp.example.com/authorize",
+        token_url: "https://idp.example.com/token",
+        userinfo_url: "https://idp.example.com/userinfo"
       )
 
       Application.put_env(:tymeslot, :password_auth_enabled, false)

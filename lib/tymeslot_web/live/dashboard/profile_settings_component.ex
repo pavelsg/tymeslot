@@ -10,6 +10,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.EmailSending
   alias TymeslotWeb.Components.Dashboard.Profile.DeleteAvatarModal
 
@@ -30,19 +31,40 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsComponent do
      assign(socket,
        saving: false,
        shared_data: %{},
-       section_components: Application.get_env(:tymeslot, :profile_section_components, [])
+       custom_sender_owner_id: nil,
+       custom_sender_available: false,
+       section_components: AppEnv.get_env(:tymeslot, :profile_section_components, [])
      )}
   end
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    {:ok, assign(socket, assigns)}
+    {:ok, socket |> assign(assigns) |> assign_custom_sender_access()}
+  end
+
+  # Read once per owner rather than on every dashboard render: availability
+  # can be a subscription lookup. EmailSendingComponent keeps it current from
+  # there and checks it again before each step towards sending.
+  defp assign_custom_sender_access(
+         %{assigns: %{current_user: %{id: id}, custom_sender_owner_id: id}} = socket
+       ),
+       do: socket
+
+  defp assign_custom_sender_access(socket) do
+    user_id =
+      case socket.assigns[:current_user] do
+        %{id: id} -> id
+        _anonymous -> nil
+      end
+
+    assign(socket,
+      custom_sender_owner_id: user_id,
+      custom_sender_available: EmailSending.available?(user_id)
+    )
   end
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, :smtp_enabled, EmailSending.enabled?())
-
     ~H"""
     <div>
       <.dashboard_page
@@ -130,11 +152,16 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsComponent do
         </.card>
 
         <.live_component
-          :if={@smtp_enabled && Map.get(@shared_data, :smtp_settings_loaded, false)}
+          :if={
+            Map.get(@shared_data, :smtp_settings_loaded, false) and
+              (@custom_sender_available or Map.get(@shared_data, :smtp_settings) != nil)
+          }
           module={EmailSendingComponent}
           id="email-sending-settings"
           current_user={@current_user}
+          session_token={@session_token}
           profile={@profile}
+          available={@custom_sender_available}
           smtp_settings={Map.get(@shared_data, :smtp_settings)}
           smtp_settings_loaded={true}
         />

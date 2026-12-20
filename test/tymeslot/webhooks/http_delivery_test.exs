@@ -6,7 +6,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
   at the HTTP boundary. No database access or Oban worker state is involved.
   """
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :security
   @moduletag :unit
@@ -14,6 +14,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
   import Mox
   import Tymeslot.ConfigTestHelpers
 
+  alias Tymeslot.Security.{PrivateIPv4, PrivateIPv6}
   alias Tymeslot.Webhooks.HttpDelivery
 
   # Must match @max_redirects in HttpDelivery.
@@ -21,12 +22,23 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
 
   setup :verify_on_exit!
 
+  # The public names the deliveries go to, resolved without the network. A
+  # lookup failing in real DNS would turn every production-mode test's first
+  # hop into `{:error, :blocked_by_ssrf}` before the behaviour under test.
+  @hosts %{
+    "example.com" => {203, 0, 113, 1},
+    "other.example.com" => {203, 0, 113, 2},
+    "hop.example.com" => {203, 0, 113, 3}
+  }
+
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       http_client_module: Tymeslot.HTTPClientMock,
+      dns_resolver_module: Tymeslot.DnsResolverMock,
       environment: :test
     )
 
+    stub(Tymeslot.DnsResolverMock, :resolve_public, fn url, _opts -> resolve_public(url) end)
     :ok
   end
 
@@ -65,7 +77,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
 
   describe "post/3 - initial URL SSRF check" do
     test "blocks delivery to a private IPv4 address in production" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       # HTTP client must never be called when the initial URL is blocked.
       expect(Tymeslot.HTTPClientMock, :post, 0, fn _url, _body, _headers, _opts ->
@@ -77,7 +89,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "blocks delivery to loopback in production" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       expect(Tymeslot.HTTPClientMock, :post, 0, fn _url, _body, _headers, _opts ->
         {:ok, %Req.Response{status: 200, body: "unreachable"}}
@@ -88,7 +100,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "blocks delivery to link-local range in production" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       expect(Tymeslot.HTTPClientMock, :post, 0, fn _url, _body, _headers, _opts ->
         {:ok, %Req.Response{status: 200, body: "unreachable"}}
@@ -99,7 +111,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "blocks delivery to IPv6 ULA address in production" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       expect(Tymeslot.HTTPClientMock, :post, 0, fn _url, _body, _headers, _opts ->
         {:ok, %Req.Response{status: 200, body: "unreachable"}}
@@ -110,7 +122,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "allows private-range URLs in non-production environments" do
-      with_config(:tymeslot, environment: :test)
+      with_scoped_config(:tymeslot, environment: :test)
 
       expect(Tymeslot.HTTPClientMock, :post, fn _url, _body, _headers, _opts ->
         {:ok, %Req.Response{status: 200, body: "OK"}}
@@ -359,7 +371,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
 
   describe "post/3 - protocol-relative Location header" do
     test "blocks a protocol-relative redirect to a private IP" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       # Only one HTTP call — the redirect target fails SSRF re-check.
       expect(Tymeslot.HTTPClientMock, :post, 1, fn _url, _body, _headers, _opts ->
@@ -438,7 +450,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
 
   describe "post/3 - SSRF re-check on redirect hops" do
     test "blocks a redirect to loopback even when the initial URL is public" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       # Exactly one HTTP call — the redirect target fails SSRF re-check.
       expect(Tymeslot.HTTPClientMock, :post, 1, fn _url, _body, _headers, _opts ->
@@ -455,7 +467,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "blocks a redirect to link-local range" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       expect(Tymeslot.HTTPClientMock, :post, 1, fn _url, _body, _headers, _opts ->
         {:ok,
@@ -471,7 +483,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
     end
 
     test "refuses a hop that downgrades to plain http in production" do
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       expect(Tymeslot.HTTPClientMock, :post, 1, fn _url, _body, _headers, _opts ->
         {:ok,
@@ -490,7 +502,7 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
       # The mirror of the test above, and the reason it can only be passing for
       # the scheme: 203.0.113.10 is TEST-NET-3, so nothing about the address
       # itself is what refuses the http hop.
-      with_config(:tymeslot, environment: :prod)
+      with_scoped_config(:tymeslot, environment: :prod)
 
       Tymeslot.HTTPClientMock
       |> expect(:post, 1, fn _url, _body, _headers, _opts ->
@@ -540,6 +552,26 @@ defmodule Tymeslot.Webhooks.HttpDeliveryTest do
       assert {:ok, 200, "OK"} =
                HttpDelivery.post("https://example.com/webhook", "payload", [])
     end
+  end
+
+  # A literal address resolves as itself and a known name from `@hosts`, and
+  # both are then judged as `DnsResolution` judges them, so a redirect to a
+  # private or link-local address is still refused by the real check.
+  defp resolve_public(url) do
+    host = url |> URI.parse() |> Map.fetch!(:host)
+
+    case :inet.parse_strict_address(String.to_charlist(host)) do
+      {:ok, address} -> judge(address)
+      {:error, :einval} -> @hosts |> Map.get(host) |> judge()
+    end
+  end
+
+  defp judge(nil), do: {:error, {:unresolved, :nxdomain}}
+
+  defp judge(address) do
+    if PrivateIPv4.private?(address) or PrivateIPv6.private?(address),
+      do: {:error, "URL resolves to a private or local network address"},
+      else: {:ok, [address]}
   end
 
   # A chain of distinct hop URLs, so the stub's answer is derived from its

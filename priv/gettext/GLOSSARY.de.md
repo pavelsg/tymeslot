@@ -84,6 +84,7 @@ Capitalisation matters. `E-Mail` is always hyphenated, capital E and M.
 | payment | **Zahlung** |
 | payment receipt | **Zahlungsbeleg** |
 | refund | **Rückerstattung** / **erstatten** |
+| card network (Visa, Mastercard: who holds a disputed payment's money) | **Kartennetzwerk** |
 | video call | **Videoanruf** |
 | video meeting | **Video-Meeting** |
 | location | **Ort** |
@@ -148,6 +149,18 @@ Settled while translating; reuse rather than re-coining.
 | glassmorphism | **Glasmorphismus** (*im Glasmorphismus-Stil*); *frosted glass* stays **Milchglas** |
 | booking approval / approval (per meeting type) | **Buchungsfreigabe** / **Freigabe** (*Freigabe vor der Bestätigung*, *Freigabe nötig*, *mit Freigabe*); approve / decline → **annehmen** / **ablehnen**. Never *Genehmigung*. |
 | an unanswered request expires | **die Anfrage verfällt** / **Anfragen verfallen**. Never *wird freigegeben*, which reads as the opposite. |
+| bookable times / bookable (the calendar layer guests can book) | **buchbare Zeiten** / **Buchbar** (label); never *verfügbar* (availability) or *frei* (the opposite of busy) |
+| Layers (calendar rail heading) | **Ebenen** |
+| open for booking (organiser opens extra time) | **für Buchungen öffnen** / **für %{name} geöffnet**; never *freigeben*, reserved for booking approval |
+| just this once / every week (open-for-booking repeat) | **Nur dieses Mal** / **Jede Woche** |
+| treat as busy / free (local setting on a read-only event) | **Behandeln als** + **Beschäftigt** / **Frei**; *als beschäftigt behandelt*, matching the calendar's *Als beschäftigt angezeigt* |
+| block this time / Blocked / unblock | **Diese Zeit blockieren** / **Blockiert** / **Blockierung aufgehoben** |
+| request (calendar pill) / Expired (expired-request pill) | **Anfrage** / **Verfallen** (per the expiry term above) |
+| hatched (bookable layer) | **schraffiert** |
+| tell guests (notify guests of a change to an event) | **Gäste benachrichtigen** (*Löschen und Gäste benachrichtigen*, *Die Gäste konnten nicht benachrichtigt werden.*, *Die Gäste werden benachrichtigt.*); never *informieren* or *Bescheid geben*. The held, cancellable update is **die Benachrichtigung** (*Diese Benachrichtigung steht nicht mehr zum Versand aus.*), not *das Update* |
+| Tymeslot meeting (a booked meeting sent from the calendar) vs a calendar event | **Tymeslot-Termin** (*Als Tymeslot-Termin senden*, *um einen Tymeslot-Termin zu senden*), per *meeting* = **Termin**; a plain calendar event stays **Ereignis**. Never *Tymeslot-Meeting* (*Meeting* is the video session) or *Tymeslot-Ereignis* |
+| Syncing (a calendar write the provider has not confirmed yet) | **Wird synchronisiert** (status pill); in a sentence *Wird mit Ihrem Kalender synchronisiert*, *sobald die Änderung mit Ihrem Kalender synchronisiert wurde*. Never *Synchronisierung läuft*, matching the passive of *Wird getestet* |
+| Preview / Live Preview | **Vorschau** (compounds close up: *Buchungsvorschau*, *Vorschaumodus*; *Design-Vorschau* keeps the hyphen after *Design*) / **Live-Vorschau**, always hyphenated, never *Livevorschau* or *Live Vorschau*. *Live* stays only in this compound; see the *Live* (go live) row below |
 | time off | **Abwesenheit** (*als Abwesenheit eintragen*); holidays inside it stay *Urlaub* |
 | rescheduling terms (a host's own policy) | **Bedingungen zur Terminverschiebung**, per *reschedule* above; never *Umbuchung* |
 | starter setup (the /for page section) | **Starter-Einrichtung** |
@@ -170,6 +183,17 @@ Settled while translating; reuse rather than re-coining.
 
 **Weekday abbreviations:** Mo · Di · Mi · Do · Fr · Sa · So
 
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | de |
+|---|---|
+| session (one meeting within a booking series) | **Termin** (`Termin %{position} von %{count}`, `Alle Termine verwalten`); never `Sitzung` |
+| series (a booking series) | **Serie** (`Neue Serie`) |
+| recurring bookings (the Pro feature, as named in plans, pricing and marketing) | **wiederkehrende Buchungen** (`Wiederkehrende Buchungen`, `Gruppen- und wiederkehrende Buchungen`). A recurring calendar event is a different thing: **wiederkehrendes Ereignis** |
+| series booking (the meeting-type setting that turns the feature on) | **Serienbuchung** (`Bei aktivierter Serienbuchung …`) |
+
 ### Booking pages (a host's extra pages)
 
 A host has one **main page** at `/<username>` and may add extra **booking pages**, each at `/<username>/<page>` with its own theme and meeting types. An extra page is still a booking page, so it uses the same noun as the generic entry; the main page is told apart by its name, never by a different noun.
@@ -180,6 +204,21 @@ A host has one **main page** at `/<username>` and may add extra **booking pages*
 | main page (the host's own page at `/<username>`, as opposed to their extra booking pages) | **Hauptseite** (always with the qualifier; never the bare word for *home page*) |
 | draft (a booking page not public yet because it lists no meeting type) | **Entwurf** (same word as the poll draft) |
 | address (the URL path of a page, `/<username>/<page>`) | **Adresse** Nie *URL* oder *Pfad*; E-Mail-Adresse und die Adresse eines Ortes sind andere Dinge und haben eigene Übersetzungen |
+
+### Bot protection (ALTCHA, reCAPTCHA)
+
+An administrator turns **bot protection** on for the signup and booking forms and chooses which **bot check** runs: ALTCHA (a proof-of-work check served by Tymeslot itself) or Google reCAPTCHA. Visitors never see the words *bot* or *spam* when the check goes wrong; their error messages use a deliberately neutral **security check**. Keep the feature, the check and the visitor wording apart.
+
+| English | de |
+|---|---|
+| bot check (the check itself, as an admin chooses it: *Bot check*, *the bot check chosen above*, *choose another bot check*, *the optional bot check is issued and verified by your own server*) | **Bot-Prüfung** **[DECIDED]** (*Besucher müssen die oben gewählte Bot-Prüfung bestehen*, *wählen Sie eine andere Bot-Prüfung*). Where the English says a server *issues and verifies* the check, German says **ausstellen und verifizieren** (*die optionale Bot-Prüfung wird von Ihrem eigenen Server ausgestellt und verifiziert*, *eine Proof-of-Work-Prüfung, die unsere eigenen Server ausstellen und verifizieren*); never *läuft auf … Servern*, because the proof of work runs in the visitor's browser. A bare *check* in the same sense is **Prüfung** (*Welche Prüfung …*, *keine reCAPTCHA-Prüfung*, *gar keine Prüfung*). Never *Bot-Check* or *Captcha*, and never *Bot-Schutz* for the check itself |
+| bot protection (the feature and its toggles: *Bot protection*, *Bot protection on signup*, *Bot protection on booking forms turned on/off*) | **Bot-Schutz** **[DECIDED]** (*Bot-Schutz bei Buchungsformularen*, *Bot-Schutz bei der Registrierung aktiviert/deaktiviert*). The feature is switched on; the check is chosen and passed |
+| security verification / security check (the neutral wording visitors see in errors: *Security verification failed. Please try again.*, *The security check could not be completed …*) | **Sicherheitsprüfung** **[DECIDED]** for both English words (*Die Sicherheitsprüfung ist fehlgeschlagen. Bitte versuchen Sie es erneut.*). Never *Sicherheitsüberprüfung*. Never name bots, spam or the provider here |
+| the ALTCHA widget's own labels (*Verification required!*, *Verification expired …*, *Verifying…*, *Verified*) | **Prüfung** / **Wird geprüft…** / **Verifiziert** (*Prüfung erforderlich!*, *Die Prüfung ist abgelaufen.*, *Wird geprüft… bitte warten.*); never *Überprüfung*, never *Prüfung läuft*. *I'm not a robot* → **Ich bin kein Roboter** |
+| spam (only where the English says *spam*: *protected against spam*, *spam check*, *spam folder*) | **Spam** **[DECIDED]** (*schützt die Buchungsformulare vor Spam*, *Spam-Prüfung*, *Spam-Ordner*, *landen im Spam*). Never a stand-in for the bot check: where the English says *bot check*, German says *Bot-Prüfung*, not *Spam-Prüfung*, and the reverse |
+| proof of work / proof-of-work check | **Proof-of-Work** (loanword, hyphenated in compounds): *Proof-of-Work-Prüfung*, *Proof-of-Work-Aufgabe*, *Proof-of-Work-Spam-Prüfung* where the English says *proof-of-work spam check* |
+| site owner (whoever runs the Tymeslot instance or the website the page is on: *Please let the site owner know.*) | **Betreiber der Website** **[DECIDED]** (*Bitte informieren Sie den Betreiber der Website.*). Never *Gastgeber* or *Organisator*, who host the meeting, and never *Inhaber* or *Eigentümer*. Related: *whoever runs this Tymeslot service* → *der Betreiber dieses Tymeslot-Dienstes*; *server operator* → *Serverbetreiber* |
+| ALTCHA, reCAPTCHA | Verbatim, compounds hyphenated: *ALTCHA-Schwierigkeit*, *reCAPTCHA-Schlüssel*, *reCAPTCHA-v3-Score* |
 
 ### Third-party UI labels: never guess
 
@@ -224,7 +263,7 @@ Analytics→Analyse.
 ## 3. DO NOT TRANSLATE: keep verbatim
 
 **Tymeslot** (compounds hyphenate: "Tymeslot-Konto", "Tymeslot-Dashboard"), Stripe,
-Stripe Checkout, Stripe Connect, reCAPTCHA, Google, Google Calendar, Google Meet, GitHub,
+Stripe Checkout, Stripe Connect, reCAPTCHA, ALTCHA, Google, Google Calendar, Google Meet, GitHub,
 Outlook, Microsoft Teams, Zoom, CalDAV, Nextcloud, iCloud, Fastmail, Zimbra, Radicale,
 mailbox.org, MiroTalk, Keycloak, Authentik, Lemonldap, JavaScript, OAuth, OIDC, SSO,
 Oban, UTM, Cloudron.

@@ -7,7 +7,7 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
   `booking_payment` row has been transitioned to `disputed`. Loads a fresh
   booking-payment row inside `perform/1` to avoid acting on stale data.
 
-  The send is claimed through `Tymeslot.Workers.DeliveryClaims`, so a job the
+  The send is claimed through `Tymeslot.Jobs.DeliveryClaims`, so a job the
   Oban lifeline rescues after the email went out does not send it again.
   """
 
@@ -27,10 +27,10 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
   alias Tymeslot.Emails.Templates.ChargeDisputeOpened.DisputeContext
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.MeetingPayments
+  alias Tymeslot.Jobs.DeliveryClaims
+  alias Tymeslot.MeetingPayments.BookingPayments
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.Meetings.MeetingQueries
-  alias Tymeslot.Workers.DeliveryClaims
+  alias Tymeslot.Notifications.Telemetry
   alias Tymeslot.Workers.TransactionalEmailDelivery
 
   @behaviour ExpectedJobOutcome
@@ -44,8 +44,11 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
     do: reason in [@payment_gone] or TransactionalEmailDelivery.recipient_rejected?(reason)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"booking_payment_id" => booking_payment_id} = args} = job) do
-    case MeetingPayments.get_payment(booking_payment_id) do
+  def perform(%Oban.Job{} = job),
+    do: Telemetry.track_email_job(job, "send_charge_dispute_opened", fn -> run(job) end)
+
+  defp run(%Oban.Job{args: %{"booking_payment_id" => booking_payment_id} = args} = job) do
+    case BookingPayments.get_payment(booking_payment_id) do
       nil ->
         Logger.warning("Dispute email skipped — booking_payment not found",
           booking_payment_id: booking_payment_id
@@ -66,7 +69,7 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
     end
   end
 
-  def perform(%Oban.Job{args: args}) do
+  defp run(%Oban.Job{args: args}) do
     Logger.error("SendChargeDisputeOpened missing booking_payment_id",
       args: LogFormat.reason(args)
     )
@@ -85,7 +88,8 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
   end
 
   defp build_context(%BookingPaymentSchema{} = payment, args) do
-    meeting = load_meeting(payment.meeting_id)
+    # A series payment is named after its first session.
+    meeting = payment |> BookingPayments.meetings_for_payment() |> List.first()
 
     %DisputeContext{
       host_email: payment.host_email,
@@ -99,15 +103,6 @@ defmodule Tymeslot.Workers.SendChargeDisputeOpened do
       stripe_charge_id: payment.stripe_charge_id,
       reason: Map.get(args, "reason")
     }
-  end
-
-  defp load_meeting(nil), do: nil
-
-  defp load_meeting(meeting_id) do
-    case MeetingQueries.get_meeting(meeting_id) do
-      {:ok, meeting} -> meeting
-      {:error, _reason} -> nil
-    end
   end
 
   defp meeting_title(%{title: title}, _payment) when is_binary(title) and title != "", do: title

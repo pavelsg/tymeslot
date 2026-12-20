@@ -1,15 +1,16 @@
 defmodule TymeslotWeb.BookingHoneypotTest do
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   @moduletag :utils
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
   import Tymeslot.BookingTestHelpers
 
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.AppEnv
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.TestMocks
 
   @moduledoc """
@@ -24,14 +25,11 @@ defmodule TymeslotWeb.BookingHoneypotTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
     # Disable reCAPTCHA so these tests focus on honeypot detection only,
     # regardless of RECAPTCHA_BOOKING_ENABLED environment variable.
-    old_cfg = Application.get_env(:tymeslot, :recaptcha, [])
-    Application.put_env(:tymeslot, :recaptcha, Keyword.put(old_cfg, :booking_enabled, false))
-    on_exit(fn -> Application.put_env(:tymeslot, :recaptcha, old_cfg) end)
+    old_cfg = AppEnv.get_env(:tymeslot, :captcha, [])
+    with_scoped_config(:tymeslot, :captcha, Keyword.put(old_cfg, :booking_enabled, false))
 
     TestMocks.setup_calendar_mocks()
     TestMocks.setup_email_mocks()
@@ -42,7 +40,7 @@ defmodule TymeslotWeb.BookingHoneypotTest do
     profile =
       insert(:profile,
         user: user,
-        username: "testuser",
+        username: "honeypot-user",
         timezone: "America/New_York"
       )
 
@@ -110,6 +108,21 @@ defmodule TymeslotWeb.BookingHoneypotTest do
 
     # Should NOT create a meeting
     assert Repo.aggregate(MeetingSchema, :count, :id) == 0
+  end
+
+  test "a honeypot submission is counted as blocked, though the booker is shown success", %{
+    conn: conn,
+    profile: profile,
+    event_type: event_type
+  } do
+    ref = TelemetryCapture.attach([[:tymeslot, :booking, :submission_blocked]])
+    view = navigate_to_booking_form(conn, profile, event_type)
+
+    honeypot_booking_form(view, "http://bot.example")
+
+    assert_received {[:tymeslot, :booking, :submission_blocked], ^ref, %{count: 1}, metadata}
+    assert metadata == %{reason: :honeypot}
+    refute_received {[:tymeslot, :booking, :submission_blocked], ^ref, _measurements, _metadata}
   end
 
   test "honeypot submission with whitespace-only value is dropped", %{

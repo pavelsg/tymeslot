@@ -1,11 +1,12 @@
 defmodule TymeslotWeb.Components.Shared.ReminderPicker do
   @moduledoc """
   Reminder picker shared by the surfaces that decide when Tymeslot emails a
-  reminder: the meeting type form and the calendar's quick-add meeting.
+  reminder: the meeting type form, a poll, and a Tymeslot meeting booked from
+  the calendar's side panel.
 
-  Both hold the same thing — a list of `%{value: integer, unit: "minutes" |
+  All hold the same thing, a list of `%{value: integer, unit: "minutes" |
   "hours" | "days"}` reminders, capped by `ReminderValidation.max_reminders/0`
-  and checked by `ReminderValidation.check_policy/2` — so both offer the same
+  and checked by `ReminderValidation.check_policy/2`, so all offer the same
   control: the two lead times most reminders use as one-click buttons, and a
   custom value with its unit for anything else.
 
@@ -40,8 +41,8 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
   The reminder picker.
 
   `description` is the caller's own one-line explanation of what the reminders
-  being configured will do — a meeting type and a single quick-added meeting
-  word that differently — and `extra_errors` are messages from the caller's own
+  being configured will do (a meeting type and a single meeting booked from
+  the calendar's side panel word that differently), and `extra_errors` are messages from the caller's own
   validation, shown below the picker's.
   """
   attr :reminders, :list, required: true
@@ -73,19 +74,19 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
     <section class="space-y-2">
       <.subsection_header
         icon="hero-bell"
-        title={dgettext("common", "Reminders")}
+        title={dgettext("dashboard_common", "Reminders")}
         description={@description}
       />
 
       <div class="mt-3 flex flex-wrap items-center gap-3">
         <%= if @reminders == [] do %>
           <span class="text-token-sm text-tymeslot-500 italic">
-            {dgettext("common", "No reminders configured.")}
+            {dgettext("dashboard_common", "No reminders configured.")}
           </span>
         <% else %>
           <%= for reminder <- @reminders do %>
             <span class="tag-semantic tag-semantic-turquoise">
-              {dgettext("common", "%{label} before", label: reminder_label(reminder))}
+              {dgettext("dashboard_common", "%{label} before", label: reminder_label(reminder))}
               <button
                 type="button"
                 phx-click={
@@ -96,7 +97,7 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
                 }
                 data-testid="reminder-remove"
                 class="inline-flex items-center justify-center rounded-token-full border border-turquoise-200 bg-white text-turquoise-600 hover:text-turquoise-700 hover:border-turquoise-300"
-                aria-label={dgettext("common", "Remove reminder")}
+                aria-label={dgettext("dashboard_common", "Remove reminder")}
               >
                 <.icon name="hero-x-mark" class="h-4 w-4" />
               </button>
@@ -107,7 +108,7 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
 
       <div class="mt-4 space-y-3">
         <div class="flex flex-wrap items-center gap-2">
-          <%!-- Quick add buttons, one per preset not yet held --%>
+          <%!-- One-click buttons, one per preset not yet held --%>
           <button
             :for={preset <- @presets}
             :if={not held?(@reminders, preset)}
@@ -140,8 +141,8 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
             ]}
           >
             {if @show_custom_reminder,
-              do: dgettext("common", "Cancel Custom"),
-              else: dgettext("common", "Add Custom")}
+              do: dgettext("dashboard_common", "Cancel Custom"),
+              else: dgettext("dashboard_common", "Add Custom")}
           </button>
 
           <%= if @reminder_confirmation do %>
@@ -187,12 +188,12 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
                 name="reminder[unit]"
                 class="w-28"
                 compact
-                aria-label={dgettext("common", "Time unit")}
+                aria-label={dgettext("dashboard_common", "Time unit")}
                 value={@new_reminder_unit}
                 options={[
-                  {dgettext("common", "Minutes"), "minutes"},
-                  {dgettext("common", "Hours"), "hours"},
-                  {dgettext("common", "Days"), "days"}
+                  {dgettext("dashboard_common", "Minutes"), "minutes"},
+                  {dgettext("dashboard_common", "Hours"), "hours"},
+                  {dgettext("dashboard_common", "Days"), "days"}
                 ]}
                 phx-change={@event_prefix <> "update_reminder_input"}
                 phx-target={@myself}
@@ -204,7 +205,7 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
               phx-target={@myself}
               data-testid="reminder-custom-add"
             >
-              {dgettext("common", "Add")}
+              {dgettext("dashboard_common", "Add")}
             </.action_button>
           </div>
         <% end %>
@@ -234,9 +235,9 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
     value = MeetingTypeReminders.parse_reminder_value(value)
 
     case MeetingTypeReminders.normalize_reminder_unit(unit) do
-      "hours" -> dngettext("common", "%{count} hour", "%{count} hours", value)
-      "days" -> dngettext("common", "%{count} day", "%{count} days", value)
-      _minutes -> dngettext("common", "%{count} minute", "%{count} minutes", value)
+      "hours" -> dngettext("dashboard_common", "%{count} hour", "%{count} hours", value)
+      "days" -> dngettext("dashboard_common", "%{count} day", "%{count} days", value)
+      _minutes -> dngettext("dashboard_common", "%{count} minute", "%{count} minutes", value)
     end
   end
 
@@ -254,13 +255,13 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
   def validate_new_reminder(reminders, value, unit) do
     cond do
       is_nil(value) or value == "" ->
-        {:error, dgettext("common", "Reminder value is required")}
+        {:error, dgettext("dashboard_common", "Reminder value is required")}
 
       match?({:error, _reason}, MeetingTypeReminders.validate_reminder_value(value)) ->
-        {:error, dgettext("common", "Reminder value must be a positive number")}
+        {:error, dgettext("dashboard_common", "Reminder value must be a positive number")}
 
       unit not in ["minutes", "hours", "days"] ->
-        {:error, dgettext("common", "Select a valid reminder unit")}
+        {:error, dgettext("dashboard_common", "Select a valid reminder unit")}
 
       true ->
         reminder = %{value: MeetingTypeReminders.parse_reminder_value(value), unit: unit}
@@ -279,11 +280,14 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
   defp default_presets,
     do: [%{value: 30, unit: "minutes"}, %{value: 60, unit: "minutes"}]
 
-  defp preset_label(%{value: 30, unit: "minutes"}), do: dgettext("common", "30 min. before")
-  defp preset_label(%{value: 60, unit: "minutes"}), do: dgettext("common", "1 hour before")
+  defp preset_label(%{value: 30, unit: "minutes"}),
+    do: dgettext("dashboard_common", "30 min. before")
+
+  defp preset_label(%{value: 60, unit: "minutes"}),
+    do: dgettext("dashboard_common", "1 hour before")
 
   defp preset_label(preset),
-    do: dgettext("common", "%{label} before", label: reminder_label(preset))
+    do: dgettext("dashboard_common", "%{label} before", label: reminder_label(preset))
 
   # A preset is held when a reminder with the same lead time is, however it is
   # written: 60 minutes and 1 hour are the same reminder.
@@ -298,7 +302,7 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
 
   defp policy_message(:too_many) do
     dngettext(
-      "common",
+      "dashboard_common",
       "You can configure up to %{count} reminder",
       "You can configure up to %{count} reminders",
       ReminderValidation.max_reminders()
@@ -306,16 +310,16 @@ defmodule TymeslotWeb.Components.Shared.ReminderPicker do
   end
 
   defp policy_message(:duplicate),
-    do: dgettext("common", "This reminder already exists")
+    do: dgettext("dashboard_common", "This reminder already exists")
 
   defp policy_message(:exceeds_max),
-    do: dgettext("common", "Reminders cannot be set for more than 1 year in advance")
+    do: dgettext("dashboard_common", "Reminders cannot be set for more than 1 year in advance")
 
   # Why the add buttons are disabled: shown under them while the cap is reached.
   @spec limit_message(pos_integer()) :: String.t()
   defp limit_message(max_reminders) do
     dngettext(
-      "common",
+      "dashboard_common",
       "Maximum of %{count} reminder allowed",
       "Maximum of %{count} reminders allowed",
       max_reminders

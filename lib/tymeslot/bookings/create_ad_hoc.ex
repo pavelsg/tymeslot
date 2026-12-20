@@ -9,17 +9,20 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
   """
 
   alias Ecto.UUID
+  alias Tymeslot.AppEnv
   alias Tymeslot.Availability
   alias Tymeslot.Bookings.Activation
   alias Tymeslot.Bookings.CalendarJobs
-  alias Tymeslot.Bookings.MeetingLinks
   alias Tymeslot.Locales
   alias Tymeslot.Meetings.Guests
+  alias Tymeslot.Meetings.MeetingLinks
   alias Tymeslot.Meetings.Scheduling
+  alias Tymeslot.Meetings.Telemetry
   alias Tymeslot.MeetingTypes.LocationOption
   alias Tymeslot.MeetingTypes.ReminderValidation
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Repo
+  alias Tymeslot.Validation.Constraints
   alias Tymeslot.Venues
 
   @type params :: %{
@@ -51,9 +54,6 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
           | {:custom, String.t()}
           | {:meeting_type, LocationOption.kind(), String.t()}
 
-  # As long as the details of a custom location on a meeting type
-  # (`Tymeslot.MeetingTypes.LocationOption`).
-  @custom_location_max_length 500
   @no_location %{location: nil, location_kind: nil, venue_id: nil}
 
   @type error ::
@@ -72,6 +72,7 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
     with {:ok, meeting, pending} <- execute_deferred(params) do
       :ok = Activation.after_commit(pending)
       Availability.changed(meeting.organizer_user_id)
+      Telemetry.created_by_host(:ad_hoc)
       {:ok, meeting}
     end
   end
@@ -113,10 +114,6 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
     end
   end
 
-  @doc "The longest place an organiser may type in (`{:custom, text}`)."
-  @spec custom_location_max_length() :: pos_integer()
-  def custom_location_max_length, do: @custom_location_max_length
-
   # The meeting's location fields, as a booking on a meeting type fills them
   # (`Tymeslot.Bookings.MeetingAttributes`): the one-line text its calendar
   # entry and emails show, what kind of place it is, and the saved venue it
@@ -141,7 +138,7 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
         {:ok, @no_location}
 
       place ->
-        if String.length(place) <= @custom_location_max_length,
+        if String.length(place) <= Constraints.location_details_max_length(),
           do: {:ok, %{location: place, location_kind: :custom, venue_id: nil}},
           else: {:error, :invalid_location}
     end
@@ -276,7 +273,7 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
       # The organiser chooses which language the guests are written to; a
       # missing or unsupported choice falls back to the booking default.
       attendee_locale:
-        Locales.acceptable(params[:attendee_locale]) || Locales.booking_default_locale(),
+        Locales.acceptable(params[:attendee_locale], :booking) || Locales.booking_default_locale(),
       status: :confirmed,
       managed_by_host: params[:managed_by_host] == true,
       meeting_url: nil
@@ -302,16 +299,13 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
           # matches this flow's own semantics: the organiser picked the video
           # integration explicitly, so its presence alone decides whether a room is
           # created, the same as a paid checkout confirming a booking.
-          # `Activation` is the whole of it. A second, generic calendar invitation used
-          # to go out beside the confirmation, leaving the guest with two emails for
-          # one booking: the confirmation in their language, carrying the ICS file, the
-          # accept/decline links and the video link, and a bare "You're Invited" with
-          # none of those. It was not initialising anything either, whatever the
-          # comment here claimed — `AttendeeNotifications.event_created/2` only sends,
-          # and `last_notified_state` is written after a dispatch by the debounce
-          # worker, never on create. The baseline stays empty here exactly as it does
-          # for every other booking path, which `LastNotifiedState.to_event/2` is built
-          # to handle: the people on the event are the people this path already
+          # `Activation` is the whole of it: the guest gets one email, the
+          # confirmation in their language with the ICS file, the accept/decline
+          # links and the video link, and no separate generic invitation.
+          # `last_notified_state` is written by the debounce worker after a
+          # dispatch, never on create, so the baseline stays empty here as on
+          # every other booking path, which `LastNotifiedState.to_event/2`
+          # handles: the people on the event are the people this path already
           # invited. A booking whose emails cannot be queued rolls back with them.
           {meeting, pending}
         else
@@ -366,10 +360,10 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
   end
 
   defp fallback_name do
-    Application.get_env(:tymeslot, :email)[:from_name] || "Organiser"
+    AppEnv.get_env(:tymeslot, :email)[:from_name] || "Organiser"
   end
 
   defp fallback_email do
-    Application.get_env(:tymeslot, :email)[:from_email] || "noreply@tymeslot.app"
+    AppEnv.get_env(:tymeslot, :email)[:from_email] || "noreply@tymeslot.app"
   end
 end

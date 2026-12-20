@@ -88,7 +88,7 @@ msgstr ""
 
 #: lib/tymeslot_web/themes/shared/poll_voting_components.ex
 #, elixir-autogen, elixir-format
-msgid "Voting closes %{deadline}"
+msgid "Voting closes %{on_deadline}"
 msgstr ""
 
 #: lib/tymeslot_web/themes/core/poll_voting.ex
@@ -239,4 +239,9 @@ msgstr ""
 #: lib/tymeslot_web/themes/shared/poll_voting_location.ex
 #, elixir-autogen, elixir-format
 msgid "Video call. The link follows once a time is confirmed."
+msgstr ""
+
+#: lib/tymeslot_web/themes/core/poll_voting.ex
+#, elixir-autogen, elixir-format
+msgid "Security verification needs a secure (HTTPS) connection, and this page was not loaded over one, so the form cannot be sent. Please let the site owner know."
 msgstr ""

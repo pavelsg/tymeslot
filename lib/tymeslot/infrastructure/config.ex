@@ -3,7 +3,13 @@ defmodule Tymeslot.Infrastructure.Config do
   Configuration module for the Tymeslot application.
   Provides centralized access to configuration values to reduce duplication
   and ensure consistency across the codebase.
+
+  The modules it hands out for the user queries, the email service and the
+  two calendar APIs are set in `config/config.exs`, which names the real
+  ones, and replaced with mocks in `config/test.exs`.
   """
+
+  alias Tymeslot.AppEnv
 
   # Database Modules
 
@@ -12,7 +18,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec user_queries_module() :: module()
   def user_queries_module do
-    get_module(:user_queries_module, Tymeslot.Auth.UserQueries)
+    get_module(:user_queries_module)
   end
 
   # Authentication Modules
@@ -24,7 +30,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec email_service_module() :: module()
   def email_service_module do
-    get_module(:email_service_module, Tymeslot.Emails.EmailService)
+    get_module(:email_service_module)
   end
 
   @doc """
@@ -43,7 +49,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec google_calendar_api_module() :: module()
   def google_calendar_api_module do
-    get_module(:google_calendar_api_module, Tymeslot.Integrations.Calendar.Google.CalendarAPI)
+    get_module(:google_calendar_api_module)
   end
 
   @doc """
@@ -51,7 +57,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec outlook_calendar_api_module() :: module()
   def outlook_calendar_api_module do
-    get_module(:outlook_calendar_api_module, Tymeslot.Integrations.Calendar.Outlook.CalendarAPI)
+    get_module(:outlook_calendar_api_module)
   end
 
   # Configuration Values
@@ -71,7 +77,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec calendar_provider_settings() :: map()
   def calendar_provider_settings do
-    Application.get_env(:tymeslot, :calendar_providers, %{})
+    AppEnv.get_env(:tymeslot, :calendar_providers, %{})
   end
 
   @doc """
@@ -80,7 +86,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec video_provider_settings() :: map()
   def video_provider_settings do
-    Application.get_env(:tymeslot, :video_providers, %{})
+    AppEnv.get_env(:tymeslot, :video_providers, %{})
   end
 
   @doc """
@@ -88,7 +94,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec registration_enabled?() :: boolean()
   def registration_enabled? do
-    Application.get_env(:tymeslot, :registration_enabled, true)
+    AppEnv.get_env(:tymeslot, :registration_enabled, true)
   end
 
   @doc """
@@ -97,7 +103,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec password_auth_enabled?() :: boolean()
   def password_auth_enabled? do
-    Application.get_env(:tymeslot, :password_auth_enabled, true)
+    AppEnv.get_env(:tymeslot, :password_auth_enabled, true)
   end
 
   @doc """
@@ -105,7 +111,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec enforce_legal_agreements?() :: boolean()
   def enforce_legal_agreements? do
-    Application.get_env(:tymeslot, :enforce_legal_agreements, false)
+    AppEnv.get_env(:tymeslot, :enforce_legal_agreements, false)
   end
 
   @doc """
@@ -113,7 +119,7 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec logo_links_to_marketing?() :: boolean()
   def logo_links_to_marketing? do
-    Application.get_env(:tymeslot, :logo_links_to_marketing, false)
+    AppEnv.get_env(:tymeslot, :logo_links_to_marketing, false)
   end
 
   @doc """
@@ -121,17 +127,17 @@ defmodule Tymeslot.Infrastructure.Config do
   """
   @spec site_home_path() :: String.t()
   def site_home_path do
-    Application.get_env(:tymeslot, :site_home_path, "/dashboard")
+    AppEnv.get_env(:tymeslot, :site_home_path, "/dashboard")
   end
 
   # Private Helpers
 
-  defp get_module(key, default) do
-    Application.get_env(:tymeslot, key, default)
-  end
+  defp get_module(key), do: AppEnv.fetch_env!(:tymeslot, key)
+
+  defp get_module(key, default), do: AppEnv.get_env(:tymeslot, key, default)
 
   defp get_auth_config(key, default) do
-    case Application.get_env(:tymeslot, :auth) do
+    case AppEnv.get_env(:tymeslot, :auth) do
       nil -> default
       config when is_list(config) -> Keyword.get(config, key, default)
       _non_list -> default

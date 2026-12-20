@@ -19,6 +19,7 @@ defmodule Tymeslot.Meetings.Guests do
   `subscribe_to_rsvp_updates/1`.
   """
 
+  alias Tymeslot.AccountLimits.SendingBudget
   alias Tymeslot.Auth
   alias Tymeslot.Bookings.SeatEffects
   alias Tymeslot.Clock
@@ -31,6 +32,7 @@ defmodule Tymeslot.Meetings.Guests do
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.Seats
+  alias Tymeslot.Meetings.Telemetry
   alias Tymeslot.Repo
   alias Tymeslot.Security.FieldValidators.EmailValidator
   alias Tymeslot.Validation.Constraints
@@ -176,7 +178,10 @@ defmodule Tymeslot.Meetings.Guests do
   Returns only the guests actually added. Addresses already on the meeting are
   dropped rather than refused, so inviting a list twice is harmless and never
   produces a second invitation. `{:error, :full}` comes back when the meeting
-  is already at `max_guests/0`, counted across the guests it already has.
+  is already at `max_guests/0`, counted across the guests it already has, and
+  `{:error, {:sending_limit, message}}`, adding no one, when the new guests'
+  invitations do not fit the organiser's sending budget
+  (`Tymeslot.AccountLimits.SendingBudget`); `message` says why, for the organiser.
 
   The meeting row is locked for the duration, so two additions cannot both
   read the same count and overshoot the cap, and the invitation job is
@@ -185,14 +190,20 @@ defmodule Tymeslot.Meetings.Guests do
   """
   @spec invite_for_organizer(binary(), integer(), [String.t()] | nil) ::
           {:ok, [GuestSchema.t()]}
-          | {:error, :not_found | :closed | :full | Ecto.Changeset.t() | String.t()}
+          | {:error,
+             :not_found
+             | :closed
+             | :full
+             | {:sending_limit, String.t()}
+             | Ecto.Changeset.t()
+             | String.t()}
   def invite_for_organizer(meeting_id, organizer_user_id, emails)
       when is_integer(organizer_user_id) do
     Repo.transaction(fn ->
       with {:ok, meeting} <-
              MeetingQueries.lock_meeting_for_organizer(meeting_id, organizer_user_id),
            :ok <- ensure_open(meeting),
-           {:ok, added} <- add_to_meeting(meeting, emails),
+           {:ok, added} <- add_to_meeting(meeting, organizer_user_id, emails),
            :ok <- schedule_invitations(meeting, added) do
         added
       else
@@ -227,7 +238,7 @@ defmodule Tymeslot.Meetings.Guests do
     if host_can_invite?(meeting), do: :ok, else: {:error, :closed}
   end
 
-  defp add_to_meeting(meeting, emails) do
+  defp add_to_meeting(meeting, organizer_user_id, emails) do
     existing = GuestQueries.list_for_meeting(meeting.id)
     known = MapSet.new(existing, &normalize(&1.email))
     room = @max_guests - length(existing)
@@ -240,7 +251,14 @@ defmodule Tymeslot.Meetings.Guests do
     cond do
       additions == [] -> {:ok, []}
       room <= 0 -> {:error, :full}
-      true -> create_for_meeting(meeting.id, Enum.take(additions, room), :organizer)
+      true -> invite_within_budget(meeting, organizer_user_id, Enum.take(additions, room))
+    end
+  end
+
+  defp invite_within_budget(meeting, organizer_user_id, emails) do
+    case SendingBudget.charge(organizer_user_id, emails) do
+      :ok -> create_for_meeting(meeting.id, emails, :organizer)
+      {:error, :sending_limit, message} -> {:error, {:sending_limit, message}}
     end
   end
 
@@ -299,12 +317,19 @@ defmodule Tymeslot.Meetings.Guests do
           | {:error,
              :not_found | :meeting_closed | :full | :invalid_response | Ecto.Changeset.t()}
   def record_rsvp(token, response) when response in [:accepted, :declined] do
-    with {:ok, guest} <- get_open_invitation(token),
-         {:ok, updated} <- update_response(guest, response) do
-      broadcast_rsvp_update(updated.meeting)
-      if seat_changed?(guest, updated), do: SeatEffects.broadcast_and_invalidate(updated.meeting)
-      {:ok, updated}
-    end
+    result =
+      with {:ok, guest} <- get_open_invitation(token),
+           {:ok, updated} <- update_response(guest, response) do
+        broadcast_rsvp_update(updated.meeting)
+
+        if seat_changed?(guest, updated),
+          do: SeatEffects.broadcast_and_invalidate(updated.meeting)
+
+        {:ok, updated}
+      end
+
+    Telemetry.guest_rsvp(response, result)
+    result
   end
 
   def record_rsvp(_token, _response), do: {:error, :invalid_response}
@@ -384,6 +409,10 @@ defmodule Tymeslot.Meetings.Guests do
   @doc "Lists the guests attached to a meeting, oldest first."
   @spec list_for_meeting(binary()) :: [GuestSchema.t()]
   def list_for_meeting(meeting_id), do: GuestQueries.list_for_meeting(meeting_id)
+
+  @doc "The guests one participant of a group meeting brought, oldest first."
+  @spec list_for_participant(binary()) :: [GuestSchema.t()]
+  def list_for_participant(participant_id), do: GuestQueries.list_for_participant(participant_id)
 
   @doc "Aggregates RSVP counts for a list of guests."
   @spec summarize([GuestSchema.t()]) :: summary()

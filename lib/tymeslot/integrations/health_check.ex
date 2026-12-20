@@ -40,17 +40,18 @@ defmodule Tymeslot.Integrations.HealthCheck do
 
   require Logger
 
-  alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries
   alias Tymeslot.Integrations.Shared.IntegrationTypes
+  alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Repo
-  alias Tymeslot.Workers.IntegrationHealthWorker
 
   alias Tymeslot.Integrations.HealthCheck.{
     Assessor,
+    Attention,
     ErrorAnalysis,
     Monitor,
-    ResponseHandler
+    ResponseHandler,
+    UserRecovery
   }
 
   # Type definitions
@@ -105,54 +106,26 @@ defmodule Tymeslot.Integrations.HealthCheck do
   end
 
   @doc """
-  Canonical attention classification for an integration given its current
-  health state, following the single precedence ladder used across the
-  dashboard: paused → needs_reauth → unhealthy → healthy.
+  The consecutive failed sync cycles of a user's integrations of `kind`, by
+  integration id (see `record_sync_failure/2`). One with none is absent.
+  """
+  @spec sync_failure_counts(IntegrationTypes.kind(), integer()) :: %{integer() => pos_integer()}
+  defdelegate sync_failure_counts(kind, user_id), to: IntegrationHealthStateQueries
+
+  @doc """
+  Whether an integration needs its owner's attention; see
+  `Attention.attention_status/2`.
   """
   @spec attention_status(map(), health_state() | nil) ::
           :paused | :needs_reauth | :unhealthy | :ok
-  def attention_status(%{is_active: false}, _health), do: :paused
-  def attention_status(%{needs_reauth: true}, _health), do: :needs_reauth
-  def attention_status(_integration, %{status: :unhealthy}), do: :unhealthy
-  def attention_status(_integration, _health), do: :ok
+  defdelegate attention_status(integration, health), to: Attention
 
   @doc """
-  Records that the user has produced an unambiguous success signal — fresh
-  credentials or a reactivation — and we should treat the integration as
-  healthy without waiting for the next scheduled probe.
-
-  Resets the health row to a healthy baseline and enqueues an immediate
-  verification probe with no jitter so the state is reconciled with reality
-  within seconds. Use `mark_synced_successfully/2` instead when the signal is
-  a successful sync: a sync is the integration's own periodic work rather than
-  a deliberate act by its owner, so it clears the failed-sync streak without
-  declaring the integration recovered.
-
-  Idempotent and safe to call when no row exists.
+  Resets the integration's health after its owner supplied fresh credentials
+  or reactivated it; see `UserRecovery.mark_user_recovered/2`.
   """
   @spec mark_user_recovered(integration_type(), integer()) :: :ok
-  def mark_user_recovered(type, integration_id) do
-    IntegrationHealthStateQueries.reset(type, integration_id)
-
-    result =
-      %{"type" => Atom.to_string(type), "integration_id" => integration_id}
-      |> IntegrationHealthWorker.new()
-      |> Oban.insert()
-
-    case result do
-      {:ok, _job} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Failed to enqueue immediate verification probe after user recovery",
-          integration_type: type,
-          integration_id: integration_id,
-          reason: LogFormat.reason(reason)
-        )
-
-        :ok
-    end
-  end
+  defdelegate mark_user_recovered(type, integration_id), to: UserRecovery
 
   @doc """
   Records that one sync cycle for this integration completed, ending whatever
@@ -212,9 +185,8 @@ defmodule Tymeslot.Integrations.HealthCheck do
   probe and a sync do not issue the same request — for CalDAV the probe
   PROPFINDs the calendar collection while sync issues a REPORT against it —
   and a server can answer one while refusing the other. When that happens the
-  probe is honestly healthy and the integration silently stops syncing:
-  production carried a CalDAV integration that failed 1015 of 1026 sync
-  attempts across eleven days with a green badge and no alert the whole time.
+  probe is honestly healthy and the integration silently stops syncing, with
+  a green badge and no alert.
 
   Feeding the failure into the same pipeline the probe uses means a streak of
   them raises the badge, the 48-hour notification and the auto-pause sweep,
@@ -281,7 +253,7 @@ defmodule Tymeslot.Integrations.HealthCheck do
         :ok
 
       {:error, :requires_reencryption, integration} ->
-        IntegrationTypes.domain(type).handle_reauth_required(integration)
+        ReauthHandling.flag(type, integration)
         :ok
     end
   end

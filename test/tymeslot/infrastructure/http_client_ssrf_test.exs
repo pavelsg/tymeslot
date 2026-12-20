@@ -1,3 +1,54 @@
+# The resolvers come first: an async test module can start running before
+# the rest of its file is compiled, so a module defined below it may not
+# exist yet when a test reaches for it.
+defmodule HttpClientOkResolver do
+  @moduledoc false
+  @behaviour Tymeslot.Security.DnsResolutionBehaviour
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def check_private_ip(_url, _opts), do: :ok
+end
+
+defmodule HttpClientPrivateResolver do
+  @moduledoc false
+  @behaviour Tymeslot.Security.DnsResolutionBehaviour
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def check_private_ip(_url, _opts),
+    do: {:error, "URL resolves to a private or local network address"}
+end
+
+defmodule HttpClientUnresolvedResolver do
+  @moduledoc false
+  @behaviour Tymeslot.Security.DnsResolutionBehaviour
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def check_private_ip(_url, _opts), do: {:error, {:unresolved, :nxdomain}}
+end
+
+defmodule HttpClientInternalResolver do
+  @moduledoc false
+  @behaviour Tymeslot.Security.DnsResolutionBehaviour
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def check_private_ip(_url, _opts), do: :ok
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def resolve_internal(_url, _opts), do: {:ok, [{172, 18, 0, 5}]}
+end
+
+defmodule HttpClientPublicInternalResolver do
+  @moduledoc false
+  @behaviour Tymeslot.Security.DnsResolutionBehaviour
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def check_private_ip(_url, _opts), do: :ok
+
+  @impl Tymeslot.Security.DnsResolutionBehaviour
+  def resolve_internal(_url, _opts),
+    do: {:error, "Plain http to an internal name must resolve to a private network address"}
+end
+
 defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
   @moduledoc """
   Tests the request-time SSRF guard wired into `HTTPClient` via the
@@ -5,10 +56,12 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
   MiroTalk). The guard runs in `:prod`, so these tests pin the environment.
   """
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :infrastructure
   @moduletag :security
+
+  import Tymeslot.ConfigTestHelpers
 
   alias Plug.Conn
   alias Req.Test, as: ReqTest
@@ -16,34 +69,11 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
   alias Tymeslot.Security.SsrfBlockedError
 
   setup do
-    original_env = fetch_config(:environment)
-    original_resolver = fetch_config(:dns_resolver_module)
-    original_allow = fetch_config(:allow_private_ips_for_calendar)
-
-    Application.put_env(:tymeslot, :environment, :prod)
-    Application.put_env(:tymeslot, :allow_private_ips_for_calendar, false)
-
-    on_exit(fn ->
-      restore(:environment, original_env)
-      restore(:dns_resolver_module, original_resolver)
-      restore(:allow_private_ips_for_calendar, original_allow)
-    end)
-
-    :ok
+    with_scoped_config(:tymeslot, environment: :prod, allow_private_ips_for_calendar: false)
   end
-
-  defp fetch_config(key) do
-    case Application.fetch_env(:tymeslot, key) do
-      {:ok, value} -> {:set, value}
-      :error -> :unset
-    end
-  end
-
-  defp restore(key, :unset), do: Application.delete_env(:tymeslot, key)
-  defp restore(key, {:set, value}), do: Application.put_env(:tymeslot, key, value)
 
   test "blocks an SSRF-protected request whose host resolves to a private address" do
-    Application.put_env(:tymeslot, :dns_resolver_module, HttpClientPrivateResolver)
+    with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientPrivateResolver)
 
     ReqTest.stub(:tymeslot_http, fn _conn ->
       flunk("network request must not be made for a blocked host")
@@ -53,8 +83,21 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
              HTTPClient.request(:get, "https://rebind.example.com/", "", [], ssrf_protect: true)
   end
 
+  test "reports a host that does not resolve as a transport error, without sending anything" do
+    with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientUnresolvedResolver)
+
+    ReqTest.stub(:tymeslot_http, fn _conn ->
+      flunk("network request must not be made for a host that did not resolve")
+    end)
+
+    assert {:error, %Req.TransportError{reason: :nxdomain}} =
+             HTTPClient.request(:get, "https://feeds.example.com/cal.ics", "", [],
+               ssrf_protect: true
+             )
+  end
+
   test "permits an SSRF-protected request to a public host" do
-    Application.put_env(:tymeslot, :dns_resolver_module, HttpClientOkResolver)
+    with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientOkResolver)
 
     ReqTest.stub(:tymeslot_http, fn conn -> Conn.send_resp(conn, 207, "<xml/>") end)
 
@@ -65,7 +108,7 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
   end
 
   test "does not apply the guard when ssrf_protect is absent" do
-    Application.put_env(:tymeslot, :dns_resolver_module, HttpClientPrivateResolver)
+    with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientPrivateResolver)
 
     ReqTest.stub(:tymeslot_http, fn conn -> Conn.send_resp(conn, 200, "ok") end)
 
@@ -75,12 +118,12 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
 
   describe "plain http to an internal name with private addresses allowed" do
     setup do
-      Application.put_env(:tymeslot, :allow_private_ips_for_calendar, true)
+      with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, true)
       :ok
     end
 
     test "is sent when the name resolves to a private address" do
-      Application.put_env(:tymeslot, :dns_resolver_module, HttpClientInternalResolver)
+      with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientInternalResolver)
       test = self()
 
       ReqTest.stub(:tymeslot_http, fn conn ->
@@ -97,7 +140,7 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
     end
 
     test "is refused before anything is sent when the name resolves to a public address" do
-      Application.put_env(:tymeslot, :dns_resolver_module, HttpClientPublicInternalResolver)
+      with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientPublicInternalResolver)
 
       ReqTest.stub(:tymeslot_http, fn _conn ->
         flunk("credentials went over plain http to a name that resolves to a public address")
@@ -120,7 +163,7 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
     end
 
     test "leaves https to the same name to the opt-out" do
-      Application.put_env(:tymeslot, :dns_resolver_module, HttpClientPublicInternalResolver)
+      with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientPublicInternalResolver)
 
       ReqTest.stub(:tymeslot_http, fn conn -> Conn.send_resp(conn, 207, "<xml/>") end)
 
@@ -139,7 +182,7 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
   # (open-redirect SSRF bypass).  Dropping `redirect: false` from guarded_request
   # would make this test fail because Req follows redirects by default.
   test "guarded request does not follow a 3xx redirect — redirect: false prevents open-redirect SSRF bypass" do
-    Application.put_env(:tymeslot, :dns_resolver_module, HttpClientOkResolver)
+    with_scoped_config(:tymeslot, :dns_resolver_module, HttpClientOkResolver)
 
     # Track whether a second request to the internal host is attempted.
     # With redirect: false in place, only one request is made and the 302 is
@@ -168,44 +211,4 @@ defmodule Tymeslot.Infrastructure.HTTPClientSsrfTest do
     # Confirm that exactly one outbound request was made (no redirect followed).
     assert :counters.get(request_count, 1) == 1
   end
-end
-
-defmodule HttpClientOkResolver do
-  @moduledoc false
-  @behaviour Tymeslot.Security.DnsResolutionBehaviour
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def check_private_ip(_url, _opts), do: :ok
-end
-
-defmodule HttpClientPrivateResolver do
-  @moduledoc false
-  @behaviour Tymeslot.Security.DnsResolutionBehaviour
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def check_private_ip(_url, _opts),
-    do: {:error, "URL resolves to a private or local network address"}
-end
-
-defmodule HttpClientInternalResolver do
-  @moduledoc false
-  @behaviour Tymeslot.Security.DnsResolutionBehaviour
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def check_private_ip(_url, _opts), do: :ok
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def resolve_internal(_url, _opts), do: {:ok, [{172, 18, 0, 5}]}
-end
-
-defmodule HttpClientPublicInternalResolver do
-  @moduledoc false
-  @behaviour Tymeslot.Security.DnsResolutionBehaviour
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def check_private_ip(_url, _opts), do: :ok
-
-  @impl Tymeslot.Security.DnsResolutionBehaviour
-  def resolve_internal(_url, _opts),
-    do: {:error, "Plain http to an internal name must resolve to a private network address"}
 end

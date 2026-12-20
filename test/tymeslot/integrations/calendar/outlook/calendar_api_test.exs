@@ -1,7 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
-  # async: false: :outlook_oauth is read by the OAuth helpers and by OAuthStateGuard on the
-  # web path, both reachable from other tests.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :integrations
 
   import Tymeslot.Factory
@@ -146,7 +144,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
   end
 
   describe "create_event/3" do
-    test "sends correct payload to Outlook API" do
+    test "creates an event in the default calendar with the expected payload" do
       user = insert(:user)
 
       integration =
@@ -165,7 +163,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
       }
 
       expect(Tymeslot.HTTPClientMock, :request, fn :post, url, body, _headers, _opts ->
-        assert String.contains?(url, "/me/calendars/primary/events")
+        assert URI.parse(url).path == "/v1.0/me/events"
         decoded_body = Jason.decode!(body)
         assert decoded_body["subject"] == "New Meeting"
 
@@ -191,7 +189,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
   end
 
   describe "update_event/4" do
-    test "sends PATCH request to Outlook API" do
+    test "patches an event of the default calendar by its id alone" do
       user = insert(:user)
 
       integration =
@@ -205,7 +203,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
       event_data = %{summary: "Updated Meeting"}
 
       expect(Tymeslot.HTTPClientMock, :request, fn :patch, url, body, _headers, _opts ->
-        assert String.contains?(url, "/me/calendars/primary/events/event123")
+        assert URI.parse(url).path == "/v1.0/me/events/event123"
         decoded_body = Jason.decode!(body)
         assert decoded_body["subject"] == "Updated Meeting"
 
@@ -301,7 +299,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
   end
 
   describe "delete_event/3" do
-    test "sends DELETE request to Outlook API" do
+    test "deletes an event of the default calendar by its id alone" do
       user = insert(:user)
 
       integration =
@@ -313,7 +311,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.CalendarAPITest do
         )
 
       expect(Tymeslot.HTTPClientMock, :request, fn :delete, url, _body, _headers, _opts ->
-        assert String.contains?(url, "/me/calendars/primary/events/event123")
+        assert URI.parse(url).path == "/v1.0/me/events/event123"
 
         {:ok, %Req.Response{status: 204, body: ""}}
       end)

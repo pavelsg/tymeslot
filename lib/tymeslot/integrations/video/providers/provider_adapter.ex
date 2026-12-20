@@ -22,10 +22,11 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Logging.Redactor
   alias Tymeslot.Infrastructure.Metrics
-  alias Tymeslot.Infrastructure.ProviderBreakers
-  alias Tymeslot.Infrastructure.VideoCircuitBreaker
+  alias Tymeslot.Integrations.Shared.ProviderBreakers
+  alias Tymeslot.Integrations.Video.CircuitBreaker, as: VideoCircuitBreaker
   alias Tymeslot.Integrations.Video.MeetingContext
   alias Tymeslot.Integrations.Video.ProviderConfig
+  alias Tymeslot.Integrations.Video.Providers.ProviderRegistry
 
   @doc """
   Creates a new meeting room using the specified provider.
@@ -38,7 +39,7 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
       # A failure is the caller's to log, once, with what the room was for.
       Logger.info("Creating meeting room", provider: provider_type)
 
-      with {:ok, provider_module} <- ProviderConfig.get_provider(provider_type),
+      with {:ok, provider_module} <- ProviderRegistry.get_provider(provider_type),
            :ok <- provider_module.validate_config(config),
            {:ok, room_data} <- create_room(provider_type, provider_module, config) do
         Logger.info("Successfully created meeting room",
@@ -104,9 +105,9 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
   `ProviderBehaviour.shared_join_url/2` describes it.
 
   Providers that do not implement the optional callback answer with the
-  room's own URL, which is what they handed out before it existed, so a
-  provider whose links carry no credential is unaffected by construction
-  rather than by the caller remembering to ask first.
+  room's own URL, so a provider whose links carry no credential is
+  unaffected by construction rather than by the caller remembering to ask
+  first.
   """
   @spec shared_join_url(MeetingContext.t(), DateTime.t() | nil) ::
           {:ok, String.t() | nil} | {:error, term()}
@@ -137,8 +138,6 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
         room_data: room_data
       }) do
     if callback_exported?(provider_module, :time_bound_join_urls?, 1) do
-      # Optional callback resolved at runtime via the guard above; apply/3
-      # keeps the static type checker from flagging providers that omit it.
       # credo:disable-for-next-line Credo.Check.Refactor.Apply
       apply(provider_module, :time_bound_join_urls?, [room_data.provider_config || %{}])
     else
@@ -157,7 +156,7 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
   @spec extract_room_id(String.t(), atom() | String.t()) :: String.t() | nil
   def extract_room_id(meeting_url, provider_type) when is_binary(meeting_url) do
     with {:ok, type} <- ProviderConfig.parse_known(provider_type),
-         {:ok, provider_module} <- ProviderConfig.get_provider(type) do
+         {:ok, provider_module} <- ProviderRegistry.get_provider(type) do
       provider_module.extract_room_id(meeting_url)
     else
       {:error, _reason} ->
@@ -175,7 +174,7 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
   # it goes through `Tymeslot.Integrations.Video.Connection`, which validates
   # the config and decides whether and to whom the test is rate-limited.
   defp run_connection_test(provider_type, config) do
-    with {:ok, module} <- ProviderConfig.get_provider(provider_type) do
+    with {:ok, module} <- ProviderRegistry.get_provider(provider_type) do
       module.perform_connection_test(config)
     end
   end
@@ -219,12 +218,10 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
         room_ref: Redactor.fingerprint(room_id)
       )
 
-      case ProviderConfig.get_provider(provider_type) do
+      case ProviderRegistry.get_provider(provider_type) do
         {:ok, provider_module} ->
           if callback_exported?(provider_module, :update_meeting_room, 2) do
             with_breaker(provider_type, config, fn ->
-              # Optional callback resolved at runtime via the guard above; apply/3
-              # keeps the static type checker from flagging providers that omit it.
               # credo:disable-for-next-line Credo.Check.Refactor.Apply
               apply(provider_module, :update_meeting_room, [room_id, config])
             end)
@@ -246,9 +243,9 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
   @doc """
   Deletes a meeting room on the provider's side.
 
-  Providers without a server-side meeting object return `:ok` without action,
-  and so does a room the provider no longer has, which is what a delete wants:
-  deleting stays idempotent whichever way a provider words "not found".
+  As with `update_meeting_room/3`, a provider without a server-side meeting
+  object returns `:ok`. A room the provider no longer has returns `:ok` too,
+  keeping deletion idempotent whichever way a provider words "not found".
   """
   @spec delete_meeting_room(atom(), String.t(), map()) :: :ok | {:error, term()}
   def delete_meeting_room(provider_type, room_id, config) do
@@ -258,13 +255,11 @@ defmodule Tymeslot.Integrations.Video.Providers.ProviderAdapter do
         room_ref: Redactor.fingerprint(room_id)
       )
 
-      case ProviderConfig.get_provider(provider_type) do
+      case ProviderRegistry.get_provider(provider_type) do
         {:ok, provider_module} ->
           if callback_exported?(provider_module, :delete_meeting_room, 2) do
             result =
               with_breaker(provider_type, config, fn ->
-                # Optional callback resolved at runtime via the guard above; apply/3
-                # keeps the static type checker from flagging providers that omit it.
                 # credo:disable-for-next-line Credo.Check.Refactor.Apply
                 apply(provider_module, :delete_meeting_room, [room_id, config])
               end)

@@ -49,6 +49,9 @@ defmodule Tymeslot.Webhooks.HttpDelivery do
         {:ok, addresses} ->
           deliver_with_redirects(url, addresses, :post, body, headers, @max_redirects)
 
+        {:error, {:unresolved, reason}} ->
+          {:error, reason}
+
         {:error, _reason} ->
           {:error, :blocked_by_ssrf}
       end
@@ -100,6 +103,10 @@ defmodule Tymeslot.Webhooks.HttpDelivery do
         Logger.warning("Webhook redirect missing Location header", from_url: from_url)
         {:error, :redirect_missing_location}
 
+      # The target did not resolve: a failed connection, retried as one.
+      {:error, {:unresolved, reason}} ->
+        {:error, reason}
+
       # Either an unfollowable Location (a non-HTTP scheme) or a hop the SSRF
       # re-check refused. Both are a redirect we will not chase.
       {:error, reason} ->
@@ -141,26 +148,19 @@ defmodule Tymeslot.Webhooks.HttpDelivery do
   defp normalise_port(_scheme, port), do: port
 
   defp perform_http_request(url, addresses, :post, body, headers) do
-    {pinned_url, opts} = pin(url, addresses)
-
-    pinned_url
-    |> Config.http_client_module().post(body, headers, opts)
-    |> normalise_http_result()
+    send_pinned(url, addresses, &Config.http_client_module().post(&1, body, headers, &2))
   end
 
   defp perform_http_request(url, addresses, :get, _body, headers) do
-    {pinned_url, opts} = pin(url, addresses)
-
-    pinned_url
-    |> Config.http_client_module().get(headers, opts)
-    |> normalise_http_result()
+    send_pinned(url, addresses, &Config.http_client_module().get(&1, headers, &2))
   end
 
-  defp pin(url, addresses) do
-    ConnectionPinning.pin_request(url, addresses,
-      receive_timeout: @delivery_timeout_ms,
-      redirect: false
-    )
+  defp send_pinned(url, addresses, send_request) do
+    options = [receive_timeout: @delivery_timeout_ms, redirect: false]
+
+    url
+    |> ConnectionPinning.request(addresses, options, send_request)
+    |> normalise_http_result()
   end
 
   defp normalise_http_result({:ok, response}) do

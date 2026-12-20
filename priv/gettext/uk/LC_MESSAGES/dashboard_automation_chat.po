@@ -362,7 +362,7 @@ msgstr "Термін дії посилання минув"
 #: lib/tymeslot_web/live/dashboard/automation/slack_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Loading channels from Slack..."
-msgstr "Завантаження каналів зі Slack..."
+msgstr "Завантаження каналів зі Slack…"
 
 #: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
 #: lib/tymeslot_web/live/dashboard/automation/telegram_card.ex
@@ -425,7 +425,7 @@ msgstr "Виберіть канал, щоб завершити налаштув�
 #: lib/tymeslot_web/live/dashboard/automation/slack_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Pick a channel..."
-msgstr "Виберіть канал..."
+msgstr "Виберіть канал…"
 
 #: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
 #: lib/tymeslot_web/live/dashboard/automation/telegram_card.ex
@@ -463,7 +463,7 @@ msgstr "Зберегти канал"
 #: lib/tymeslot_web/live/dashboard/automation/telegram_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Saving..."
-msgstr "Збереження..."
+msgstr "Збереження…"
 
 #: lib/tymeslot_web/live/dashboard/automation/slack_form_component.ex
 #, elixir-autogen, elixir-format
@@ -483,7 +483,7 @@ msgstr "Надішліть цю команду безпосередньо в ч�
 #: lib/tymeslot_web/live/dashboard/automation/telegram_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Setting up connection..."
-msgstr "Налаштування підключення..."
+msgstr "Налаштування підключення…"
 
 #: lib/tymeslot_web/live/dashboard/automation/slack_form_component.ex
 #, elixir-autogen, elixir-format
@@ -589,7 +589,7 @@ msgstr "Перевірка"
 #: lib/tymeslot_web/live/dashboard/automation/telegram_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Testing & Saving..."
-msgstr "Перевірка та збереження..."
+msgstr "Перевірка та збереження…"
 
 #: lib/tymeslot_web/live/dashboard/automation/telegram_form_component.ex
 #, elixir-autogen, elixir-format
@@ -615,7 +615,7 @@ msgstr "Оновіть URL-адресу вебхука або підписки �
 #: lib/tymeslot_web/live/dashboard/automation/telegram_form_component.ex
 #, elixir-autogen, elixir-format
 msgid "Waiting for Telegram connection... (link expires in 10 minutes)"
-msgstr "Очікування з'єднання з Telegram... (посилання дійсне 10 хвилин)"
+msgstr "Очікування з'єднання з Telegram… (посилання дійсне 10 хвилин)"
 
 #: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
 #: lib/tymeslot_web/live/dashboard/automation/telegram_card.ex
@@ -728,6 +728,7 @@ msgstr "чат більше недоступний"
 msgid "repeatedly rate-limited by Telegram"
 msgstr "неодноразово обмежувалося Telegram"
 
+#: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
 #: lib/tymeslot_web/live/dashboard/automation/telegram_card.ex
 #, elixir-autogen, elixir-format
 msgid "too many consecutive delivery failures"
@@ -869,3 +870,18 @@ msgstr "Призупинено: ваш тариф не включає автом
 #, elixir-autogen, elixir-format
 msgid "Failed to initialise integration. Please try again."
 msgstr "Не вдалося ініціалізувати інтеграцію. Будь ласка, спробуйте ще раз."
+
+#: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
+#, elixir-autogen, elixir-format
+msgid "access was revoked in Slack"
+msgstr "доступ відкликано у Slack"
+
+#: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
+#, elixir-autogen, elixir-format
+msgid "the Slack workspace or account was deactivated"
+msgstr "робочий простір або обліковий запис Slack деактивовано"
+
+#: lib/tymeslot_web/live/dashboard/automation/slack_card.ex
+#, elixir-autogen, elixir-format
+msgid "the channel was deleted or the bot can no longer see it"
+msgstr "канал видалено або бот більше його не бачить"

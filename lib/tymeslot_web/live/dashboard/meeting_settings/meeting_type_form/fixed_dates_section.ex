@@ -18,6 +18,9 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
       calendar and in people's diaries with nothing on the booking page to
       explain them, so the host cancels them first.
 
+  A recurring series needs the schedule's times, so the toggle cannot be
+  turned on while one is set up.
+
   For a group type, the planned dates, each with its seats and when registration
   closes, and a row to plan another: a date, a time and an optional close
   of registration, all in the host's own time zone. An upcoming date is
@@ -34,11 +37,18 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
   use TymeslotWeb, :html
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.Utils.LocaleFormat
   alias TymeslotWeb.Components.CoreComponents.Buttons
+  alias TymeslotWeb.Components.PaymentHelpers
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
 
   attr :fixed_dates, :boolean, required: true
   attr :group, :boolean, required: true, doc: "whether group bookings are on"
+
+  attr :series_conflict, :string,
+    default: nil,
+    doc: "`SeriesHandlers.setting_conflict/2`: why the series rules out turning this on"
+
   attr :is_edit, :boolean, required: true
   attr :offered_times, :list, default: [], doc: "`OfferedTimeHandlers.rows/1`"
   attr :new_offered_time, :map, default: %{}
@@ -58,6 +68,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
     doc: "`SessionHandlers.clock_change_notice/2` for the date just planned or moved"
 
   attr :confirming_session_id, :string, default: nil
+
+  attr :confirming_seat_refunds, :map,
+    default: nil,
+    doc: "the paid seats cancelling that date refunds (`PlannedSessions.seat_refunds/1`)"
 
   attr :editing_session, :map,
     default: nil,
@@ -83,12 +97,15 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
           )
         }
         checked={@fixed_dates}
-        disabled={@fixed_dates and @upcoming?}
+        disabled={if @fixed_dates, do: @upcoming?, else: @series_conflict != nil}
         on_change="toggle_fixed_dates"
         target={@myself}
       >
         <:disabled_reason>
-          {dgettext("dashboard_meeting_fixed_dates", "Cancel the planned dates to turn this off.")}
+          {if @fixed_dates,
+            do:
+              dgettext("dashboard_meeting_fixed_dates", "Cancel the planned dates to turn this off."),
+            else: @series_conflict}
         </:disabled_reason>
       </.setting_row>
 
@@ -148,12 +165,11 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
               :if={session.registration_closes_at && session.open?}
               class="text-tymeslot-600"
             >
-              {dgettext("dashboard_meeting_fixed_dates", "registration until %{datetime}",
-                datetime:
-                  LocalizationHelpers.format_meeting_datetime(
-                    session.registration_closes_at,
-                    @timezone
-                  )
+              {dgettext("dashboard_meeting_fixed_dates", "registration until %{until_datetime}",
+                until_datetime:
+                  session.registration_closes_at
+                  |> LocalizationHelpers.format_meeting_datetime(@timezone)
+                  |> LocaleFormat.with_article(:a, Gettext.get_locale(TymeslotWeb.Gettext))
               )}
             </span>
             <span
@@ -177,6 +193,19 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FixedDatesSectio
                     session.participants,
                     count: session.participants
                   )}
+                  <span
+                    :if={@confirming_seat_refunds && @confirming_seat_refunds.count > 0}
+                    data-testid="cancel-session-refunds"
+                  >
+                    {dngettext(
+                      "dashboard_meeting_fixed_dates",
+                      "%{amount} paid by %{count} person is refunded in full.",
+                      "%{amount} paid by %{count} people is refunded in full.",
+                      @confirming_seat_refunds.count,
+                      count: @confirming_seat_refunds.count,
+                      amount: PaymentHelpers.format_totals(@confirming_seat_refunds.totals)
+                    )}
+                  </span>
                 </span>
                 <.action_button
                   size={:sm}

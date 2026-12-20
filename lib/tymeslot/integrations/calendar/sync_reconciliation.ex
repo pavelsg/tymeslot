@@ -10,7 +10,7 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
 
   The meeting-side consequences of a detected change (sync-status updates,
   auto-cancellation, host notifications) belong to the Meetings context and
-  are delegated to `Tymeslot.Meetings.apply_external_calendar_change/5`.
+  are delegated to `Tymeslot.Meetings.ExternalCalendar.apply_external_calendar_change/5`.
   """
 
   require Logger
@@ -23,7 +23,7 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   alias Tymeslot.Integrations.Calendar.Sync
   alias Tymeslot.Integrations.Calendar.SyncBroadcast
   alias Tymeslot.Integrations.Calendar.TimingChange
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Profiles
 
   @typep integration_id :: integer()
@@ -53,6 +53,32 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
 
   def post_commit_reconciliation(%CalendarIntegrationSchema{} = integration, calendar_events)
       when is_list(calendar_events) do
+    each_linked_meeting(
+      integration,
+      calendar_events,
+      &reconcile_time_change(integration, &1, &2, &3)
+    )
+  end
+
+  @doc """
+  The side effects of `post_commit_reconciliation/2` for `calendar_events`,
+  the first read of a calendar, but for the reconciliation: what each event
+  shows is taken as the starting point of the meeting linked to it
+  (`ExternalCalendar.accept_calendar_timing/4`), so a later sync measures
+  the meeting against it, and nothing about the meeting changes. What it
+  would find changed may have changed long ago, while nothing read the
+  calendar, and acting on it now would move or flag bookings and tell their
+  guests.
+  """
+  @spec accept_calendar_timing(CalendarIntegrationSchema.t(), [CalendarEvent.t()]) :: :ok
+  def accept_calendar_timing(_integration, []), do: :ok
+
+  def accept_calendar_timing(%CalendarIntegrationSchema{} = integration, calendar_events)
+      when is_list(calendar_events) do
+    each_linked_meeting(integration, calendar_events, &accept_timing/3)
+  end
+
+  defp each_linked_meeting(integration, calendar_events, fun) do
     # Invalidate any cached availability for this user first, so subscribers
     # reacting to the PubSub broadcast below recompute against fresh events
     # instead of returning stale pre-sync slots.
@@ -67,71 +93,85 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
     # CalDAV integration and silently never reconciled a time change.
     identifiers =
       calendar_events
-      |> Meetings.calendar_identifier_set()
+      |> ExternalCalendar.calendar_identifier_set()
       |> MapSet.to_list()
 
     meetings_by_identifier =
-      Meetings.list_meetings_by_calendar_identifiers(integration.id, identifiers)
+      ExternalCalendar.list_meetings_by_calendar_identifiers(integration.id, identifiers)
 
     # Read once for the batch, and only when an all-day event needs it.
     host_zone =
       if Enum.any?(calendar_events, & &1.all_day),
         do: Profiles.get_user_timezone(integration.user_id)
 
-    Enum.each(
-      calendar_events,
-      &maybe_reconcile_time_change(integration, &1, meetings_by_identifier, host_zone)
-    )
+    for cal_event <- calendar_events,
+        meeting <- List.wrap(booking_meeting(cal_event, meetings_by_identifier)),
+        do: fun.(meeting, cal_event, host_zone)
 
     :ok
   end
 
-  defp maybe_reconcile_time_change(
-         integration,
-         %CalendarEvent{} = cal_event,
-         meetings_by_identifier,
-         host_zone
-       ) do
-    case linked_meeting(cal_event, meetings_by_identifier) do
-      nil ->
+  # A booking the host turned into a recurring series comes back as the
+  # series and its moved or cancelled occurrences, all carrying the
+  # booking's UID. Only the series row describes the booking itself; an
+  # occurrence elsewhere in the series would flag it, and the series row
+  # clear it again, on every sync.
+  defp booking_meeting(%CalendarEvent{} = cal_event, _meetings_by_identifier)
+       when is_binary(cal_event.recurrence_id) or is_binary(cal_event.recurring_event_id),
+       do: nil
+
+  defp booking_meeting(cal_event, meetings_by_identifier),
+    do: linked_meeting(cal_event, meetings_by_identifier)
+
+  defp reconcile_time_change(integration, meeting, cal_event, host_zone) do
+    case TimingChange.classify(meeting, cal_event, host_zone) do
+      :moved ->
+        # A Tymeslot write to the event that finished at or after the
+        # event's `synced_at` may be missing from it. The Outlook sweep and
+        # re-bootstrap stamp `synced_at` with when their read began; other
+        # paths stamp it just after the read, leaving only the read itself
+        # uncovered.
+        reconcile(integration.id, cal_event.provider_event_id, cal_event.uid, :modified,
+          snapshot_at: cal_event.synced_at
+        )
+
+      {:end_moved, end_time} ->
+        ExternalCalendar.apply_external_end_change(meeting, end_time)
+
+      # The timing the calendar showed at its first read, accepted then.
+      :accepted ->
         :ok
 
-      # A booking the host turned into a recurring series comes back as the
-      # series and its moved or cancelled occurrences, all carrying the
-      # booking's UID. Only the series row describes the booking itself; an
-      # occurrence elsewhere in the series would flag it, and the series row
-      # clear it again, on every sync.
-      _meeting when is_binary(cal_event.recurrence_id) or is_binary(cal_event.recurring_event_id) ->
+      :none ->
+        # Agreement is a signal too. This pass cannot know whether an earlier
+        # one flagged the meeting, and nothing else retires the flag, so a
+        # divergence that has since resolved would otherwise leave the host
+        # with a badge and a notification that was never withdrawn.
+        ExternalCalendar.resolve_external_calendar_change(meeting)
+
+        # In step, or a difference already accepted: what the calendar
+        # shows now is what a later end change is measured against. Not
+        # recorded when the end moved, since a followed end records itself
+        # and one that was refused must be seen as moved again next pass.
+        ExternalCalendar.record_seen_calendar_end(meeting, TimingChange.seen_end(cal_event))
+    end
+  end
+
+  defp accept_timing(meeting, cal_event, host_zone) do
+    case TimingChange.classify(meeting, cal_event, host_zone) do
+      :moved ->
+        ExternalCalendar.accept_calendar_timing(
+          meeting,
+          TimingChange.accepted_start(cal_event),
+          TimingChange.seen_end(cal_event),
+          cal_event.synced_at
+        )
+
+      {:end_moved, end_time} ->
+        ExternalCalendar.accept_calendar_timing(meeting, nil, end_time, cal_event.synced_at)
+
+      _in_step_or_accepted ->
         :ok
-
-      meeting ->
-        case TimingChange.classify(meeting, cal_event, host_zone) do
-          :moved ->
-            # A Tymeslot write to the event that finished at or after the
-            # event's `synced_at` may be missing from it. The Outlook sweep and
-            # re-bootstrap stamp `synced_at` with when their read began; other
-            # paths stamp it just after the read, leaving only the read itself
-            # uncovered.
-            reconcile(integration.id, cal_event.provider_event_id, cal_event.uid, :modified,
-              snapshot_at: cal_event.synced_at
-            )
-
-          {:end_moved, end_time} ->
-            Meetings.apply_external_end_change(meeting, end_time)
-
-          :none ->
-            # Agreement is a signal too. This pass cannot know whether an earlier
-            # one flagged the meeting, and nothing else retires the flag, so a
-            # divergence that has since resolved would otherwise leave the host
-            # with a badge and a notification that was never withdrawn.
-            Meetings.resolve_external_calendar_change(meeting)
-
-            # In step, or a difference already accepted: what the calendar
-            # shows now is what a later end change is measured against. Not
-            # recorded when the end moved, since a followed end records itself
-            # and one that was refused must be seen as moved again next pass.
-            Meetings.record_seen_calendar_end(meeting, TimingChange.seen_end(cal_event))
-        end
     end
   end
 
@@ -139,7 +179,7 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   # the upsert path, a `deletion_ref()` from the deletion path.
   defp linked_meeting(record, meetings_by_identifier) when is_map(record) do
     record
-    |> Meetings.calendar_event_identifiers()
+    |> ExternalCalendar.calendar_event_identifiers()
     |> Enum.find_value(&Map.get(meetings_by_identifier, &1))
   end
 
@@ -224,10 +264,10 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
     # feeds the shared identity rule directly: no conversion, and the uid
     # fallback a CalDAV deletion depends on comes with it. See
     # `Tymeslot.Meetings.CalendarEventLink`.
-    identifiers = refs |> Meetings.calendar_identifier_set() |> MapSet.to_list()
+    identifiers = refs |> ExternalCalendar.calendar_identifier_set() |> MapSet.to_list()
 
     meetings_by_identifier =
-      Meetings.list_meetings_by_calendar_identifiers(integration.id, identifiers)
+      ExternalCalendar.list_meetings_by_calendar_identifiers(integration.id, identifiers)
 
     refs
     |> Enum.map(&linked_meeting(&1, meetings_by_identifier))
@@ -242,7 +282,7 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   end
 
   defp reconcile_deleted_meeting(integration, meeting) do
-    case Meetings.apply_external_calendar_change_to_meeting(meeting, :deleted) do
+    case ExternalCalendar.apply_external_calendar_change_to_meeting(meeting, :deleted) do
       :ok ->
         :ok
 
@@ -267,7 +307,7 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   - `uid` — the iCal UID of the event (may be `nil` for Outlook deleted events)
   - `signal` — `:deleted` or `:modified`
 
-  `opts` are passed through (see `Tymeslot.Meetings.apply_external_calendar_change/5`).
+  `opts` are passed through (see `Tymeslot.Meetings.ExternalCalendar.apply_external_calendar_change/5`).
 
   Returns `:ok` when no action was needed (no linked meeting, already up-to-date)
   or when the status was successfully updated.
@@ -275,7 +315,13 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   @spec reconcile(integration_id(), String.t() | nil, String.t() | nil, signal(), keyword()) ::
           :ok | {:error, term()}
   def reconcile(integration_id, provider_event_id, uid, signal, opts \\ []) do
-    Meetings.apply_external_calendar_change(integration_id, provider_event_id, uid, signal, opts)
+    ExternalCalendar.apply_external_calendar_change(
+      integration_id,
+      provider_event_id,
+      uid,
+      signal,
+      opts
+    )
   end
 
   @doc """
@@ -287,6 +333,6 @@ defmodule Tymeslot.Integrations.Calendar.SyncReconciliation do
   @spec find_meeting(integration_id(), String.t() | nil, String.t() | nil) ::
           {:ok, term()} | {:error, :not_found}
   def find_meeting(integration_id, provider_event_id, uid) do
-    Meetings.find_meeting_by_calendar_event(integration_id, provider_event_id, uid)
+    ExternalCalendar.find_meeting_by_calendar_event(integration_id, provider_event_id, uid)
   end
 end

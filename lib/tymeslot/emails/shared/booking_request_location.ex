@@ -2,30 +2,16 @@ defmodule Tymeslot.Emails.Shared.BookingRequestLocation do
   @moduledoc """
   Classifies a meeting's location for display.
 
-  Originally written for the three booking-approval templates
-  (`BookingApprovalRequest`, `BookingRequestOutcome`, `BookingRequestReceived`),
-  which render straight from `Meeting.t()` rather than a pre-built
-  appointment-details payload. `AppointmentBuilder.from_meeting/2` and
-  `Templates.RescheduleRequest` delegate to this instead of keeping their own
-  copies, so this is now the one definition of "what kind of location is
-  this" across the email tree.
+  Used by the booking-approval templates (`BookingApprovalRequest`,
+  `BookingRequestOutcome`, `BookingRequestReceived`), which render straight
+  from `Meeting.t()` rather than a pre-built appointment-details payload, and
+  by `AppointmentBuilder.from_meeting/2` and `Templates.RescheduleRequest`.
+  It is the one definition of "what kind of location is this" across the
+  email tree.
   """
 
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
   alias Tymeslot.MeetingTypes
-
-  @doc """
-  The place a meeting is held at, as written, for one held somewhere named:
-  an in-person or custom location with its text. Such a meeting can also
-  have a video room (Quick Add offers both), and the place is then still the
-  location, the room being linked on its own. nil for any other meeting.
-  """
-  @spec place(Meeting.t()) :: String.t() | nil
-  def place(%{location_kind: kind, location: location})
-      when kind in [:in_person, :custom] and is_binary(location) and location != "",
-      do: location
-
-  def place(_meeting), do: nil
 
   @doc "The location kind, used to pick the label `Formatting.format_location/1` shows."
   @spec type(Meeting.t()) :: :video | :phone | :in_person | :in_person_to_arrange | :custom

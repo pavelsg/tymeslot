@@ -9,14 +9,15 @@ defmodule Tymeslot.CalendarGrid.OccurrenceWriteRuleTest do
   of its own. A new rule for the whole series replaces only the master's
   rule, and keeps the dates the series excludes or adds.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -45,7 +46,7 @@ defmodule Tymeslot.CalendarGrid.OccurrenceWriteRuleTest do
     serve(%{"id" => "master1_20261019T070000Z", "status" => "confirmed"})
 
     assert {:ok, _updated} =
-             CalendarGrid.update_event(user.id, event, %{summary: "Renamed"},
+             Changes.update_event(user.id, event, %{summary: "Renamed"},
                recurrence_scope: :this_only
              )
 
@@ -67,7 +68,7 @@ defmodule Tymeslot.CalendarGrid.OccurrenceWriteRuleTest do
     serve(%{"id" => "AAMkOccurrence", "type" => "occurrence"})
 
     assert {:ok, _updated} =
-             CalendarGrid.update_event(user.id, event, %{summary: "Renamed"},
+             Changes.update_event(user.id, event, %{summary: "Renamed"},
                recurrence_scope: :this_only
              )
 
@@ -99,7 +100,7 @@ defmodule Tymeslot.CalendarGrid.OccurrenceWriteRuleTest do
     serve(master)
 
     assert {:ok, _updated} =
-             CalendarGrid.update_event(
+             Changes.update_event(
                user.id,
                event,
                %{recurrence_rule: "FREQ=WEEKLY;BYDAY=MO;COUNT=10"},
@@ -115,14 +116,7 @@ defmodule Tymeslot.CalendarGrid.OccurrenceWriteRuleTest do
   end
 
   defp put_module(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
+    with_scoped_config(:tymeslot, key, module)
   end
 
   defp integration(user, provider, scope) do

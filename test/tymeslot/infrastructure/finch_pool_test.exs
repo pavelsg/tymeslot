@@ -10,6 +10,7 @@ defmodule Tymeslot.Infrastructure.FinchPoolTest do
 
   @moduletag :infrastructure
   @moduletag :unit
+  @moduletag sync: :global_state
 
   alias Finch.Pool
   alias Tymeslot.Infrastructure.FinchPool
@@ -145,6 +146,12 @@ defmodule Tymeslot.Infrastructure.FinchPoolTest do
       # cap written in the wrong place is not a cap: an unreachable endpoint
       # would stall on the OS-level TCP timeout instead.
       assert FinchPool.default_options()[:conn_opts][:transport_opts][:timeout] == 10_000
+    end
+
+    test "does not have Mint try IPv6 first" do
+      # With `inet6: true` a host whose IPv6 drops packets would wait the whole
+      # connect timeout on every new connection before trying IPv4.
+      refute Keyword.has_key?(FinchPool.default_options()[:conn_opts][:transport_opts], :inet6)
     end
 
     test "evicts idle connections rather than tearing the pool down" do

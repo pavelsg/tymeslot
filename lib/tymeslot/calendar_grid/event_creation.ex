@@ -37,25 +37,13 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
   alias Tymeslot.Integrations.Calendar.ICalBuilder
-  alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Outlook.EventMapper
   alias Tymeslot.Integrations.MeetingProvisioning
+  alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Integrations.Video.EventDetails
   alias Tymeslot.Integrations.Video.Rooms, as: VideoRooms
   alias Tymeslot.Meetings.AttendeeNotifications
   alias Tymeslot.Meetings.Guests
-
-  @doc """
-  Returns the flash message surfaced to the user when an integration's
-  credentials require reauthentication during event creation.
-  """
-  @spec reauth_flash_message() :: String.t()
-  def reauth_flash_message,
-    do:
-      dgettext(
-        "dashboard_calendar_events",
-        "Your calendar needs to be reconnected. Please reconnect it from the Integrations page."
-      )
 
   @doc """
   Creates a calendar event from a resolved create-form payload.
@@ -225,7 +213,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   end
 
   # The place the organiser gave the event, written as the provider's own
-  # location field. None leaves the key out, as before, so a provider never
+  # location field. None leaves the key out, so a provider never
   # receives an empty one.
   defp put_location(event_data, location) when is_binary(location) and location != "",
     do: Map.put(event_data, :location, location)
@@ -268,7 +256,9 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
     description = build_description(creating[:description], video_context)
 
     raw_base =
-      Map.merge(timing_data(payload), %{
+      payload
+      |> timing_data()
+      |> Map.merge(%{
         uid: uid,
         summary: creating.title,
         reminders: Map.get(creating, :reminders, []),
@@ -276,6 +266,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
         calendar_id: creating[:calendar_id],
         description: description
       })
+      |> Map.merge(optional_fields(creating))
 
     base_data =
       raw_base
@@ -286,6 +277,16 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
       [] -> base_data
       attendees -> Map.put(base_data, :attendees, attendees)
     end
+  end
+
+  # The place and free/busy are written only when the create gave them, so a
+  # create without them sends what it always has and each provider keeps its
+  # own default (busy). `transparency` is "opaque" or "transparent", which
+  # every provider mapper reads.
+  defp optional_fields(creating) do
+    creating
+    |> Map.take([:location, :transparency])
+    |> Map.reject(fn {_field, value} -> value in [nil, ""] end)
   end
 
   defp finalise_create_result({:ok, %CreatedEvent{} = created}, ctx) do
@@ -380,7 +381,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
 
   # A video integration was asked for but is not one the user can use
   # (another user's, switched off, disconnected): the event is written without
-  # a room, as before, and the refusal is still logged.
+  # a room, and the refusal is logged.
   defp warn_unusable_video(:none, video_id, user_id) when is_integer(video_id) do
     Logger.warning("Video integration not usable; event created without a video room",
       user_id: user_id,
@@ -409,16 +410,22 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   # second one carrying the meeting. The link lives on the event's own online
   # meeting, as a Meet link Google makes lives on its conference, so the
   # description written to the calendar carries no line for it.
-  defp attach_video_room(%{plan: {:attach, video_id}} = ctx, %CreatedEvent{
-         provider_event_id: event_id
-       })
+  defp attach_video_room(
+         %{plan: {:attach, video_id}} = ctx,
+         %CreatedEvent{provider_event_id: event_id} = created
+       )
        when is_binary(event_id) and event_id != "" do
     video_context =
       provision_video_room(
         video_id,
         ctx.event_details,
         Map.put(ctx.grid_event, :provider_event_id, event_id),
-        calendar_event_id: event_id
+        MeetingProvisioning.attach_opts(
+          ctx.creating.integration_id,
+          ctx.grid_event.user_id,
+          event_id,
+          created.calendar_id || written_calendar_id(ctx.creating)
+        )
       )
 
     %{ctx | video_context: video_context}
@@ -596,7 +603,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
         {integration.provider, integration.default_booking_calendar_id, false}
 
       {:error, :requires_reencryption, integration} ->
-        Management.handle_reauth_required(integration)
+        ReauthHandling.flag(:calendar, integration)
         {nil, nil, true}
 
       {:error, _reason} ->

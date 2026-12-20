@@ -1,6 +1,7 @@
 defmodule Tymeslot.Integrations.HealthCheckSchedulerTest do
   use Tymeslot.DataCase, async: false
   @moduletag :integrations
+  @moduletag sync: [:mox_global, :app_env]
 
   use Oban.Testing, repo: Tymeslot.Repo
   import Tymeslot.Factory
@@ -11,7 +12,7 @@ defmodule Tymeslot.Integrations.HealthCheckSchedulerTest do
 
   alias Ecto.Changeset
   alias Oban.Job
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.HealthCheck.ProviderHelpers
   alias Tymeslot.Integrations.HealthCheck.Scheduler
   alias Tymeslot.Repo

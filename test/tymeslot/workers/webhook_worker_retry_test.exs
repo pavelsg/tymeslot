@@ -8,6 +8,7 @@ defmodule Tymeslot.Workers.WebhookWorkerRetryTest do
 
   @moduletag :workers
   @moduletag :webhooks
+  @moduletag sync: :migrations
 
   use Oban.Testing, repo: Tymeslot.Repo
   import Mox
@@ -22,7 +23,7 @@ defmodule Tymeslot.Workers.WebhookWorkerRetryTest do
   setup :verify_on_exit!
 
   setup do
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       environment: :test
     )
@@ -252,7 +253,7 @@ defmodule Tymeslot.Workers.WebhookWorkerRetryTest do
       respond_with(425)
 
       assert {:error, {:http_error, 425}} = deliver(webhook, meeting)
-      assert Repo.get(WebhookSchema, webhook.id).failure_count == 1
+      assert Repo.get(WebhookSchema, webhook.id).failure_count == 0
     end
 
     test "counts a 503 followed by a discarded 4xx as one failure", %{

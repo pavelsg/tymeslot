@@ -9,17 +9,28 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   re-locked and re-checked here, so a concurrent worker that attached a room
   first wins and this one's room is released, and a room created for a
   location the meeting has since left is released instead of attached.
+
+  Every way a room reaches a booking passes through here: the booking's own
+  job, its recovery, the daily scan and a reconnected integration. So this is
+  also where the link is sent to the people of a meeting already announced
+  without one (`announced_without_link_at`). The mark is cleared and the
+  email job queued in the attaching transaction, so each such announcement is
+  followed by the link once.
   """
+
+  import Tymeslot.Integrations.Video.EventRoom, only: [is_event_room: 2]
 
   require Logger
 
   alias Tymeslot.Clock
+  alias Tymeslot.Emails.EmailScheduler
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Logging.Redactor
   alias Tymeslot.Integrations.Calendar.CalendarEventScheduler
-  alias Tymeslot.Meetings.{MeetingQueries, MeetingSchema, MeetingState}
+  alias Tymeslot.Meetings.{MeetingLocation, MeetingQueries, MeetingSchema, MeetingState}
+  alias Tymeslot.Meetings.ParticipantQueries
+  alias Tymeslot.Meetings.VideoRoomRelease
   alias Tymeslot.Repo
-  alias Tymeslot.Workers.VideoSyncWorker
 
   @doc """
   Writes `video_room_attrs` onto `meeting` under the row lock, then schedules
@@ -38,11 +49,12 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   # under the lock too, and a room created for a location the meeting has left
   # is released rather than attached.
   #
-  # A Teams meeting placed on the booking's own calendar event (see
-  # `Tymeslot.Integrations.MeetingProvisioning.teams_room_placement/1`) is
+  # A room placed on the booking's own calendar event (a Teams meeting, or the
+  # Meet conference Google made for it; see
+  # `Tymeslot.Integrations.MeetingProvisioning.booking_room_placement/1`) is
   # that event, so its room id is the event id the meeting was read with. The
   # calendar queue can replace that event meanwhile
-  # (`Tymeslot.Meetings.CalendarEventSync.replace/3`), and the room would then
+  # (`Tymeslot.Meetings.CalendarEventReplacement.replace/3`), and the room would then
   # be recorded on an event that is gone. So the event is re-checked under the
   # lock as well, and a room placed on an event the meeting has left is not
   # attached: the job waits and places it again on the event the meeting now
@@ -111,8 +123,8 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   # The room a losing concurrent creator made exists on the provider and
   # nothing in the database points at it, so it is released, unless it is the
   # very room that won (a provider that hands back the same room twice) or
-  # the booking's own calendar event: a Teams meeting placed on that event is
-  # the event, and releasing it would replace the booking's calendar entry.
+  # the booking's own calendar event: a room placed on that event is the
+  # event, and releasing it would replace the booking's calendar entry.
   defp release_duplicate(meeting, existing_meeting, video_room_attrs) do
     if releasable_duplicate?(video_room_attrs, existing_meeting, meeting) do
       Logger.info("Video room already attached by a concurrent writer; releasing this one",
@@ -130,23 +142,19 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
 
   defp releasable_duplicate?(%{video_room_id: room_id}, existing_meeting, meeting)
        when is_binary(room_id) do
-    room_id not in [
-      existing_meeting.video_room_id,
-      existing_meeting.provider_event_id,
-      meeting.provider_event_id
-    ]
+    room_id != existing_meeting.video_room_id and
+      not is_event_room(room_id, existing_meeting.provider_event_id) and
+      not is_event_room(room_id, meeting.provider_event_id)
   end
 
   defp releasable_duplicate?(_video_room_attrs, _existing_meeting, _meeting), do: false
 
-  # A Teams meeting placed on the booking's own calendar event is already on
-  # that event, which Graph shows with its join link. Rewriting the event to
-  # add the link would only mail the guest an update (issue #191).
-  defp rides_booking_event?(%MeetingSchema{video_room_id: event_id, provider_event_id: event_id})
-       when is_binary(event_id),
-       do: true
-
-  defp rides_booking_event?(_meeting), do: false
+  # A room placed on the booking's own calendar event is already on that
+  # event, which the calendar shows with its join link: a Teams meeting, or
+  # the Meet conference Google made for it. Rewriting the event would add
+  # nothing, and where its provider lists the guest on it, mail them an update.
+  defp rides_booking_event?(%MeetingSchema{video_room_id: room_id, provider_event_id: event_id}),
+    do: is_event_room(room_id, event_id)
 
   defp schedule_calendar_update(meeting) do
     case CalendarEventScheduler.schedule_calendar_update(meeting.id) do
@@ -169,8 +177,14 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
     if left_booking_event?(locked_meeting, meeting, video_room_attrs) do
       {:calendar_event_replaced, locked_meeting}
     else
-      case update_meeting_with_video_room(locked_meeting, video_room_attrs) do
-        {:ok, updated_meeting} -> {:attached, updated_meeting}
+      with {:ok, updated_meeting} <-
+             update_meeting_with_video_room(
+               locked_meeting,
+               Map.merge(video_room_attrs, link_owed_attrs(locked_meeting))
+             ),
+           :ok <- send_owed_link(locked_meeting) do
+        {:attached, updated_meeting}
+      else
         {:error, reason} -> Repo.rollback(reason)
       end
     end
@@ -183,6 +197,21 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   defp attach_to_locked(%MeetingSchema{} = already_attached, _meeting, _attrs),
     do: {:already_attached, already_attached}
 
+  # The link is a new revision of the calendar entry its email carries, which
+  # calendar clients ignore at a sequence they have already seen.
+  defp link_owed_attrs(%MeetingSchema{announced_without_link_at: nil}), do: %{}
+
+  defp link_owed_attrs(%MeetingSchema{ical_sequence: sequence}),
+    do: %{announced_without_link_at: nil, ical_sequence: sequence + 1}
+
+  defp send_owed_link(%MeetingSchema{announced_without_link_at: nil}), do: :ok
+
+  defp send_owed_link(%MeetingSchema{id: meeting_id}) do
+    # Each seat of a group meeting is a calendar entry of its own.
+    _seats = ParticipantQueries.bump_ical_sequence_for_meeting(meeting_id)
+    EmailScheduler.schedule_video_link_emails(meeting_id)
+  end
+
   # Whether the room was placed on the booking's calendar event as `meeting`
   # was read, and the locked meeting is on another event now.
   defp left_booking_event?(
@@ -193,9 +222,9 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
        do: false
 
   defp left_booking_event?(_locked_meeting, %MeetingSchema{provider_event_id: event_id}, %{
-         video_room_id: event_id
+         video_room_id: room_id
        })
-       when is_binary(event_id),
+       when is_event_room(room_id, event_id),
        do: true
 
   defp left_booking_event?(_locked_meeting, _meeting, _attrs), do: false
@@ -213,7 +242,7 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
       when is_binary(room_id) do
     room = %{meeting | video_room_id: room_id, video_provider: video_room_attrs.video_provider}
 
-    case VideoSyncWorker.release(room) do
+    case VideoRoomRelease.release(room) do
       {:ok, _status} ->
         :ok
 
@@ -230,14 +259,6 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   def release_unattached_room(_meeting, _video_room_attrs), do: :ok
 
   @doc """
-  Clears the room off `meeting`: its id and its join links. For a caller that
-  pairs the write with another in one transaction; `forget/2` is the whole
-  step for a room the provider no longer has.
-  """
-  @spec clear(MeetingSchema.t()) :: {:ok, MeetingSchema.t()} | {:error, Ecto.Changeset.t()}
-  def clear(%MeetingSchema{} = meeting), do: MeetingQueries.clear_video_room(meeting)
-
-  @doc """
   Lets go of a room the provider no longer has: clears it off `meeting`, so
   the clean-up scans stop finding it and nothing shows its dead join links,
   then has calendar sync refresh the booking's event, which still carries
@@ -252,7 +273,7 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
   """
   @spec forget(MeetingSchema.t(), DateTime.t()) :: :ok
   def forget(%MeetingSchema{} = meeting, now \\ Clock.utc_now()) do
-    case clear(meeting) do
+    case MeetingQueries.clear_video_room(meeting) do
       {:ok, updated} ->
         if MeetingState.expects_calendar_event?(updated) and
              DateTime.after?(updated.end_time, now),
@@ -270,10 +291,15 @@ defmodule Tymeslot.Meetings.VideoRoomAttachment do
     end
   end
 
+  # The room's link becomes the meeting's location, unless it is also held
+  # somewhere named: the address is recorded nowhere else. Decided on the
+  # locked row, as the location may have changed since the room was asked for.
   @spec update_meeting_with_video_room(MeetingSchema.t(), map()) ::
           {:ok, MeetingSchema.t()} | {:error, :database_update_failed}
   defp update_meeting_with_video_room(meeting, video_room_attrs) do
-    case MeetingQueries.update_meeting(meeting, video_room_attrs) do
+    location = MeetingLocation.place(meeting) || video_room_attrs.meeting_url
+
+    case MeetingQueries.update_meeting(meeting, Map.put(video_room_attrs, :location, location)) do
       {:ok, updated_meeting} ->
         Logger.info("Video room added successfully",
           meeting_id: meeting.id,

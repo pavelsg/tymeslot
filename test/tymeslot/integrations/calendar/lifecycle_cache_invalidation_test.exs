@@ -6,12 +6,12 @@ defmodule Tymeslot.Integrations.Calendar.LifecycleCacheInvalidationTest do
   serving what the calendars said before.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :integrations
   @moduletag :calendar
 
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Integrations.Calendar
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Management
@@ -19,7 +19,6 @@ defmodule Tymeslot.Integrations.Calendar.LifecycleCacheInvalidationTest do
   alias Tymeslot.Security.Encryption
 
   setup do
-    AvailabilityCache.clear_all()
     user = insert(:user)
     insert(:profile, user: user)
     %{user: user}
@@ -28,12 +27,12 @@ defmodule Tymeslot.Integrations.Calendar.LifecycleCacheInvalidationTest do
   # Caches a read of the host's events, as a booking page or the preview
   # does, and returns a check of whether the next read still gets it.
   defp warm(user_id) do
-    AvailabilityCache.clear_all()
-    key = AvailabilityCache.booking_window_events_key(user_id)
-    {:ok, [:before]} = AvailabilityCache.get_or_compute_events(key, fn -> {:ok, [:before]} end)
+    Cache.invalidate_for_user(user_id)
+    key = Cache.booking_window_events_key(user_id)
+    {:ok, [:before]} = Cache.get_or_compute_events(key, fn -> {:ok, [:before]} end)
 
     fn ->
-      {:ok, events} = AvailabilityCache.get_or_compute_events(key, fn -> {:ok, [:after]} end)
+      {:ok, events} = Cache.get_or_compute_events(key, fn -> {:ok, [:after]} end)
       events == [:before]
     end
   end
@@ -98,7 +97,8 @@ defmodule Tymeslot.Integrations.Calendar.LifecycleCacheInvalidationTest do
                  "username" => "alice",
                  "password" => "new"
                },
-               discover: discover
+               discover: discover,
+               session_token: recent_session_token(user)
              )
 
     refute still_cached?.()

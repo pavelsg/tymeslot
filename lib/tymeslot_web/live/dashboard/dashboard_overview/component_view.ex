@@ -3,11 +3,10 @@ defmodule TymeslotWeb.Dashboard.DashboardOverview.ComponentView do
   Markup for the dashboard overview: the onboarding checklist, the focus
   cockpit for the next appointment, and the day spine beneath it.
 
-  Extracted from `DashboardOverviewComponent` so that module is left with the
-  agenda view model and the events that rebuild it, matching how
-  `CalendarSettings.ComponentView` sits behind `CalendarSettingsComponent`.
-  `agenda/1` receives the component's assigns unchanged, so LiveView change
-  tracking is preserved.
+  It sits behind `DashboardOverviewComponent`, which keeps the agenda view
+  model and the events that rebuild it, as `CalendarSettings.ComponentView`
+  sits behind `CalendarSettingsComponent`. `agenda/1` receives the component's
+  assigns unchanged, so LiveView change tracking is preserved.
 
   The private function components here are the rail's vocabulary (cockpit,
   spine row, rail) and are only ever rendered from `agenda/1`; the rows
@@ -26,6 +25,64 @@ defmodule TymeslotWeb.Dashboard.DashboardOverview.ComponentView do
   alias TymeslotWeb.Dashboard.AgendaTimeline
   alias TymeslotWeb.Dashboard.DashboardFormat
   alias TymeslotWeb.Dashboard.OnboardingChecklist
+
+  attr :notice, :map, required: true
+  attr :timezone, :string, required: true
+  attr :time_format, :string, required: true
+  attr :now, DateTime, required: true
+  attr :myself, :any, required: true
+
+  defp refused_bookings_notice(assigns) do
+    ~H"""
+    <.info_box variant={:warning} id="refused-bookings-notice">
+      <p>
+        {dngettext(
+          "dashboard_home",
+          "A booking on your page was refused because its guests would have passed your sending limit for invitations (%{moment}). The visitor was asked to book without their guests.",
+          "%{count} bookings on your pages were refused because their guests would have passed your sending limit for invitations (the latest %{moment}). The visitors were asked to book without their guests.",
+          @notice.count,
+          moment: moment(@notice.last_refused_at, @timezone, @time_format, @now)
+        )}
+      </p>
+      <p class="mt-1">
+        {room(@notice.room_at, @timezone, @time_format, @now)}
+      </p>
+      <div class="mt-2">
+        <.action_button
+          variant={:outline}
+          size={:sm}
+          phx-click="dismiss_refused_bookings"
+          phx-target={@myself}
+        >
+          {dgettext("dashboard_home", "Dismiss")}
+        </.action_button>
+      </div>
+    </.info_box>
+    """
+  end
+
+  defp room(nil, _timezone, _time_format, _now),
+    do:
+      dgettext("dashboard_home", "Your limit has room again, so bookings with guests go through.")
+
+  defp room(room_at, timezone, time_format, now),
+    do:
+      dgettext(
+        "dashboard_home",
+        "Until your limit has room again, bookings that bring guests are refused; bookings without guests are not affected. Room comes back: %{moment}.",
+        moment: moment(room_at, timezone, time_format, now)
+      )
+
+  defp moment(datetime, timezone, time_format, now) do
+    dgettext("dashboard_home", "%{day} at %{time}",
+      day:
+        DashboardFormat.relative_date(
+          DashboardFormat.local_date(datetime, timezone),
+          DashboardFormat.local_date(now, timezone)
+        ),
+      time: DashboardFormat.clock(datetime, timezone, time_format)
+    )
+  end
 
   @spec agenda(map()) :: Phoenix.LiveView.Rendered.t()
   def agenda(assigns) do
@@ -58,6 +115,16 @@ defmodule TymeslotWeb.Dashboard.DashboardOverview.ComponentView do
           integration_status={@integration_status}
           current_user={@current_user}
           profile={@profile}
+        />
+
+        <%!-- Bookings the sending limit refused, until dismissed --%>
+        <.refused_bookings_notice
+          :if={@refused_bookings}
+          notice={@refused_bookings}
+          timezone={@agenda.timezone}
+          time_format={@time_format}
+          now={@now}
+          myself={@myself}
         />
 
         <%!-- Live agenda --%>
@@ -291,7 +358,7 @@ defmodule TymeslotWeb.Dashboard.DashboardOverview.ComponentView do
 
     ~H"""
     <div class="flex gap-3">
-      <div class="w-12 shrink-0 pt-3.5 text-right text-token-xs font-black tabular-nums text-tymeslot-400">
+      <div class="w-12 shrink-0 pt-3.5 text-right text-token-xs font-black tabular-nums text-tymeslot-500">
         {DashboardFormat.start_label(@entry, @timezone, @time_format)}
       </div>
       <.rail node={if @in_progress?, do: :live, else: :event} colour_class={@colour_class} />
@@ -316,7 +383,7 @@ defmodule TymeslotWeb.Dashboard.DashboardOverview.ComponentView do
     <div class="flex gap-3">
       <div class="w-12 shrink-0"></div>
       <.rail node={:none} dashed />
-      <div class="flex-1 py-2 text-token-xs font-bold text-tymeslot-400 flex items-center gap-1.5">
+      <div class="flex-1 py-2 text-token-xs font-bold text-tymeslot-500 flex items-center gap-1.5">
         <.icon name="hero-sparkles-mini" class="w-3.5 h-3.5 text-tymeslot-300" />
         {AgendaTimeline.format_gap(@minutes)}
       </div>

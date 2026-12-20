@@ -17,6 +17,11 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
        with a `current-user-principal` href
      - PROPFIND principal URL → `calendar-home-set` href
      - PROPFIND calendar-home-set → calendar list
+  3. Adds the calendars other people delegated to the account
+     (`CalDAV.ProxyDiscovery`), best-effort: on a server without the proxy
+     extension the account's own calendars come back unchanged. A
+     rediscovery keeps the delegated calendars it already knew whose server
+     did not answer.
 
   Callers receive `CalendarEntry` structs — never raw HTTP responses, XML, or
   intermediate maps.
@@ -24,9 +29,10 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
-  alias Tymeslot.Infrastructure.{CalendarCircuitBreaker, ProviderBreakers}
-  alias Tymeslot.Integrations.Calendar.CalDAV.{Base, Http, UrlBuilder, XmlHandler}
+  alias Tymeslot.Integrations.Calendar.CalDAV.{Base, Http, ProxyDiscovery, UrlBuilder, XmlHandler}
   alias Tymeslot.Integrations.Calendar.CalendarEntry
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Shared.ProviderBreakers
   alias Tymeslot.Security.SsrfGuard
   alias Tymeslot.Security.UrlValidation
 
@@ -98,8 +104,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
   wrong (e.g., Zimbra).
 
   Pure I/O: rate limiting the connection test is the caller's job
-  (`Tymeslot.Integrations.Calendar.Connection.test_connection/2`), not this
-  module's — charging a token here as well as there would tax one click twice.
+  (`Tymeslot.Integrations.Calendar.Connection.test_connection/2`, through
+  `ConnectionProbe`), not this module's: that path already charges a token, so
+  charging one here as well would charge one click twice.
   """
   @spec test_connection(Base.client(), keyword()) ::
           {:ok, String.t()} | {:error, Base.error_reason()}
@@ -159,9 +166,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
   Attempts the guessed discovery path first; on failure follows the full RFC
   4791 principal chain. Returns `CalendarEntry` structs.
 
-  Pure I/O: rate limiting discovery is the caller's job
-  (`Tymeslot.Integrations.Calendar.Discovery`), not this module's — charging
-  a token here as well as there would tax one discovery request twice.
+  Pure I/O, like `test_connection/2`: rate limiting discovery is the caller's
+  job (`Tymeslot.Integrations.Calendar.Discovery`), which already charges a
+  token, so charging one here as well would charge one request twice.
   """
   @spec discover_calendars(Base.client(), keyword()) ::
           {:ok, [CalendarEntry.t()]} | {:error, Base.error_reason()}
@@ -172,7 +179,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
 
         case Http.propfind(discovery_url, client.username, client.password, max_attempts: 1) do
           {:ok, %Req.Response{body: body}} ->
-            parse_calendar_discovery(body, client)
+            with {:ok, own} <- parse_calendar_discovery(body, client) do
+              {:ok, ProxyDiscovery.with_delegated(client, principal_lookup(client), own)}
+            end
 
           {:error, reason} when reason in @wrong_url_errors ->
             Logger.debug(
@@ -181,7 +190,10 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
               base_url: client.base_url
             )
 
-            discover_via_rfc4791(client)
+            with {:ok, principal_href} <- probe_current_user_principal(client),
+                 {:ok, own} <- calendars_from_principal(client, principal_href) do
+              {:ok, ProxyDiscovery.with_delegated(client, {:ok, principal_href}, own)}
+            end
 
           # The only listing that grows with the number of events is a calendar
           # collection's, so an address past the budget is almost always one
@@ -221,7 +233,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
     end
   end
 
-  # Full RFC 4791 discovery chain:
+  # Full RFC 4791 discovery chain, for the connection test:
   #   1. PROPFIND a probe URL → current-user-principal href
   #   2. PROPFIND principal URL → calendar-home-set href
   #   3. PROPFIND calendar-home-set → calendar list
@@ -236,34 +248,45 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
   # The URL the account owner supplied is asked first, because it is the only
   # place we have positive evidence a CalDAV server lives. On a server mounted
   # under a subpath (`https://host/caldav/`) it is also the *only* candidate
-  # that answers at all — the origin root 404s — which is what made a wrong
-  # guessed path unrecoverable there: this fallback existed to rescue a bad
-  # guess and opened by discarding the one path the user had actually given
-  # us. The origin root stays as the second candidate, for servers that answer
-  # at `/` but not at whatever specific collection URL was pasted.
+  # that answers at all — the origin root 404s. The origin root is the second
+  # candidate, for servers that answer at `/` but not at whatever specific
+  # collection URL was pasted.
   #
   # A base URL that already *is* the origin root collapses to a single
-  # candidate, so the common case costs exactly the requests it did before.
+  # candidate, so the common case costs one principal probe, not two.
   defp principal_probe_urls(client) do
     as_supplied = String.trim_trailing(client.base_url, "/") <> "/"
 
     Enum.uniq([as_supplied, UrlBuilder.build_calendar_url(client.base_url, "/")])
   end
 
-  defp probe_current_user_principal(client) do
-    probe_principal_candidates(principal_probe_urls(client), client, nil)
+  # The guessed path lists the calendars without learning the account's
+  # principal, which the proxy step starts from. Only that optional step
+  # needs it, so the step looks it up, once and within its own deadline: a
+  # server slow to answer it must not hold up a listing that has already
+  # succeeded.
+  defp principal_lookup(client),
+    do: fn -> probe_current_user_principal(client, max_attempts: 1) end
+
+  defp probe_current_user_principal(client, http_opts \\ []) do
+    probe_principal_candidates(principal_probe_urls(client), client, nil, http_opts)
   end
 
   # `first_error` is the failure from the *first* candidate, not the last: that
   # one is about the URL the account owner typed, which is the one they can act
   # on.
-  defp probe_principal_candidates([], _client, first_error),
+  defp probe_principal_candidates([], _client, first_error, _http_opts),
     do: {:error, first_error || :not_found}
 
-  defp probe_principal_candidates([url | rest], client, first_error) do
-    case Http.propfind(url, client.username, client.password,
-           body: XmlHandler.build_propfind_request(properties: [:current_user_principal]),
-           depth: "0"
+  defp probe_principal_candidates([url | rest], client, first_error, http_opts) do
+    case Http.propfind(
+           url,
+           client.username,
+           client.password,
+           [
+             body: XmlHandler.build_propfind_request(properties: [:current_user_principal]),
+             depth: "0"
+           ] ++ http_opts
          ) do
       {:ok, %Req.Response{body: principal_xml}} ->
         case XmlHandler.parse_current_user_principal(principal_xml) do
@@ -273,7 +296,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
           # A 207 carrying no principal: the server answered, but not about a
           # CalDAV principal. Means the same as a 404 for our purposes.
           {:error, reason} ->
-            probe_principal_candidates(rest, client, first_error || reason)
+            probe_principal_candidates(rest, client, first_error || reason, http_opts)
         end
 
       {:error, reason} when reason in @wrong_url_errors ->
@@ -282,7 +305,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
           probe_url: display_url(url)
         )
 
-        probe_principal_candidates(rest, client, first_error || reason)
+        probe_principal_candidates(rest, client, first_error || reason, http_opts)
 
       {:error, _reason} = error ->
         error
@@ -341,13 +364,11 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.Discovery do
 
     case CalendarCircuitBreaker.with_breaker(provider, opts, fun) do
       {:error, :circuit_breaker_error} = error ->
-        # The breaker now catches a non-local exit from the discovery call
-        # (the breaker process itself dying between calls, or the discovery
-        # task exiting) and folds it into this sentinel rather than letting it
-        # crash the caller. Discovery has always surfaced that as a genuine
-        # crash to callers running it inside an async task (onboarding's
-        # CalDAV step relies on the crash-recovery path), so re-raise it here
-        # rather than let it flatten into an ordinary discovery error.
+        # The breaker folds a non-local exit from the discovery call (the
+        # breaker process dying between calls, or the discovery task exiting)
+        # into this sentinel. Callers running discovery inside an async task
+        # (onboarding's CalDAV step) rely on the crash-recovery path, so exit
+        # here rather than let it flatten into an ordinary discovery error.
         exit(error)
 
       other ->

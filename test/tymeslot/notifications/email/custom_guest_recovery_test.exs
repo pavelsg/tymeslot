@@ -5,41 +5,46 @@ defmodule Tymeslot.Notifications.Email.CustomGuestRecoveryTest do
 
   @moduletag :emails
   @moduletag :workers
+  @moduletag sync: :app_env
 
   import Mox
   import Tymeslot.ConfigTestHelpers
 
   alias Ecto.UUID
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.UserSmtpSettingsSchema
+  alias Tymeslot.EmailSending.SendingIdentitySchema
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.EmailServiceMock
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.ReminderEntry
   alias Tymeslot.Notifications.EmailHandlers
-  alias Tymeslot.Security.Encryption
 
   setup :verify_on_exit!
 
   setup do
-    with_config(:tymeslot, user_smtp_enabled: true, email_service_module: EmailServiceMock)
+    with_config(:tymeslot, custom_sender_enabled: true, email_service_module: EmailServiceMock)
     owner = insert(:user)
 
-    Repo.insert!(%UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.customer.example",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("smtp-user"),
-      password_encrypted: Encryption.encrypt("smtp-password"),
-      from_address: "bookings@customer.example",
-      from_name: "Customer bookings",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: DateTime.utc_now()
-    })
+    Repo.insert!(
+      EmailSendingTestHelpers.put_credentials(
+        %SendingIdentitySchema{
+          user_id: owner.id,
+          host: "smtp.customer.example",
+          port: 587,
+          security: :starttls,
+          from_address: "bookings@customer.example",
+          from_name: "Customer bookings",
+          enabled: true,
+          revision: 1,
+          tested_revision: 1,
+          tested_at: DateTime.utc_now()
+        },
+        "smtp-user",
+        "smtp-password"
+      )
+    )
 
     %{owner: owner}
   end
@@ -56,7 +61,7 @@ defmodule Tymeslot.Notifications.Email.CustomGuestRecoveryTest do
         {:ok, settings} = EmailSending.get_settings(owner)
         {:ok, _disabled} = EmailSending.disable_settings(owner, {settings.id, settings.revision})
       else
-        with_config(:tymeslot, user_smtp_enabled: false)
+        with_config(:tymeslot, custom_sender_enabled: false)
       end
 
       expect_guest_retry(:send_guest_reminder)
@@ -195,7 +200,7 @@ defmodule Tymeslot.Notifications.Email.CustomGuestRecoveryTest do
 
   defp expect_guest_attempt(fun, reason) do
     expect(EmailServiceMock, fun, 2, fn email, details ->
-      assert details.email_sender.kind == :user_smtp
+      assert details.email_sender.kind == :custom_sender
       if email == "missed@example.com", do: {:error, reason}, else: {:ok, :sent}
     end)
   end

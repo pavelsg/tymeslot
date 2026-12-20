@@ -1,6 +1,6 @@
 defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
   @moduledoc """
-  `CalendarGrid.delete_event/2` once the provider has already removed the
+  `Changes.delete_event/2` once the provider has already removed the
   event. Everything after that point is local tidying: the linked meeting,
   the cached row the grid reads, and the organiser's cached availability.
   None of it can put the event back, so none of it may be reported as a
@@ -18,11 +18,12 @@ defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
 
   @moduletag :calendar
   @moduletag :integration
+  @moduletag sync: :meck
 
   import Mox
 
-  alias Tymeslot.CalendarGrid
-  alias Tymeslot.Infrastructure.AvailabilityCache
+  alias Tymeslot.Availability.Cache
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Meetings.MeetingCalendarQueries
   alias Tymeslot.Meetings.MeetingQueries
@@ -77,7 +78,7 @@ defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
         raise "database unavailable"
       end)
 
-      assert {:ok, result} = CalendarGrid.delete_event(user.id, event)
+      assert {:ok, result} = Changes.delete_event(user.id, event)
 
       assert result == %{
                uid: event.uid,
@@ -96,11 +97,11 @@ defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
         raise "database unavailable"
       end)
 
-      key = AvailabilityCache.booking_window_events_key(user.id)
-      :ok = AvailabilityCache.put(key, :stale)
+      key = Cache.booking_window_events_key(user.id)
+      :ok = Cache.put(key, :stale)
 
-      assert {:ok, _result} = CalendarGrid.delete_event(user.id, event)
-      assert AvailabilityCache.get_or_compute(key, fn -> :recomputed end) == :recomputed
+      assert {:ok, _result} = Changes.delete_event(user.id, event)
+      assert Cache.get_or_compute(key, fn -> :recomputed end) == :recomputed
     end
   end
 
@@ -118,11 +119,30 @@ defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
         {:error, :not_found}
       end)
 
-      assert {:ok, %{linked_meeting: :cancel_failed}} = CalendarGrid.delete_event(user.id, event)
+      assert {:ok, %{linked_meeting: :cancel_failed}} = Changes.delete_event(user.id, event)
       assert {:error, :not_found} = ProviderCalendarEventQueries.get_by_uid(caldav.id, event.uid)
 
       {:ok, untouched} = MeetingQueries.get_meeting(meeting.id)
       assert {untouched.status, untouched.calendar_sync_status} == {:confirmed, nil}
+    end
+
+    test "a scheduled delete tells the organiser's calendars the cancellation failed", %{
+      user: user,
+      caldav: caldav,
+      event: event
+    } do
+      link_meeting(caldav, event)
+
+      stub_module(MeetingCalendarQueries, :update_calendar_sync_status_if_changed, fn _id,
+                                                                                      _status ->
+        {:error, :not_found}
+      end)
+
+      Phoenix.PubSub.subscribe(Tymeslot.PubSub, "calendar_events:#{user.id}")
+      {:ok, token} = Changes.schedule_delete(user.id, event, :occurrence, delay: 0)
+      Oban.drain_queue(queue: :calendar_events, with_scheduled: true)
+
+      assert_receive {:calendar_delete_result, _user_id, ^token, {:deleted, :cancel_failed}}
     end
 
     test "reports a cancellation that crashed the same way", %{
@@ -137,7 +157,7 @@ defmodule Tymeslot.CalendarGrid.EventDeletionRecoveryTest do
         raise "database unavailable"
       end)
 
-      assert {:ok, %{linked_meeting: :cancel_failed}} = CalendarGrid.delete_event(user.id, event)
+      assert {:ok, %{linked_meeting: :cancel_failed}} = Changes.delete_event(user.id, event)
       assert {:error, :not_found} = ProviderCalendarEventQueries.get_by_uid(caldav.id, event.uid)
     end
   end

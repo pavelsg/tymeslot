@@ -25,14 +25,15 @@ defmodule Tymeslot.Emails.Templates.BookingRequestOutcome do
 
   import Swoosh.Email
 
-  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias Tymeslot.Emails.RecipientLocale
+  alias Tymeslot.Meetings.AttendeeView
 
   alias Tymeslot.Emails.Shared.{
     Buttons,
     Formatting,
     MeetingComponents,
     MjmlEmail,
+    ReportLine,
     Sanitise,
     Styles,
     TemplateHelper,
@@ -43,21 +44,23 @@ defmodule Tymeslot.Emails.Templates.BookingRequestOutcome do
   }
 
   alias Tymeslot.Emails.Shared.BookingRequestLocation
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
 
   use Gettext, backend: TymeslotWeb.Gettext
+  use TymeslotWeb.Gettext.Audience, :guest
 
   @type variant :: :declined | :expired
 
   @spec render(variant(), Meeting.t()) :: Swoosh.Email.t()
   def render(variant, %Meeting{} = meeting) when variant in [:declined, :expired] do
+    report_url = ReportLine.for_host(meeting.organizer_user_id, meeting: meeting.uid)
     locale = RecipientLocale.attendee_locale(meeting)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
       # The stored title and texts are in the organiser's language; the booker
       # reads them in theirs.
-      meeting = AttendeeTexts.attendee_view(meeting, locale)
+      meeting = AttendeeView.build(meeting, locale)
 
       kind = if rescheduled?(meeting), do: :reschedule, else: :booking
       attendee_time = TimezoneHelper.convert_to_attendee_timezone(meeting)
@@ -83,6 +86,7 @@ defmodule Tymeslot.Emails.Templates.BookingRequestOutcome do
           mjml_content,
           headline({variant, kind}),
           preheader({variant, kind}, meeting),
+          report_url: report_url,
           intent: :cancelled,
           eyebrow: eyebrow({variant, kind}),
           stage_title: headline({variant, kind}),
@@ -102,6 +106,7 @@ defmodule Tymeslot.Emails.Templates.BookingRequestOutcome do
       )
       |> html_body(html_body)
       |> text_body(text_body_for({variant, kind}, meeting, details, locale))
+      |> ReportLine.put_text(report_url)
       |> maybe_cancel_calendar_entry(kind, meeting, locale)
     end)
   end

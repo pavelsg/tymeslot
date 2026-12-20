@@ -43,16 +43,19 @@ msgstr "Status da conta"
 
 #: lib/tymeslot/emails/templates/charge_dispute_opened.ex
 #: lib/tymeslot/emails/templates/connect_account_restricted.ex
+#: lib/tymeslot/emails/templates/refund_failed.ex
 #, elixir-autogen, elixir-format
 msgid "Action required"
 msgstr "Ação necessária"
 
 #: lib/tymeslot/emails/templates/charge_dispute_opened.ex
+#: lib/tymeslot/emails/templates/refund_failed.ex
 #, elixir-autogen, elixir-format
 msgid "Attendee email:"
 msgstr "E-mail do participante:"
 
 #: lib/tymeslot/emails/templates/charge_dispute_opened.ex
+#: lib/tymeslot/emails/templates/refund_failed.ex
 #, elixir-autogen, elixir-format
 msgid "Attendee:"
 msgstr "Participante:"
@@ -83,6 +86,7 @@ msgid "If the dispute is closed in your favour, the booking will reconcile autom
 msgstr "Se a contestação for encerrada a seu favor, o agendamento será conciliado automaticamente. Se for perdida, o agendamento será marcado como reembolsado."
 
 #: lib/tymeslot/emails/templates/charge_dispute_opened.ex
+#: lib/tymeslot/emails/templates/refund_failed.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting:"
 msgstr "Reunião:"
@@ -212,3 +216,90 @@ msgstr "não"
 #, elixir-autogen, elixir-format
 msgid "yes"
 msgstr "sim"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "%{amount} is still to be refunded"
+msgstr "Ainda falta reembolsar %{amount}"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Amount to refund:"
+msgstr "Valor a reembolsar:"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Open payments"
+msgstr "Abrir pagamentos"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "REFUND DETAILS:"
+msgstr "DETALHES DO REEMBOLSO:"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Refund details"
+msgstr "Detalhes do reembolso"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "The refund was not made"
+msgstr "O reembolso não foi feito"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "WHAT TO DO:"
+msgstr "O QUE FAZER:"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "What to do"
+msgstr "O que fazer"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Check the payment in your Stripe dashboard. The money is still yours to return: refund the attendee from your payments in Tymeslot or from Stripe, or let them know what happens next."
+msgstr "Verifique o pagamento no seu painel do Stripe. A devolução do dinheiro continua com você: faça o reembolso em pagamentos no Tymeslot ou no Stripe, ou explique ao participante o que acontece a seguir."
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "REFUND NOT MADE"
+msgstr "REEMBOLSO NÃO FEITO"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Refund not made"
+msgstr "Reembolso não feito"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Refund of %{amount} to %{attendee} not made"
+msgstr "Reembolso de %{amount} para %{attendee} não foi feito"
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe declined or could not complete a refund."
+msgstr "O Stripe recusou ou não conseguiu concluir um reembolso."
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe declined or could not complete the refund of %{amount} to %{attendee} for their booking."
+msgstr "O Stripe recusou ou não conseguiu concluir o reembolso de %{amount} para %{attendee} referente ao agendamento."
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "You cancelled sessions of a series, but Stripe declined or could not complete the refund of %{amount} to %{attendee}. The sessions stay cancelled."
+msgstr "Você cancelou sessões de uma série, mas o Stripe recusou ou não conseguiu concluir o reembolso de %{amount} para %{attendee}. As sessões continuam canceladas."
+
+#: lib/tymeslot/emails/templates/refund_failed.ex
+#, elixir-autogen, elixir-format
+msgid "the attendee"
+msgstr "o participante"
+
+#: lib/tymeslot/emails/templates/appointment_cancellation/refund_notice.ex
+#, elixir-autogen, elixir-format
+msgid "%{count} paid participant is disputing the payment, so the card network holds that money for now. If it comes back to you when the dispute closes, you can refund it under Payments in your dashboard."
+msgid_plural "%{count} paid participants are disputing their payments, so the card network holds that money for now. If any of it comes back to you when a dispute closes, you can refund it under Payments in your dashboard."
+msgstr[0] "%{count} participante que pagou está contestando o pagamento, por isso a bandeira do cartão retém esse valor por enquanto. Se ele voltar para você quando a contestação for encerrada, você pode fazer o reembolso em Pagamentos, no seu painel."
+msgstr[1] "%{count} participantes que pagaram estão contestando os pagamentos, por isso a bandeira do cartão retém esse valor por enquanto. Se parte desse valor voltar para você quando uma contestação for encerrada, você pode fazer o reembolso em Pagamentos, no seu painel."

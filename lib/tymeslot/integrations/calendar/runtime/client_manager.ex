@@ -20,9 +20,10 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   alias Tymeslot.Integrations.Calendar.AvailabilityView
   alias Tymeslot.Integrations.Calendar.BookingEligibility
   alias Tymeslot.Integrations.Calendar.CalDAV.HostAddresses
-  alias Tymeslot.Integrations.Calendar.Management
+  alias Tymeslot.Integrations.Calendar.IntegrationLookup
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Integrations.Calendar.Providers.ProviderAdapter
+  alias Tymeslot.Integrations.Calendar.Providers.ProviderRegistry
   alias Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver
   alias Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver
   alias Tymeslot.Meetings.MeetingSchema
@@ -122,6 +123,10 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   @doc """
   Gets the calendar client for creating bookings from a Meeting,
   MeetingType, or bare user id context.
+
+  A meeting whose integration no longer lists the calendar it was booked
+  into gets `{:error, :booking_calendar_unavailable}`, as in
+  `resolve_client/1`, rather than its integration's default calendar.
   """
   @spec booking_client(
           user_id()
@@ -130,8 +135,18 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
           | MeetingTypeSchema.t()
           | nil
         ) ::
-          client() | nil
-  def booking_client(context \\ nil) do
+          client() | nil | {:error, :booking_calendar_unavailable}
+  def booking_client(context \\ nil)
+
+  def booking_client(%MeetingSchema{calendar_integration_id: integration_id} = meeting)
+      when is_integer(integration_id) do
+    case BookingIntegrationResolver.resolve(meeting) do
+      %{id: ^integration_id} = integration -> in_recorded_calendar(integration, meeting)
+      integration -> create_booking_client_from_integration(integration)
+    end
+  end
+
+  def booking_client(context) do
     context
     |> BookingIntegrationResolver.resolve()
     |> create_booking_client_from_integration()
@@ -139,10 +154,13 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
 
   @doc """
   Returns the integration id and calendar path that will be used for
-  creating bookings, given a Meeting, MeetingType, or user id.
+  creating bookings, given a Meeting, MeetingType, or user id. The path is
+  nil when the integration names no booking calendar of its own (a Google
+  integration without a calendar list), and the provider then writes to its
+  default calendar.
   """
   @spec get_booking_integration_info(user_id() | MeetingSchema.t() | MeetingTypeSchema.t()) ::
-          {:ok, %{integration_id: integration_id(), calendar_path: String.t()}}
+          {:ok, %{integration_id: integration_id(), calendar_path: String.t() | nil}}
           | {:error, atom()}
   def get_booking_integration_info(%MeetingSchema{} = meeting) do
     case BookingIntegrationResolver.resolve(meeting) do
@@ -197,7 +215,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   """
   @spec get_client_by_integration_id(integration_id(), user_id()) :: client() | nil
   def get_client_by_integration_id(integration_id, user_id) do
-    case Management.fetch_integration_for_user(integration_id, user_id) do
+    case IntegrationLookup.fetch_integration_for_user(integration_id, user_id) do
       {:error, :not_found} ->
         nil
 
@@ -208,14 +226,18 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
 
   @doc """
   Resolves a calendar client from various context types.
+
+  A meeting is resolved to the calendar it was booked into, and
+  `{:error, :booking_calendar_unavailable}` when its integration no longer
+  lists that calendar and cannot address its event elsewhere.
   """
   @spec resolve_client(user_id() | MeetingSchema.t() | {integration_id(), user_id()} | nil) ::
-          client() | nil
+          client() | nil | {:error, :booking_calendar_unavailable}
   def resolve_client(context) do
     case context do
-      %MeetingSchema{calendar_integration_id: integration_id, organizer_user_id: user_id}
+      %MeetingSchema{calendar_integration_id: integration_id} = meeting
       when is_integer(integration_id) ->
-        get_client_by_integration_id(integration_id, user_id)
+        meeting_client(meeting)
 
       %MeetingSchema{organizer_user_id: user_id} when is_integer(user_id) ->
         client(user_id)
@@ -233,6 +255,51 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
 
   # --- Private Implementation ---
 
+  # A meeting's event is rescheduled and cancelled in the calendar it was
+  # booked into, which need not be its integration's default booking
+  # calendar: addressed in the default one, an Outlook update or delete
+  # misses the event. A meeting that recorded no calendar keeps the default.
+  #
+  # A recorded calendar the integration no longer lists (gone from a
+  # rediscovery, such as a withdrawn delegation) builds no CalDAV client, and
+  # the default one is no stand-in for it: a CalDAV event is addressed by its
+  # uid under its collection, so in the default calendar a delete finds
+  # nothing and counts as done, and an update misses the event or writes a
+  # copy of it there. The write fails with `:booking_calendar_unavailable` instead, which
+  # `Tymeslot.Meetings.CalendarEventSync` reports to the owner. Every other
+  # provider builds a client for any calendar id, so never reaches it.
+  defp meeting_client(%MeetingSchema{calendar_integration_id: integration_id} = meeting) do
+    case IntegrationLookup.fetch_integration_for_user(integration_id, meeting.organizer_user_id) do
+      {:error, :not_found} ->
+        nil
+
+      {:ok, integration} ->
+        in_recorded_calendar(integration, meeting)
+    end
+  end
+
+  defp in_recorded_calendar(integration, %MeetingSchema{calendar_path: path} = meeting)
+       when is_binary(path) do
+    case integration
+         |> BookingIntegrationResolver.booking_into(path)
+         |> booking_client_for_integration() do
+      nil ->
+        Logger.warning("Recorded booking calendar unavailable; leaving its event untouched",
+          meeting_id: meeting.id,
+          integration_id: integration.id,
+          provider: integration.provider
+        )
+
+        {:error, :booking_calendar_unavailable}
+
+      client ->
+        client
+    end
+  end
+
+  defp in_recorded_calendar(integration, _meeting),
+    do: booking_client_for_integration(integration)
+
   # The calendar a meeting or meeting type recorded belongs to the integration
   # it recorded. Once resolution has fallen through to another integration,
   # that calendar id names nothing there, so the fallback's own booking
@@ -247,7 +314,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   defp create_clients_from_integration(integration, keep?) do
     with {:ok, provider} <- ProviderConfig.parse_known(integration.provider),
          provider_module when is_atom(provider_module) and provider_module != nil <-
-           ProviderConfig.get_provider_module(provider),
+           ProviderRegistry.get_provider_module(provider),
          true <- callback_exported?(provider_module, :build_client_configs, 1) do
       # Optional callback resolved at runtime via the guard above; apply/3
       # keeps the static type checker from flagging providers that omit it.
@@ -299,7 +366,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   defp booking_client_for_integration(integration) do
     with {:ok, provider} <- ProviderConfig.parse_known(integration.provider),
          provider_module when is_atom(provider_module) and provider_module != nil <-
-           ProviderConfig.get_provider_module(provider),
+           ProviderRegistry.get_provider_module(provider),
          true <- callback_exported?(provider_module, :build_booking_client_config, 1),
          # credo:disable-for-next-line Credo.Check.Refactor.Apply
          %{} = config <- apply(provider_module, :build_booking_client_config, [integration]),
@@ -350,7 +417,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.ClientManager do
   defp fetch_active_integrations(nil), do: {:error, :user_id_required}
 
   defp fetch_active_integrations(user_id) do
-    case Management.partition_active_calendar_integrations(user_id) do
+    case IntegrationLookup.partition_active_calendar_integrations(user_id) do
       {[], []} -> :not_found
       {integrations, unreadable} -> {:ok, integrations, unreadable}
     end

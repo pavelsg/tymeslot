@@ -168,7 +168,7 @@ defmodule Tymeslot.Media.ImageMetadata do
   defp decode_bytes(bytes, extension) do
     # The image header alone leaves pixels unevaluated. avg/1 walks each
     # pixel without allocating a second image-sized output buffer.
-    with {:ok, image} <- open_binary(bytes, extension, fail_on: :error),
+    with {:ok, image} <- open_binary(bytes, extension, "fail-on": :VIPS_FAIL_ON_ERROR),
          {:ok, _mean} <- Operation.avg(image) do
       {:ok, extension}
     else
@@ -218,8 +218,10 @@ defmodule Tymeslot.Media.ImageMetadata do
     with {:ok, binary} <- read(path), do: open_binary(binary, extension)
   end
 
+  # `n: -1` loads every frame of an animation; loaders of still formats
+  # ignore it.
   defp open_binary(binary, extension, opts \\ []) do
-    case Image.from_binary(binary, [{:pages, :all} | opts]) do
+    case VipsImage.new_from_buffer(binary, [n: -1] ++ opts) do
       {:ok, image} -> check_size(image, max_pixels(binary, extension))
       {:error, _reason} -> {:error, :invalid_image_format}
     end
@@ -248,14 +250,19 @@ defmodule Tymeslot.Media.ImageMetadata do
   end
 
   defp upright(image) do
-    if Image.pages(image) > 1 do
+    if animated?(image) do
       {:ok, image}
     else
-      case Image.autorotate(image) do
+      case Operation.autorot(image) do
         {:ok, {rotated, _flags}} -> {:ok, rotated}
         {:error, _reason} -> {:error, :invalid_image_format}
       end
     end
+  end
+
+  # Loaders of still formats set no `n-pages` field.
+  defp animated?(image) do
+    match?({:ok, pages} when pages > 1, VipsImage.header_value(image, "n-pages"))
   end
 
   defp encode(image, extension, options) do

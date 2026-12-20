@@ -47,39 +47,20 @@ msgid "Attendee Email"
 msgstr "E-mail du participant"
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
+#: lib/tymeslot_web/components/dashboard/meetings/series_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Cancel"
 msgstr "Annuler"
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Cancel Meeting"
-msgstr "Annuler la réunion"
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Cancel without refund."
-msgstr "Annuler sans remboursement."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_status_badge.ex
 #, elixir-autogen, elixir-format
 msgid "Cancelled"
 msgstr "Annulée"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Cancelling..."
-msgstr "Annulation..."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_status_badge.ex
 #, elixir-autogen, elixir-format
 msgid "Completed"
 msgstr "Terminée"
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Confirm cancellation"
-msgstr "Confirmer l’annulation"
 
 #: lib/tymeslot_web/components/dashboard/meetings/reschedule_request_modal.ex
 #, elixir-autogen, elixir-format
@@ -96,16 +77,6 @@ msgstr "Date et heure"
 msgid "Dismiss"
 msgstr "Ignorer"
 
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Enter a valid partial refund amount."
-msgstr "Saisissez un montant de remboursement partiel valide."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Failed to cancel meeting. Please try again."
-msgstr "Échec de l’annulation de la réunion. Veuillez réessayer."
-
 #: lib/tymeslot_web/live/dashboard/bookings_management_component.ex
 #, elixir-autogen, elixir-format
 msgid "Failed to load meetings"
@@ -120,21 +91,6 @@ msgstr "Échec du chargement de réunions supplémentaires"
 #, elixir-autogen, elixir-format
 msgid "Failed to send reschedule request. Please try again."
 msgstr "Échec de l’envoi de la demande de report. Veuillez réessayer."
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Full refund."
-msgstr "Remboursement intégral."
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "I understand the attendee will not receive a refund."
-msgstr "Je comprends que le participant ne recevra aucun remboursement."
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Keep Meeting"
-msgstr "Conserver la réunion"
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
@@ -151,21 +107,6 @@ msgstr "Chargement..."
 msgid "Meeting Notes"
 msgstr "Notes de réunion"
 
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting cancelled and refund issued."
-msgstr "Réunion annulée et remboursement effectué."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting cancelled but refund could not be issued. Please issue the refund manually from your Stripe dashboard."
-msgstr "Réunion annulée, mais le remboursement n’a pas pu être effectué. Veuillez effectuer le remboursement manuellement depuis votre tableau de bord Stripe."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting cancelled successfully"
-msgstr "Réunion annulée avec succès"
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
 msgid "No cancelled meetings"
@@ -181,37 +122,13 @@ msgstr "Aucune réunion passée"
 msgid "No upcoming meetings"
 msgstr "Aucune réunion à venir"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Partial amount"
-msgstr "Montant partiel"
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Partial refund."
-msgstr "Remboursement partiel."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Processing..."
 msgstr "Traitement..."
 
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Refund amount exceeds the remaining refundable balance."
-msgstr "Le montant du remboursement dépasse le solde remboursable restant."
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Refund only part of the booking amount."
-msgstr "Ne rembourser qu’une partie du montant de la réservation."
-
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Refunds the remaining balance (%{amount})."
-msgstr "Rembourse le solde restant (%{amount})."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
+#: lib/tymeslot_web/components/dashboard/meetings/series_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Reschedule"
 msgstr "Reporter"
@@ -246,11 +163,6 @@ msgstr "Envoyer une demande de report"
 msgid "Sending..."
 msgstr "Envoi en cours..."
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "The attendee keeps no money. Use only if the attendee already agreed."
-msgstr "Le participant ne récupère aucune somme. À utiliser uniquement s’il a déjà donné son accord."
-
 #: lib/tymeslot_web/components/dashboard/meetings/reschedule_request_modal.ex
 #, elixir-autogen, elixir-format
 msgid "The current meeting will be cancelled immediately"
@@ -261,25 +173,16 @@ msgstr "La réunion actuelle sera annulée immédiatement"
 msgid "They can choose a new time from your availability"
 msgstr "Le participant pourra choisir un nouveau créneau parmi vos disponibilités"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "This action cannot be undone. The attendee will be notified of the cancellation."
-msgstr "Cette action est irréversible. Le participant sera informé de l’annulation."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
 msgid "This meeting's event was deleted from your external calendar."
 msgstr "L’événement de cette réunion a été supprimé de votre calendrier externe."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
+#: lib/tymeslot_web/live/dashboard/calendar/booking_preview.ex
 #, elixir-autogen, elixir-format
 msgid "This meeting's event was rescheduled in your external calendar."
 msgstr "L’événement de cette réunion a été reporté dans votre calendrier externe."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "Tick the acknowledgement to cancel without refunding the attendee."
-msgstr "Cochez la case de confirmation pour annuler sans rembourser le participant."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
@@ -311,11 +214,6 @@ msgstr "Vous recevrez tous les deux une confirmation dès qu’un nouveau créne
 msgid "Your upcoming appointments will appear here automatically."
 msgstr "Vos prochains rendez-vous s’afficheront ici automatiquement."
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Are you sure you want to cancel the meeting with %{name} scheduled for %{when}?"
-msgstr "Voulez-vous vraiment annuler la réunion avec %{name} prévue pour %{when} ?"
-
 #: lib/tymeslot_web/components/dashboard/meetings/reschedule_request_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Send a reschedule request to %{name}?"
@@ -328,11 +226,6 @@ msgid_plural "%{duration} minutes"
 msgstr[0] "%{duration} minute"
 msgstr[1] "%{duration} minutes"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "This booking was paid. Choose how to handle the refund - the attendee always receives the full amount you refund."
-msgstr "Cette réservation a été payée. Choisissez comment gérer le remboursement : le participant reçoit toujours l’intégralité du montant que vous remboursez."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Approve"
@@ -343,15 +236,15 @@ msgstr "Accepter"
 msgid "Awaiting your approval"
 msgstr "En attente de votre accord"
 
-#: lib/tymeslot_web/live/dashboard/bookings_management_component.ex
+#: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Booking confirmed. The invitee has been told."
-msgstr "Réservation confirmée. L'invité a été prévenu."
+msgstr "Réservation confirmée. L’invité a été prévenu."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
 msgid "Booking requests you haven't answered yet will appear here."
-msgstr "Les demandes de réservation auxquelles vous n'avez pas encore répondu apparaîtront ici."
+msgstr "Les demandes de réservation auxquelles vous n’avez pas encore répondu apparaîtront ici."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
 #, elixir-autogen, elixir-format
@@ -388,7 +281,7 @@ msgstr "Rien en attente"
 msgid "Reason (optional)"
 msgstr "Motif (facultatif)"
 
-#: lib/tymeslot_web/live/dashboard/bookings_management_component.ex
+#: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Request declined. The slot is free again."
 msgstr "Demande refusée. Le créneau est de nouveau libre."
@@ -401,22 +294,22 @@ msgstr "Demandes"
 #: lib/tymeslot_web/components/dashboard/meetings/decline_request_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Shared with %{name} in the email they receive."
-msgstr "Communiqué à %{name} dans l'e-mail qu'il ou elle reçoit."
+msgstr "Communiqué à %{name} dans l’e-mail qu’il ou elle reçoit."
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "That meeting's start time has already passed."
-msgstr "L'heure de début de cette réunion est déjà passée."
+msgstr "L’heure de début de cette réunion est déjà passée."
 
-#: lib/tymeslot_web/live/dashboard/bookings_management_component.ex
+#: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "That request could not be approved."
-msgstr "Cette demande n'a pas pu être acceptée."
+msgstr "Cette demande n’a pas pu être acceptée."
 
-#: lib/tymeslot_web/live/dashboard/bookings_management_component.ex
+#: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "That request could not be declined."
-msgstr "Cette demande n'a pas pu être refusée."
+msgstr "Cette demande n’a pas pu être refusée."
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
@@ -431,7 +324,7 @@ msgstr "Cette demande avait déjà reçu une réponse."
 #: lib/tymeslot_web/components/dashboard/meetings/decline_request_modal.ex
 #, elixir-autogen, elixir-format
 msgid "The slot is released immediately and %{name} is told it wasn't confirmed."
-msgstr "Le créneau est libéré immédiatement et %{name} est informé qu'il n'a pas été confirmé."
+msgstr "Le créneau est libéré immédiatement et %{name} est informé qu’il n’a pas été confirmé."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_status_badge.ex
 #, elixir-autogen, elixir-format
@@ -446,7 +339,7 @@ msgstr "En attente de paiement"
 #: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
 msgid "That request could not be answered."
-msgstr "Cette demande n'a pas pu recevoir de réponse."
+msgstr "Cette demande n’a pas pu recevoir de réponse."
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/request_actions.ex
 #, elixir-autogen, elixir-format
@@ -482,7 +375,7 @@ msgstr "Saisissez au moins une adresse e-mail."
 #: lib/tymeslot_web/components/dashboard/meetings/add_guests_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Everyone you add receives the invitation with the calendar file, and can accept or decline. The guests already invited hear nothing."
-msgstr "Toute personne ajoutée reçoit l'invitation avec le fichier de calendrier et peut accepter ou décliner. Les invités déjà présents ne reçoivent rien."
+msgstr "Toute personne ajoutée reçoit l’invitation avec le fichier de calendrier et peut accepter ou décliner. Les invités déjà présents ne reçoivent rien."
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/guest_actions.ex
 #, elixir-autogen, elixir-format
@@ -501,7 +394,7 @@ msgstr[1] "Place pour %{count} invités de plus."
 #: lib/tymeslot_web/components/dashboard/meetings/add_guests_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Send invitation"
-msgstr "Envoyer l'invitation"
+msgstr "Envoyer l’invitation"
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/guest_actions.ex
 #, elixir-autogen, elixir-format
@@ -516,7 +409,7 @@ msgstr "Ces adresses sont déjà invitées ou ne sont pas valides."
 #: lib/tymeslot_web/live/dashboard/bookings_management/guest_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Those guests could not be added."
-msgstr "Ces invités n'ont pas pu être ajoutés."
+msgstr "Ces invités n’ont pas pu être ajoutés."
 
 #: lib/tymeslot_web/components/dashboard/meetings/add_guests_modal.ex
 #, elixir-autogen, elixir-format
@@ -531,7 +424,7 @@ msgstr "Retirer %{email}"
 #: lib/tymeslot_web/live/dashboard/bookings_management/guest_actions.ex
 #, elixir-autogen, elixir-format
 msgid "Guests can no longer be added to this meeting: it has started, been cancelled, or is being rescheduled."
-msgstr "Il n'est plus possible d'ajouter des invités à cette réunion : elle a déjà commencé, a été annulée ou est en cours de report."
+msgstr "Il n’est plus possible d’ajouter des invités à cette réunion : elle a déjà commencé, a été annulée ou est en cours de report."
 
 #: lib/tymeslot_web/components/dashboard/meetings/reminders_section.ex
 #, elixir-autogen, elixir-format
@@ -651,13 +544,6 @@ msgstr "Réservation de groupe"
 msgid "Participants"
 msgstr "Participants"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Are you sure you want to cancel this group meeting with %{count} participant scheduled for %{when}?"
-msgid_plural "Are you sure you want to cancel this group meeting with %{count} participants scheduled for %{when}?"
-msgstr[0] "Voulez-vous vraiment annuler cette réunion de groupe avec %{count} participant prévue le %{when} ?"
-msgstr[1] "Voulez-vous vraiment annuler cette réunion de groupe avec %{count} participants prévue le %{when} ?"
-
 #: lib/tymeslot_web/components/dashboard/meetings/reschedule_request_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Each participant will receive an email explaining you need to reschedule"
@@ -677,11 +563,6 @@ msgid_plural "Send a reschedule request to the %{count} participants of this gro
 msgstr[0] "Envoyer une demande de report au %{count} participant de cette réunion de groupe ?"
 msgstr[1] "Envoyer une demande de report aux %{count} participants de cette réunion de groupe ?"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "This action cannot be undone. Every participant will be notified of the cancellation."
-msgstr "Cette action est irréversible. Chaque participant sera informé de l'annulation."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
 msgid "%{count} person was booked"
@@ -699,11 +580,6 @@ msgstr "Toutes les places ont été libérées"
 msgid "Left this slot"
 msgstr "A quitté ce créneau"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Cancel meeting"
-msgstr "Annuler la réunion"
-
 #: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Currently: %{date}, %{time}"
@@ -717,7 +593,7 @@ msgstr "Saisissez la nouvelle date et heure."
 #: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
 #, elixir-autogen, elixir-format
 msgid "It was arranged by a poll, so you choose its new time. Everyone invited is sent the new time with an updated calendar entry and asked again whether they can come."
-msgstr "Elle a été fixée par un sondage, c'est donc vous qui choisissez le nouvel horaire. Toutes les personnes invitées reçoivent le nouvel horaire avec une entrée de calendrier mise à jour et sont de nouveau invitées à confirmer leur présence."
+msgstr "Elle a été fixée par un sondage, c’est donc vous qui choisissez le nouvel horaire. Toutes les personnes invitées reçoivent le nouvel horaire avec une entrée de calendrier mise à jour et sont de nouveau invitées à confirmer leur présence."
 
 #: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
 #, elixir-autogen, elixir-format
@@ -749,25 +625,10 @@ msgstr "Impossible de déplacer la réunion. Veuillez réessayer."
 msgid "The new time must be in the future."
 msgstr "Le nouvel horaire doit être dans le futur."
 
-#: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
-#, elixir-autogen, elixir-format
-msgid "You already have a meeting at that time."
-msgstr "Vous avez déjà une réunion à cet horaire."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
 msgid "Poll"
 msgstr "Sondage"
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "This booking was already cancelled, so no refund was issued."
-msgstr "Cette réservation a déjà été annulée, aucun remboursement n'a donc été effectué."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/cancellation.ex
-#, elixir-autogen, elixir-format
-msgid "This booking was already cancelled."
-msgstr "Cette réservation a déjà été annulée."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
@@ -782,7 +643,7 @@ msgstr "Une seule réservation est affichée."
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
 msgid "This booking isn't available."
-msgstr "Cette réservation n'est pas disponible."
+msgstr "Cette réservation n’est pas disponible."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_list_components.ex
 #, elixir-autogen, elixir-format
@@ -813,6 +674,7 @@ msgid "Move booking"
 msgstr "Déplacer la réservation"
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
+#: lib/tymeslot_web/live/dashboard/calendar/booking_preview.ex
 #, elixir-autogen, elixir-format
 msgid "Move booking to %{time}"
 msgstr "Déplacer la réservation vers %{time}"
@@ -844,18 +706,13 @@ msgstr "La réunion a de nouveau été déplacée dans votre calendrier. Vérifi
 
 #: lib/tymeslot_web/live/dashboard/bookings_management/calendar_move.ex
 #, elixir-autogen, elixir-format
-msgid "Tymeslot could not move this booking. Another booking already starts at that time."
-msgstr "Tymeslot n’a pas pu déplacer cette réservation. Une autre réservation commence déjà à cet horaire."
-
-#: lib/tymeslot_web/live/dashboard/bookings_management/calendar_move.ex
-#, elixir-autogen, elixir-format
 msgid "Tymeslot could not move this booking. Please try again."
 msgstr "Tymeslot n’a pas pu déplacer cette réservation. Veuillez réessayer."
 
 #: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
 #, elixir-autogen, elixir-format
 msgid "This time falls within your time off. Change or remove the time off to move the meeting there."
-msgstr "Cet horaire tombe pendant votre absence. Modifiez ou retirez l'absence pour y déplacer la réunion."
+msgstr "Cet horaire tombe pendant votre absence. Modifiez ou retirez l’absence pour y déplacer la réunion."
 
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
@@ -897,11 +754,6 @@ msgstr "via %{page}"
 msgid "Location"
 msgstr "Lieu"
 
-#: lib/tymeslot_web/components/dashboard/meetings/cancel_meeting_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Are you sure you want to cancel “%{title}” scheduled for %{when}? Every guest is told."
-msgstr "Voulez-vous vraiment annuler « %{title} » prévue pour %{when} ? Tous les invités seront prévenus."
-
 #: lib/tymeslot_web/components/dashboard/meetings/meeting_card.ex
 #, elixir-autogen, elixir-format
 msgid "Managed by you"
@@ -916,3 +768,36 @@ msgstr "En personne"
 #, elixir-autogen, elixir-format
 msgid "Phone call"
 msgstr "Appel téléphonique"
+
+#: lib/tymeslot_web/components/dashboard/meetings/host_move_modal.ex
+#: lib/tymeslot_web/live/dashboard/bookings_management/calendar_move.ex
+#, elixir-autogen, elixir-format
+msgid "This time is no longer available. Please choose another time."
+msgstr "Ce créneau n’est plus disponible. Veuillez choisir un autre horaire."
+
+#: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
+#, elixir-autogen, elixir-format
+msgid "Waiting for %{name} to pick a new time"
+msgstr "En attente que %{name} choisisse un nouvel horaire"
+
+#: lib/tymeslot_web/components/dashboard/meetings/meeting_actions.ex
+#, elixir-autogen, elixir-format
+msgid "Waiting for the participants to pick a new time"
+msgstr "En attente que les participants choisissent un nouvel horaire"
+
+#: lib/tymeslot_web/components/dashboard/meetings/participant_payment_pill.ex
+#, elixir-autogen, elixir-format
+msgid "%{amount} paid"
+msgstr "Payé : %{amount}"
+
+#: lib/tymeslot_web/components/dashboard/meetings/participant_payment_pill.ex
+#, elixir-autogen, elixir-format
+msgid "%{amount} paid · %{count} seat"
+msgid_plural "%{amount} paid · %{count} seats"
+msgstr[0] "Payé : %{amount} · %{count} place"
+msgstr[1] "Payé : %{amount} · %{count} places"
+
+#: lib/tymeslot_web/components/dashboard/meetings/participant_payment_pill.ex
+#, elixir-autogen, elixir-format
+msgid "%{amount} refunded"
+msgstr "Remboursé : %{amount}"

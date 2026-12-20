@@ -34,7 +34,15 @@ defmodule Tymeslot.Meetings.SeatViewTest do
       view = SeatView.at_event(meeting, seat)
 
       assert %MeetingSchema{attendee_name: "Ada", attendee_email: "ada@example.com"} = view
-      assert view.seat == %{participant_id: seat.id, seats_taken: 2, previous: nil}
+
+      assert view.seat == %{
+               participant_id: seat.id,
+               seats_taken: 2,
+               previous: nil,
+               series_id: nil,
+               series_position: nil
+             }
+
       assert SeatView.participant_id(view) == seat.id
       assert SeatView.seats_taken(view) == 2
     end
@@ -65,7 +73,14 @@ defmodule Tymeslot.Meetings.SeatViewTest do
          %{meeting: meeting, seat: seat} do
       assert {:ok, view} = SeatView.load(meeting, seat.id, 7)
       assert view.attendee_email == "ada@example.com"
-      assert view.seat == %{participant_id: seat.id, seats_taken: 7, previous: nil}
+
+      assert view.seat == %{
+               participant_id: seat.id,
+               seats_taken: 7,
+               previous: nil,
+               series_id: nil,
+               series_position: nil
+             }
     end
 
     test "carries the seat a move replaced, as the event recorded it",
@@ -90,6 +105,25 @@ defmodule Tymeslot.Meetings.SeatViewTest do
 
       assert {:error, :not_found} = SeatView.load(meeting, elsewhere.id, nil)
       assert {:error, :not_found} = SeatView.load(meeting, UUID.generate(), nil)
+    end
+  end
+
+  describe "for_participant/1" do
+    test "is the seat on whichever meeting it sits", %{seat: seat} do
+      elsewhere = insert(:group_meeting, capacity: 4)
+      moved = insert(:participant, meeting: elsewhere, name: "Cy", email: "cy@example.com")
+
+      assert {:ok, %MeetingSchema{id: meeting_id, attendee_email: "cy@example.com"} = view} =
+               SeatView.for_participant(moved.id)
+
+      assert meeting_id == elsewhere.id
+      assert view.seat.participant_id == moved.id
+      assert view.seat.seats_taken == 1
+      assert {:ok, %{attendee_email: "ada@example.com"}} = SeatView.for_participant(seat.id)
+    end
+
+    test "refuses a participant that does not exist" do
+      assert {:error, :not_found} = SeatView.for_participant(UUID.generate())
     end
   end
 

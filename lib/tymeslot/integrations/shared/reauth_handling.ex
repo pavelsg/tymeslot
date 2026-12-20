@@ -2,7 +2,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   @moduledoc """
   Shared handler for the paths that end in "the user has to reconnect".
 
-  The original caller was the "credentials no longer decrypt" path: when a
+  One use is the "credentials no longer decrypt" path: when a
   query module returns `{:error, :requires_reencryption, integration}`, callers
   delegate here to log a warning, flag the integration for reauthentication,
   and return a normalised result. Permanent OAuth failures (an expired or
@@ -10,24 +10,22 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   side-effects but not the same diagnosis, so the reason is carried explicitly
   as a `t:cause/0`.
 
-  Two distinct return shapes are available depending on context:
+  `flag/3` and `flag_and_notify/4` return plain results, for callers that
+  want the side-effect and a success/failure signal. Oban jobs translate them
+  into `{:discard, _} | {:error, _}` through `Tymeslot.Workers.ReauthOutcome`.
 
-  - `flag/3` — returns `:ok | {:error, reason}`. Suitable for non-Oban
-    callers (fetch helpers, token refreshers) that just want the side-effect
-    and a simple success/failure signal.
-
-  - Oban workers that need `{:discard, _} | {:error, _}` build that shape
-    themselves on top of `flag/3`, typically via the
-    `Calendar.Management.handle_reauth_required/2` or
-    `Video.handle_reauth_required/2` wrappers.
+  Nothing here may read the calendar or video context: both are built on
+  this module, and the code below them flags through it.
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Emails.EmailScheduler
   alias Tymeslot.Infrastructure.BreakerOutcome
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Integrations.Shared.IntegrationTypes
+  alias Tymeslot.Integrations.Telemetry
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
 
@@ -41,6 +39,9 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   * `:expired_grant` — the OAuth grant has expired or the user revoked it.
   * `:rejected_credentials` — the provider rejected the credentials for some
     other permanent reason (`invalid_client`, `access_denied`, a bare 401).
+  * `:refused_api_key`: the provider's server refused the API key the
+    integration was saved with (`{:invalid_api_key, _}`), which a new key
+    fixes, not a reconnection.
   * `:rejected_subscription_url` — a published calendar feed rejected the
     stored subscription link (401/403), which means it was revoked or
     rotated rather than that any credentials expired.
@@ -49,6 +50,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
           :credentials_undecryptable
           | :expired_grant
           | :rejected_credentials
+          | :refused_api_key
           | :rejected_subscription_url
 
   @default_cause :credentials_undecryptable
@@ -90,6 +92,14 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
         dgettext_noop(
           "dashboard_integrations",
           "The provider rejected the stored credentials for this integration. Please reconnect the integration."
+        )
+    },
+    refused_api_key: %{
+      log: "Integration API key was refused by the provider, flagging for reauth",
+      message:
+        dgettext_noop(
+          "dashboard_integrations",
+          "The server refused the API key. Edit this integration and enter a new API key."
         )
     },
     rejected_subscription_url: %{
@@ -140,7 +150,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   """
   @spec password_rejection_threshold() :: pos_integer()
   def password_rejection_threshold do
-    Application.get_env(
+    AppEnv.get_env(
       :tymeslot,
       :caldav_reauth_after_failed_cycles,
       @default_password_rejection_threshold
@@ -159,16 +169,18 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   Which `t:cause/0` a permanent credential failure describes.
 
   `invalid_grant` and `:token_expired` mean the grant itself is gone: expired,
-  or revoked by the user in their provider account. Anything else the provider
-  refused counts as rejected credentials. The two get different messages
-  because they send the owner to different places.
+  or revoked by the user in their provider account. `{:invalid_api_key, _}` is
+  a refused API key, which the owner replaces in the integration's settings.
+  Anything else the provider refused counts as rejected credentials. Each
+  gets its own message because each sends the owner somewhere different.
 
   A binary reason is matched on whole-word tokens, so the marker has to reach
   this function intact: a caller that replaces the provider's error text with
   its own wording loses the distinction.
   """
-  @spec rejection_cause(term()) :: :expired_grant | :rejected_credentials
+  @spec rejection_cause(term()) :: :expired_grant | :refused_api_key | :rejected_credentials
   def rejection_cause(:token_expired), do: :expired_grant
+  def rejection_cause({:invalid_api_key, _message}), do: :refused_api_key
 
   def rejection_cause(reason) when is_binary(reason) do
     if "invalid_grant" in BreakerOutcome.error_tokens(reason),
@@ -184,7 +196,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   @doc """
   Flags an integration of `kind` for reauthentication with the diagnosis of
   `cause` (a `t:cause/0`, `:credentials_undecryptable` by default), through
-  `flag_and_notify/3`.
+  `flag_and_notify/4`.
 
   Returns `{:error, :not_found}` when the integration's row is gone, and
   `{:error, :notification_failed}` when nothing was flagged because the email
@@ -206,6 +218,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
     with :credentials_undecryptable <- cause_key,
          versions when versions != [] <- absent_key_versions(kind, integration) do
       report_key_missing(integration, log_name, versions)
+      Telemetry.encryption_key_missing(kind, integration.provider)
       {:error, :encryption_key_missing}
     else
       _flaggable -> flag_cause(kind, integration, cause_key, log_name)
@@ -225,7 +238,7 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
       user_id: integration.user_id
     )
 
-    with {:ok, _updated} <- flag_and_notify(kind, integration, message), do: :ok
+    with {:ok, _updated} <- flag_and_notify(kind, integration, message, cause_key), do: :ok
   end
 
   @doc """
@@ -242,27 +255,43 @@ defmodule Tymeslot.Integrations.Shared.ReauthHandling do
   as already flagged, so a flag that committed without its email would leave
   the owner never told; if the job cannot be inserted, the flag is rolled
   back and `{:error, :notification_failed}` returned, for the caller to retry.
+
+  A new flag is counted once it has committed, under the `t:cause/0` the
+  caller diagnosed; a caller that passes none is counted as `:other`.
   """
-  @spec flag_and_notify(IntegrationTypes.kind(), struct(), String.t()) ::
+  @spec flag_and_notify(
+          IntegrationTypes.kind(),
+          struct(),
+          String.t(),
+          Telemetry.reauth_cause()
+        ) ::
           {:ok, struct()} | {:error, :not_found | :notification_failed}
-  def flag_and_notify(kind, integration, message) do
+  def flag_and_notify(kind, integration, message, cause \\ :other) do
     result =
       Repo.transaction(fn ->
         case IntegrationTypes.queries(kind).flag_needs_reauth(integration, message) do
-          {:ok, updated, true} -> notify(kind, updated)
-          {:ok, updated, false} -> updated
+          {:ok, updated, true} -> {notify(kind, updated), :new_flag}
+          {:ok, updated, false} -> {updated, :already_flagged}
           {:error, :not_found} -> Repo.rollback(:not_found)
         end
       end)
 
-    if result == {:error, :not_found} do
-      Logger.warning("Integration to flag for reauth no longer exists",
-        integration_type: IntegrationTypes.log_name(kind),
-        integration_id: integration.id
-      )
-    end
+    case result do
+      {:ok, {updated, flag}} ->
+        if flag == :new_flag, do: Telemetry.reauth_required(kind, updated.provider, cause)
+        {:ok, updated}
 
-    result
+      {:error, :not_found} = gone ->
+        Logger.warning("Integration to flag for reauth no longer exists",
+          integration_type: IntegrationTypes.log_name(kind),
+          integration_id: integration.id
+        )
+
+        gone
+
+      {:error, _reason} = failure ->
+        failure
+    end
   end
 
   # A uniqueness conflict is reported as :ok: an email for this flag is

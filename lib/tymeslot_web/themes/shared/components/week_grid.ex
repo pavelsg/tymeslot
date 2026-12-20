@@ -63,7 +63,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.WeekGrid do
 
   alias Phoenix.LiveView.JS
   alias TymeslotWeb.Components.MeetingUtils
-  alias TymeslotWeb.Live.Scheduling.{CalendarHelpers, CalendarNavigation}
+  alias TymeslotWeb.Live.Scheduling.CalendarNavigation
   alias TymeslotWeb.Themes.Shared.Components.SeatBadge
   alias TymeslotWeb.Themes.Shared.Components.SlotList
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
@@ -248,7 +248,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.WeekGrid do
       disabled={@loading}
       aria-pressed={to_string(@selected)}
     >
-      {LocalizationHelpers.format_time_by_locale(CalendarHelpers.parse_slot_time(@slot.time))}
+      {LocalizationHelpers.format_slot_label(@slot.time)}
       <SeatBadge.seat_badge display={@seat_display} />
     </button>
     """
@@ -295,9 +295,10 @@ defmodule TymeslotWeb.Themes.Shared.Components.WeekGrid do
   defp selected?(selected_date, selected_time, date, slot),
     do: selected_date == date and selected_time == slot
 
-  # No booking window known (no organiser resolved) bounds nothing.
   defp next_disabled?(week_start, timezone, days) when is_integer(days),
     do: CalendarNavigation.next_week_disabled?(week_start, timezone, days)
 
+  # A caller that passes no booking window (the attr defaults to `nil`)
+  # bounds nothing, so the next week is never disabled.
   defp next_disabled?(_week_start, _timezone, _days), do: false
 end

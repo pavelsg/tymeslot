@@ -16,10 +16,12 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
 
   @moduletag :emails
   @moduletag :bookings
+  @moduletag sync: :app_env
 
   alias ErrorTracker.Error
+  alias Tymeslot.Meetings.Approval
   alias Tymeslot.Meetings.ApprovalToken
-  alias Tymeslot.Meetings.MeetingQueries
+  alias Tymeslot.Meetings.MeetingTransitionQueries
   alias Tymeslot.Notifications.EmailHandlers
   alias Tymeslot.Workers.EmailWorker
 
@@ -44,6 +46,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
     do:
       perform_job(EmailWorker, %{
         "action" => "send_booking_request_emails",
+        "relevant_until" => nil,
         "meeting_id" => meeting.id
       })
 
@@ -51,6 +54,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
     do:
       perform_job(EmailWorker, %{
         "action" => "send_booking_request_outcome",
+        "relevant_until" => nil,
         "meeting_id" => meeting.id,
         "variant" => variant
       })
@@ -59,6 +63,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
     do:
       perform_job(EmailWorker, %{
         "action" => "send_booking_approval_nudge",
+        "relevant_until" => nil,
         "meeting_id" => meeting.id
       })
 
@@ -93,15 +98,19 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
       assert {:ok, verified_meeting} = ApprovalToken.verify(token)
       assert verified_meeting.id == meeting.id
 
-      assert urls.approve_url == urls.review_url <> "?intent=approve"
-      assert urls.decline_url == urls.review_url <> "?intent=decline"
+      # Both answers land on the review page; what `?intent=` opens is
+      # asserted where the page is mounted, in `MeetingRequestLiveTest`.
+      assert String.starts_with?(urls.approve_url, urls.review_url <> "?")
+      assert String.starts_with?(urls.decline_url, urls.review_url <> "?")
+      refute urls.approve_url == urls.decline_url
     end
 
-    test "sends nothing once the request has been answered" do
+    test "sends nothing once the request has been answered, an expected end of the job" do
       meeting = held_meeting(%{status: :confirmed})
 
       # No `expect` is set: a call to either send function fails the test.
-      assert {:discard, _reason} = request_job(meeting)
+      assert {:discard, reason} = request_job(meeting)
+      assert EmailHandlers.expected_discard?(reason)
     end
 
     test "discards when the meeting has since been deleted" do
@@ -193,6 +202,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
       assert :ok =
                perform_job(EmailWorker, %{
                  "action" => "send_booking_request_emails",
+                 "relevant_until" => nil,
                  "meeting_id" => meeting.id,
                  "previous_start_time" => DateTime.to_iso8601(previous)
                })
@@ -222,6 +232,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
         assert :ok =
                  perform_job(EmailWorker, %{
                    "action" => "send_booking_request_emails",
+                   "relevant_until" => nil,
                    "meeting_id" => meeting.id,
                    "previous_start_time" => "not a time"
                  })
@@ -291,6 +302,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
         assert :ok =
                  perform_job(EmailWorker, %{
                    "action" => "send_booking_request_emails",
+                   "relevant_until" => nil,
                    "meeting_id" => meeting.id,
                    unquote(flag) => true
                  })
@@ -355,7 +367,7 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
       meeting = held_meeting()
 
       {:ok, _declined} =
-        MeetingQueries.transition_from_awaiting_approval(meeting.id, status: :cancelled)
+        MeetingTransitionQueries.transition_from_awaiting_approval(meeting.id, status: :cancelled)
 
       assert {:discard, _reason} = nudge_job(Repo.reload!(meeting))
     end
@@ -445,17 +457,20 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
       assert :ok = expired_job(meeting)
     end
 
-    test "sends nothing for a request that never was a confirmed booking" do
+    test "sends nothing for a request that never was a confirmed booking, and records it" do
       meeting = held_meeting(%{status: :expired, first_announced_at: nil})
 
-      assert {:discard, _reason} = expired_job(meeting)
+      # Nothing schedules this notice for a booking never confirmed.
+      assert {:discard, reason} = expired_job(meeting)
+      refute EmailHandlers.expected_discard?(reason)
     end
 
     test "sends nothing once the booking is no longer the lapsed request" do
       meeting =
         held_meeting(%{status: :confirmed, first_announced_at: DateTime.utc_now(:second)})
 
-      assert {:discard, _reason} = expired_job(meeting)
+      assert {:discard, reason} = expired_job(meeting)
+      assert EmailHandlers.expected_discard?(reason)
     end
   end
 
@@ -481,13 +496,37 @@ defmodule Tymeslot.Workers.BookingRequestEmailsTest do
       assert :ok = outcome_job(meeting, "expired")
     end
 
+    test "tells the invitee of a request whose deadline fell at its start, once it has started" do
+      # Asked for inside the approval window, the request's deadline is its
+      # start: it expires as the meeting begins, and its email runs after.
+      start = DateTime.add(DateTime.utc_now(:second), -10, :minute)
+
+      meeting =
+        held_meeting(%{
+          start_time: start,
+          end_time: DateTime.add(start, 1, :hour),
+          approval_deadline_at: start
+        })
+
+      {:ok, _expired} = Approval.expire(meeting)
+      [outcome] = all_enqueued(worker: EmailWorker, args: %{"variant" => "expired"})
+
+      expect(Tymeslot.EmailServiceMock, :send_booking_request_outcome, fn :expired, sent ->
+        assert sent.id == meeting.id
+        {:ok, :sent}
+      end)
+
+      assert :ok = perform_job(EmailWorker, outcome.args)
+    end
+
     test "refuses to tell an invitee a confirmed booking was declined" do
       # The status is the authority, not the job's args. A request returned to
       # the gate and then approved between enqueue and execution must not
       # produce a decline email for a meeting that is going ahead.
       meeting = held_meeting(%{status: :confirmed})
 
-      assert {:discard, _reason} = outcome_job(meeting, "declined")
+      assert {:discard, reason} = outcome_job(meeting, "declined")
+      assert EmailHandlers.expected_discard?(reason)
     end
 
     test "refuses to call an expiry a decline" do

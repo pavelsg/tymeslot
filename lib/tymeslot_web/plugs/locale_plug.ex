@@ -2,8 +2,8 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
   @moduledoc """
   Resolves the request locale, applies it to Gettext, and assigns it.
 
-  Sources, highest priority first; `Tymeslot.Locales.resolve/2` takes the
-  first acceptable one:
+  Sources, highest priority first; `Tymeslot.Locales.resolve/3` takes the
+  first one acceptable on the pipeline's surface:
 
   1. Path-derived locale (`:path_locale` assign), set as a route assign by
      routers that serve locale-prefixed URLs (`/de/...`)
@@ -72,10 +72,13 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
     * `:prefer_user_locale` - consult the signed-in user's saved interface
       language (source 2). Off by default, so public booking pages never
       render in the language of whoever happens to be logged in.
-    * `:surface` - which admin-editable fallback ends the chain, `:admin` or
-      `:booking`. Defaults to `:booking`: the plug is mounted on public
-      pipelines as well as the authenticated one, and a public visitor
-      getting the booking fallback is the safe way to be wrong.
+    * `:surface` - `:admin` or `:booking`: which locale tier every source is
+      checked against (`Tymeslot.Locales.acceptable?/2`), and which
+      admin-editable fallback ends the chain. A booking-only locale is never
+      applied, or remembered, on the admin surface. Defaults to `:booking`:
+      the plug is mounted on public pipelines as well as the authenticated
+      one, and a public visitor getting the booking fallback is the safe way
+      to be wrong.
     * `:session` - read and remember the explicit choice in the session
       (source 4). Defaults to `true`; pass `false` on pipelines that do not
       fetch the session, such as pages only ever rendered in a cross-site
@@ -83,26 +86,23 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
 
   ## Input handling
 
-  Every candidate is whitelisted against the supported locale codes by
-  `Tymeslot.Locales.resolve/2`, so nothing reaches Gettext unless it is a
-  known code. Normalisation therefore only has to let legitimate spellings
-  match: trim, lowercase, and reduce a language-region tag to its primary
-  language subtag (`de-AT` becomes `de`); regional locales are out of scope.
-  Raw input is length-capped before any work is done on it.
+  Every candidate is whitelisted against the surface's locale codes by
+  `Tymeslot.Locales.resolve/3`, so nothing reaches Gettext unless it is a
+  known code. Normalisation (`Tymeslot.Locales.normalize/1`) therefore only
+  has to let legitimate spellings match: trim, lowercase, and reduce a
+  language-region tag to its primary language subtag (`de-AT` becomes `de`),
+  unless the pair is itself a registered locale (`pt-PT` becomes `pt_PT`).
+  Raw input is length-capped before any work is done on it, the header's by
+  `TymeslotWeb.Helpers.AcceptLanguage`.
   """
   alias Tymeslot.Locales
   alias Tymeslot.Locales.WeekStart
+  alias TymeslotWeb.Helpers.AcceptLanguage
   import Plug.Conn
   require Logger
 
   @app_session_key :chosen_locale
   @booking_session_key :booking_chosen_locale
-
-  # Generous for any real language tag (BCP 47 tags in the wild stay well
-  # under this); anything longer is rejected before it is normalised.
-  @max_locale_length 35
-  @max_header_length 1000
-  @max_tags_count 20
 
   @spec init(keyword()) :: keyword()
   def init(opts), do: opts
@@ -111,22 +111,28 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
   def call(conn, opts) do
     session? = Keyword.get(opts, :session, true)
     surface = Keyword.get(opts, :surface, :booking)
-    choice = conn.params["locale"] |> normalize_locale() |> Locales.acceptable()
+    choice = conn.params["locale"] |> Locales.normalize() |> Locales.acceptable(surface)
 
     conn =
       if session? and choice,
         do: put_session(conn, session_key(surface), choice),
         else: conn
 
-    path_locale = normalize_locale(conn.assigns[:path_locale])
+    path_locale = Locales.normalize(conn.assigns[:path_locale])
     tags = header_tags(conn)
     picked = choice || remembered_choice(conn, surface, session?)
-    browser = tags |> Enum.map(&normalize_locale/1) |> Enum.filter(&Locales.acceptable?/1)
-    detected = [picked | browser]
-    fallback = surface_default(surface)
 
-    locale = Locales.resolve([path_locale, user_locale(conn, opts) | detected], fallback)
-    ambient_locale = Locales.resolve([path_locale | detected], fallback)
+    browser =
+      tags |> Enum.map(&Locales.normalize/1) |> Enum.filter(&Locales.acceptable?(&1, surface))
+
+    detected = [picked | browser]
+    # The end of the chain: the admin-editable fallback for the surface this
+    # pipeline serves. Reached only when no source above yielded a supported
+    # locale, so setting it never overrides a visitor's actual preference.
+    fallback = Locales.default_locale_for(surface)
+
+    locale = Locales.resolve([path_locale, user_locale(conn, opts) | detected], fallback, surface)
+    ambient_locale = Locales.resolve([path_locale | detected], fallback, surface)
 
     # Global: reaches every Gettext backend in this process, not just Core's.
     Gettext.put_locale(locale)
@@ -171,14 +177,21 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
     )
   end
 
+  @doc """
+  The language the visitor asked for: the one they picked, else their
+  browser's first acceptable one, else `nil`.
+
+  Never the surface's fallback, unlike `:locale` and `:ambient_locale`: a
+  caller storing this must not store the instance's default as if the visitor
+  had asked for it. Takes a conn this plug has run on, or a LiveView socket
+  `TymeslotWeb.Hooks.LocaleHook` has.
+  """
+  @spec detected_locale(Plug.Conn.t() | Phoenix.LiveView.Socket.t()) :: String.t() | nil
+  def detected_locale(%{assigns: assigns}),
+    do: assigns[:locale_choice] || List.first(assigns[:browser_locales] || [])
+
   defp week_start_string(nil), do: nil
   defp week_start_string(week_start), do: Atom.to_string(week_start)
-
-  # The end of the chain: the admin-editable fallback for the surface this
-  # pipeline serves. Reached only when no source above yielded a supported
-  # locale, so setting it never overrides a visitor's actual preference.
-  defp surface_default(:admin), do: Locales.admin_default_locale()
-  defp surface_default(_booking), do: Locales.booking_default_locale()
 
   defp session_key(:admin), do: @app_session_key
   defp session_key(_booking), do: @booking_session_key
@@ -189,7 +202,7 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
   defp user_locale(conn, opts) do
     with true <- Keyword.get(opts, :prefer_user_locale, false),
          %{locale: locale} <- conn.assigns[:current_user] do
-      normalize_locale(locale)
+      Locales.normalize(locale)
     else
       _no_preference -> nil
     end
@@ -200,80 +213,25 @@ defmodule TymeslotWeb.Plugs.LocalePlug do
   defp remembered_choice(_conn, _surface, false), do: nil
 
   defp remembered_choice(conn, :admin, true),
-    do: Locales.acceptable(get_session(conn, @app_session_key))
+    do: Locales.acceptable(get_session(conn, @app_session_key), :admin)
 
   defp remembered_choice(conn, _booking, true) do
-    Locales.acceptable(get_session(conn, @booking_session_key)) ||
-      Locales.acceptable(get_session(conn, @app_session_key))
+    Locales.acceptable(get_session(conn, @booking_session_key), :booking) ||
+      Locales.acceptable(get_session(conn, @app_session_key), :booking)
   end
 
-  # The header's language tags as sent (`en-US`), highest weight first. Ties
-  # keep header order. Over-long tags are dropped here, before anyone reads
-  # them.
   defp header_tags(conn) do
-    case get_req_header(conn, "accept-language") do
-      [header | _rest] -> parse_accept_language(header)
-      [] -> []
+    case AcceptLanguage.tags(conn) do
+      {:ok, tags} ->
+        tags
+
+      {:error, header} ->
+        Logger.warning("Invalid or oversized Accept-Language header",
+          valid_utf8: String.valid?(header),
+          size: byte_size(header)
+        )
+
+        []
     end
   end
-
-  defp parse_accept_language(header) do
-    if byte_size(header) <= @max_header_length and String.valid?(header) do
-      header
-      |> String.split(",")
-      |> Enum.take(@max_tags_count)
-      |> Enum.flat_map(&parse_language_range/1)
-      |> Enum.sort_by(fn {_tag, weight} -> weight end, :desc)
-      |> Enum.map(fn {tag, _weight} -> tag end)
-      |> Enum.filter(&(byte_size(&1) <= @max_locale_length))
-    else
-      Logger.warning("Invalid or oversized Accept-Language header",
-        valid_utf8: String.valid?(header),
-        size: byte_size(header)
-      )
-
-      []
-    end
-  end
-
-  # RFC 9110: `language-range weight`, where
-  # `weight = OWS ";" OWS "q=" qvalue`. A weight of 0 means "not acceptable",
-  # so such a range is dropped rather than ranked last.
-  defp parse_language_range(range) do
-    case range |> String.split(";") |> Enum.map(&String.trim/1) do
-      [tag] -> weighted(tag, 1.0)
-      [tag, weight] -> weighted(tag, parse_qvalue(weight))
-      _malformed -> []
-    end
-  end
-
-  defp weighted(tag, weight) when is_float(weight) and weight > 0.0 and tag != "",
-    do: [{tag, weight}]
-
-  defp weighted(_tag, _weight), do: []
-
-  # The "q" is case-insensitive; the qvalue must lie in 0..1.
-  defp parse_qvalue(<<q, "=", value::binary>>) when q in [?q, ?Q] do
-    case Float.parse(value) do
-      {weight, ""} when weight >= 0.0 and weight <= 1.0 -> weight
-      _invalid -> nil
-    end
-  end
-
-  defp parse_qvalue(_weight), do: nil
-
-  # Reduces a tag to its lowercased primary language subtag (`de-AT` and
-  # `DE_at` both become `de`). Not a validator: `Locales.resolve/2`
-  # whitelists the result against the supported codes.
-  defp normalize_locale(input) when is_binary(input) and byte_size(input) <= @max_locale_length do
-    if String.valid?(input) do
-      input
-      |> String.trim()
-      |> String.downcase()
-      |> String.split(["-", "_"], parts: 2)
-      |> hd()
-    end
-  end
-
-  defp normalize_locale(_input), do: nil
 end

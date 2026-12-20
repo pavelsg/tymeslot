@@ -11,8 +11,8 @@ defmodule TymeslotWeb.Components.AnnouncementModalComponent do
   end) marks **every** announcement seen — not just the current one — so a
   user who waves the modal away is not nagged with the rest on next login.
 
-  Per the gotcha in `CLAUDE.md`, navigation/flash from a LiveComponent does
-  not propagate; the component sends an `{:external_redirect, url}` message to
+  Navigation and flash raised from a LiveComponent do not reach the parent
+  LiveView, so the component sends an `{:external_redirect, url}` message to
   the parent for CTA navigation (the docs live outside the app) rather than
   navigating directly.
   """
@@ -57,7 +57,7 @@ defmodule TymeslotWeb.Components.AnnouncementModalComponent do
       >
         <:header>
           <span class="flex flex-col gap-2">
-            <span class="inline-flex items-center gap-1.5 self-start rounded-full bg-turquoise-600 px-3 py-1 text-token-sm font-bold uppercase tracking-wide text-white shadow-sm">
+            <span class="inline-flex items-center gap-1.5 self-start rounded-full bg-turquoise-700 px-3 py-1 text-token-sm font-bold uppercase tracking-wide text-white shadow-sm">
               <.icon name="hero-sparkles-mini" class="h-4 w-4" />
               {dgettext("onboarding", "New feature")}
             </span>
@@ -97,7 +97,7 @@ defmodule TymeslotWeb.Components.AnnouncementModalComponent do
 
             <span
               :if={@total > 1}
-              class="text-token-xs text-tymeslot-400"
+              class="text-token-xs text-tymeslot-500"
               data-test="step-indicator"
             >
               {dgettext("onboarding", "%{current} / %{total}",

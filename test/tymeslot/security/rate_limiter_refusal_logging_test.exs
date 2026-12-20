@@ -3,28 +3,27 @@ defmodule Tymeslot.Security.RateLimiterRefusalLoggingTest do
   Which limits write a "Rate limit exceeded" warning when they refuse.
 
   Most do. The silent ones are flood caps on machine-to-machine endpoints,
-  limits whose refusal was never logged (form keystrokes, public poll voting,
-  settings edits), the auth limits, whose refusal the auth flows log once
-  as a security event, and the series rule read budget, whose refusal ends
-  the sync run's reads with one line of its own, and the integration OAuth
-  callbacks, whose callers log their own; a second line per refusal
-  would bury the ones worth reading.
+  limits that can refuse one person many times in a row (form keystrokes,
+  reads of a booking page's times, public poll voting, settings edits), and
+  limits whose callers log the refusal themselves: the auth limits, once as a
+  security event, the series rule read budget, with one line for the whole
+  sync run, the integration OAuth callbacks, the per-host booking cap, the
+  per-host cap on abuse reports and the LiveView socket. The scanner probe limit is itself a log throttle. A second line per refusal would bury the ones worth reading.
   """
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :security
 
-  import ExUnit.CaptureLog
-
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Security.RateLimiter.Limits
+  alias Tymeslot.Test.LogCapture
 
   @quiet ~w(
-    analytics_ip analytics_visitor availability_add_break availability_quick_break
-    availability_update_hours calendar_push calendar_webhook freebusy healthcheck
+    altcha_challenge analytics_ip analytics_visitor availability_add_break availability_quick_break
+    availability_update_hours booking_slot_read calendar_push calendar_webhook freebusy healthcheck
     meeting_ics payment_initiation poll_link_request poll_register poll_vote stripe_webhook
-    theme_upload user_smtp_test
+    theme_upload custom_sender_test scanner_probe
     telegram_webhook username_change username_check webhook_form webhook_form_validate
     zoom_deauth
   )a
@@ -41,16 +40,15 @@ defmodule Tymeslot.Security.RateLimiterRefusalLoggingTest do
   # that once.
   @logged_by_sync ~w(series_rule_read)a
 
-  # The integration OAuth callbacks log their refusal themselves.
-  @logged_by_caller ~w(integration_oauth_callback)a
+  # The integration OAuth callbacks log their refusal themselves, the
+  # booking guard and the LiveView socket log theirs as security events, and
+  # the abuse report form raises an admin alert, which is logged.
+  @logged_by_caller ~w(
+    integration_oauth_callback booking_host_page abuse_report_page live_socket_connects live_socket_connect_log
+    live_socket_frames
+  )a
 
   @silent @quiet ++ @audited_by_auth ++ @logged_by_sync ++ @logged_by_caller
-
-  setup do
-    RateLimiter.clear_all()
-    on_exit(&RateLimiter.clear_all/0)
-    :ok
-  end
 
   test "exactly these limits refuse without logging" do
     silent = for {name, entry} <- Limits.all(), entry[:log] == false, do: name
@@ -75,8 +73,10 @@ defmodule Tymeslot.Security.RateLimiterRefusalLoggingTest do
 
     for _i <- 1..smallest_limit(entry), do: :ok = RateLimiter.check(name, key)
 
-    capture_log([level: :warning], fn ->
+    LogCapture.with_capture([level: :warning, scope: :test], fn ->
       assert {:error, :rate_limited, _message} = RateLimiter.check(name, key)
+
+      Enum.map_join(LogCapture.drain(), "\n", &LogCapture.message_text(&1.msg))
     end)
   end
 

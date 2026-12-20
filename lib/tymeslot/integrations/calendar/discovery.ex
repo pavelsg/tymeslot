@@ -12,7 +12,7 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
   (`discover_calendars_for_credentials/5`), and the CalDAV/Radicale
   pre-discovery that resolves what a new integration will sync
   (`maybe_discover_calendars/1`) — funnels through here. CalDAV-family
-  providers are metered and cached under the `:discovery`
+  providers and Exchange are metered and cached under the `:discovery`
   `Tymeslot.Integrations.Shared.ConnectionProbe` bucket; OAuth providers
   (Google, Outlook) are deliberately not, since their discovery is a single
   call to a fixed vendor endpoint rather than a server-side fetch of a
@@ -52,26 +52,49 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
   Discover calendars for an existing integration using provider-specific logic.
   Returns {:ok, calendars} with standardized entries.
 
-  CalDAV-family providers are metered and cached here, charged to the
-  integration's owner — every caller (dashboard "refresh calendar list", the
+  CalDAV-family providers and Exchange are metered and cached here, charged to
+  the integration's owner — every caller (dashboard "refresh calendar list", the
   post-OAuth auto-select) already sits behind the per-user
   `calendar_refresh` rate limit, so this is always a real, resolvable actor.
   OAuth providers dispatch straight to the callback, unmetered (see
   moduledoc).
   """
-  @spec discover_calendars_for_integration(map()) :: {:ok, list()} | {:error, any()}
+  @spec discover_calendars_for_integration(map()) ::
+          {:ok, list()} | {:error, :discovery_unsupported | any()}
   def discover_calendars_for_integration(%{provider: provider} = integration) do
     with {:ok, provider_atom} <- ProviderConfig.parse_known(provider),
          {:ok, provider_module} <- provider_module_for(provider_atom) do
-      if ProviderConfig.caldav_based?(provider_atom) do
-        metered_integration_discovery(provider_atom, provider_module, integration)
-      else
-        provider_module.discover_calendars_for_integration(integration)
+      cond do
+        not exports_discovery?(provider_module) ->
+          {:error, :discovery_unsupported}
+
+        ProviderConfig.caldav_based?(provider_atom) or ProviderConfig.ews?(provider_atom) ->
+          metered_integration_discovery(provider_atom, provider_module, integration)
+
+        true ->
+          call_discovery(provider_module, :discover_calendars_for_integration, [integration])
       end
     else
       _other ->
         {:error,
          dgettext("integrations_calendar", "Unknown provider: %{provider}", provider: provider)}
+    end
+  end
+
+  @doc """
+  Whether `integration`'s provider has calendars to discover for an existing
+  integration. `discover_calendars_for_integration/1` is an optional
+  `Tymeslot.Integrations.Calendar.Provider` callback; a provider without it
+  (the debug provider) has a fixed calendar list, so there is nothing to
+  rediscover.
+  """
+  @spec discovers_calendars?(%{:provider => String.t(), optional(atom()) => any()}) :: boolean()
+  def discovers_calendars?(%{provider: provider}) do
+    with {:ok, provider_atom} <- ProviderConfig.parse_known(provider),
+         {:ok, provider_module} <- provider_module_for(provider_atom) do
+      exports_discovery?(provider_module)
+    else
+      _other -> false
     end
   end
 
@@ -172,7 +195,7 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
     case resolve_provider_atom(provider) do
       {:ok, provider_atom} ->
         with {:ok, provider_module} <- provider_module_for(provider_atom),
-             client_config <- credentials_config(url, username, password, opts),
+             client_config <- credentials_config(provider_atom, url, username, password, opts),
              :ok <-
                (case provider_module.validate_config(client_config) do
                   :ok -> :ok
@@ -351,6 +374,18 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
     end
   end
 
+  defp exports_discovery?(provider_module) do
+    Code.ensure_loaded?(provider_module) and
+      function_exported?(provider_module, :discover_calendars_for_integration, 1)
+  end
+
+  # The discovery callbacks are optional, and the family checks around each
+  # call decide which providers have them. The type checker sees every
+  # registered provider at these calls, the Debug and Demo ones too, so
+  # apply/3 keeps it from flagging those that omit them.
+  # credo:disable-for-next-line Credo.Check.Refactor.Apply
+  defp call_discovery(provider_module, callback, args), do: apply(provider_module, callback, args)
+
   defp provider_module_for(provider_atom) do
     case ProviderRegistry.get_provider(provider_atom) do
       {:ok, mod} -> {:ok, mod}
@@ -358,7 +393,7 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
     end
   end
 
-  # Wraps an already-persisted CalDAV integration's
+  # Wraps an already-persisted CalDAV or Exchange integration's
   # `discover_calendars_for_integration/1` callback in the same
   # rate-limit/cache funnel `discover_calendars/3` uses for raw credentials.
   # The provider callback itself stays pure I/O (decrypts credentials, builds
@@ -441,14 +476,46 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
   # `true` default; the Exchange connection form does offer it, because an
   # on-premises Exchange behind a self-signed certificate is the ordinary case
   # rather than the exception, and discovery runs before the integration whose
-  # column would otherwise carry the setting exists.
-  defp credentials_config(url, username, password, opts) do
+  # column would otherwise carry the setting exists. `delegated_mailboxes` is
+  # carried the same way, for the same reason. `known_calendars` is the
+  # calendar list of an integration being reconnected (see
+  # `put_known_calendars/3`).
+  defp credentials_config(provider_atom, url, username, password, opts) do
     config = %{base_url: url, username: username, password: password}
 
+    config
+    |> put_verify_ssl(opts)
+    |> put_delegated_mailboxes(opts)
+    |> put_known_calendars(provider_atom, opts)
+  end
+
+  defp put_verify_ssl(config, opts) do
     case Keyword.fetch(opts, :verify_ssl) do
       {:ok, verify_ssl} when is_boolean(verify_ssl) -> Map.put(config, :verify_ssl, verify_ssl)
       _not_given -> config
     end
+  end
+
+  # The other mailboxes an Exchange login should also be searched for
+  # calendars. Left out when none are given, so the CalDAV families' config
+  # stays exactly what it was.
+  defp put_delegated_mailboxes(config, opts) do
+    case Keyword.get(opts, :delegated_mailboxes, []) do
+      [_first | _rest] = mailboxes -> Map.put(config, :delegated_mailboxes, mailboxes)
+      _none -> config
+    end
+  end
+
+  # The calendars a CalDAV-family integration already lists, so that its
+  # delegated calendars are kept unless the server says they are gone
+  # (`CalDAV.ProxyDiscovery`). Only the CalDAV families take the key: an
+  # Exchange client refuses a key it does not declare.
+  defp put_known_calendars(config, provider_atom, opts) do
+    known = Keyword.get(opts, :known_calendars) || []
+
+    if known != [] and ProviderConfig.caldav_based?(provider_atom),
+      do: Map.put(config, :known_calendars, known),
+      else: config
   end
 
   # The two credentialed families discover through different shapes. A CalDAV
@@ -469,11 +536,11 @@ defmodule Tymeslot.Integrations.Calendar.Discovery do
     cond do
       ProviderConfig.caldav_based?(provider_atom) ->
         {:ok, provider_module} = provider_module_for(provider_atom)
-        config |> provider_module.new() |> provider_module.discover_calendars()
+        call_discovery(provider_module, :discover_calendars, [provider_module.new(config)])
 
       ProviderConfig.ews?(provider_atom) ->
         {:ok, provider_module} = provider_module_for(provider_atom)
-        provider_module.discover_calendars(config)
+        call_discovery(provider_module, :discover_calendars, [config])
 
       true ->
         {:error,

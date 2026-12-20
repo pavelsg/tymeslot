@@ -1,6 +1,8 @@
 defmodule TymeslotWeb.Router do
   use TymeslotWeb, :router
 
+  import TymeslotWeb.AdminDashboards
+
   alias Plug.Conn
   alias TymeslotWeb.Plugs.LocalePlug
 
@@ -12,6 +14,10 @@ defmodule TymeslotWeb.Router do
     pipe_through :api
 
     get "/healthcheck", HealthcheckController, :index
+
+    # Proof-of-work challenges for the booking widget; the booking embed is
+    # same-origin, so no CORS and no session.
+    get "/altcha/challenge", AltchaChallengeController, :show
   end
 
   # Public free/busy feed — token-gated, declared early so it wins over the
@@ -34,7 +40,12 @@ defmodule TymeslotWeb.Router do
   scope "/webhooks", TymeslotWeb do
     pipe_through :webhook
 
-    post "/stripe", StripeWebhookController, :webhook, metadata: %{raw_body: true}
+    # Only a deployment that handles its own Stripe account's events has this
+    # endpoint; see `Tymeslot.Payments.Webhooks.Ingress`.
+    if Application.compile_env(:tymeslot, :platform_webhook_registry) do
+      post "/stripe", StripeWebhookController, :webhook, metadata: %{raw_body: true}
+    end
+
     post "/stripe/connect", StripeWebhookController, :connect, metadata: %{raw_body: true}
   end
 
@@ -65,9 +76,10 @@ defmodule TymeslotWeb.Router do
     post "/webhook", TelegramWebhookController, :webhook
   end
 
-  # Slack OAuth start/callback (authenticated browser flow — the user must be
-  # logged in to begin the dance and the callback needs the session cookie to
-  # redirect them back to /dashboard/automation).
+  # Slack OAuth callback (authenticated browser flow: the callback needs the
+  # session cookie to redirect the user back to /dashboard/automation). The
+  # install starts from the dashboard, which checks for a recent sign-in
+  # before sending the browser to Slack.
   scope "/api/slack", TymeslotWeb do
     pipe_through [
       :browser,
@@ -75,7 +87,6 @@ defmodule TymeslotWeb.Router do
       TymeslotWeb.Plugs.AdditionalDashboardPlugs
     ]
 
-    get "/oauth/start", SlackOAuthController, :start
     get "/oauth/callback", SlackOAuthController, :callback
   end
 
@@ -84,10 +95,23 @@ defmodule TymeslotWeb.Router do
   # =============================================================================
 
   if Application.compile_env(:tymeslot, :dev_routes, false) do
+    pipeline :dev_local_api do
+      plug :accepts, ["json"]
+      plug TymeslotWeb.Plugs.EnsureLocalAccessPlug, error_view: TymeslotWeb.ErrorJSON
+    end
+
     scope "/dev", TymeslotWeb.Dev do
       pipe_through :browser
 
       get "/embed-test", EmbedTestController, :index
+    end
+
+    # Switches the bot-protection provider for the e2e browser matrix. A
+    # write on GET, so loopback only.
+    scope "/dev", TymeslotWeb.Dev do
+      pipe_through :dev_local_api
+
+      get "/captcha", CaptchaController, :update
     end
 
     scope "/dev", TymeslotWeb do
@@ -105,6 +129,7 @@ defmodule TymeslotWeb.Router do
         session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
         on_mount: [
           {TymeslotWeb.Hooks.AuthLiveSessionHook, :ensure_authenticated},
+          TymeslotWeb.Hooks.RecentAuthHook,
           TymeslotWeb.Hooks.AppLocaleHook,
           TymeslotWeb.Hooks.ClientInfoHook
         ] do
@@ -132,9 +157,51 @@ defmodule TymeslotWeb.Router do
 
     live_session :meeting_request,
       session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
-      on_mount: [TymeslotWeb.Hooks.LocaleHook, TymeslotWeb.Hooks.ClientInfoHook] do
+      on_mount: [{TymeslotWeb.Hooks.LocaleHook, :admin}, TymeslotWeb.Hooks.ClientInfoHook] do
       live "/meeting-request/:token", MeetingRequestLive, :show
     end
+  end
+
+  # Confirming a booking from the link in the attendee's verification email.
+  # As above, the signed token is the authorisation and loading the page
+  # confirms nothing; see `TymeslotWeb.BookingVerificationLive`. The reader is
+  # the guest, so it resolves on the booking surface.
+  scope "/", TymeslotWeb do
+    pipe_through :guest_browser
+
+    live_session :booking_verification,
+      session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
+      on_mount: [TymeslotWeb.Hooks.LocaleHook, TymeslotWeb.Hooks.ClientInfoHook] do
+      live "/verify-booking/:token", BookingVerificationLive, :show
+    end
+
+    # Reporting a host's page for abuse, from the link at the foot of their
+    # booking and poll pages and of the emails they cause; see
+    # `TymeslotWeb.AbuseReportLive`. "report" is a reserved username, so no
+    # booking page can claim these paths.
+    live_session :abuse_report,
+      session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
+      on_mount: [TymeslotWeb.Hooks.LocaleHook, TymeslotWeb.Hooks.ClientInfoHook] do
+      live "/report/:username", AbuseReportLive, :new
+    end
+
+    # Public guest RSVP (accept/decline) from the tokenised email link.
+    # GET renders a confirmation landing page (no mutation, so safe for link prefetchers).
+    # POST performs the RSVP write (CSRF-protected via the pipeline).
+    get "/guest/:token/:response", GuestRsvpController, :confirm
+    post "/guest/:token/:response", GuestRsvpController, :submit
+
+    # Public group-booking seat management from the tokenised email link.
+    # Same two-step pattern as guest RSVP: GET confirms, POST mutates.
+    # The reschedule link redirects into the public booking picker.
+    get "/seat/:token/cancel", SeatController, :cancel_confirm
+    post "/seat/:token/cancel", SeatController, :cancel_submit
+    get "/seat/:token/reschedule", SeatController, :reschedule
+
+    # A host's personal invitation link for an invitation-only meeting type.
+    # It redirects to the booking page, or to the host's page with a notice
+    # the guest reads there.
+    get "/invite/:token", BookingInvitationController, :show
   end
 
   # =============================================================================
@@ -147,14 +214,15 @@ defmodule TymeslotWeb.Router do
     # LiveView authentication routes with route bundle loading. A signed-in
     # user is sent on from the login and sign-up screens; the emailed-link
     # screens (password reset, email verification) stay reachable. A page a
-    # guarded route sent the visitor from is kept for after sign-in.
+    # guarded route sent the visitor from is kept for after sign-in. When SSO
+    # is the only way in, the login page starts it straight away.
     scope "/" do
-      pipe_through TymeslotWeb.Plugs.ReturnTo
+      pipe_through [TymeslotWeb.Plugs.ReturnTo, TymeslotWeb.Plugs.AutoOAuthRedirect]
 
       live_session :auth,
         session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
         on_mount: [
-          TymeslotWeb.Hooks.LocaleHook,
+          {TymeslotWeb.Hooks.LocaleHook, :admin},
           {TymeslotWeb.Hooks.AuthLiveSessionHook,
            {:redirect_if_authenticated, actions: [:login, :signup], events: ["submit_signup"]}},
           TymeslotWeb.Hooks.RouteBundleHook
@@ -186,12 +254,6 @@ defmodule TymeslotWeb.Router do
     get "/email-change/:token", EmailChangeController, :confirm
     post "/email-change/:token", EmailChangeController, :verify
 
-    # Public guest RSVP (accept/decline) from the tokenised email link.
-    # GET renders a confirmation landing page (no mutation — safe for link prefetchers).
-    # POST performs the RSVP write (CSRF-protected via the :browser pipeline).
-    get "/guest/:token/:response", GuestRsvpController, :confirm
-    post "/guest/:token/:response", GuestRsvpController, :submit
-
     # An admin's invitation from the emailed link. GET renders the page to
     # choose how to sign in; POST spends the token with a password, and the
     # provider route starts a social sign-in that spends it on the callback
@@ -205,17 +267,15 @@ defmodule TymeslotWeb.Router do
     get "/auth/restore", AccountRestoreController, :show
     post "/auth/restore", AccountRestoreController, :restore
 
-    # Public group-booking seat management from the tokenised email link.
-    # Same two-step pattern as guest RSVP: GET confirms, POST mutates.
-    # The reschedule link redirects into the public booking picker.
-    get "/seat/:token/cancel", SeatController, :cancel_confirm
-    post "/seat/:token/cancel", SeatController, :cancel_submit
-    get "/seat/:token/reschedule", SeatController, :reschedule
+    # OAuth routes (must remain as controllers for external redirects). Starting
+    # a sign-in keeps a page named by `?redirect_to=`, so a signed-in user who
+    # confirms who they are by signing in again comes back to it.
+    scope "/" do
+      pipe_through TymeslotWeb.Plugs.ReturnTo
 
-    get "/invite/:token", BookingInvitationController, :show
+      get "/auth/:provider", OAuthController, :request
+    end
 
-    # OAuth routes (must remain as controllers for external redirects)
-    get "/auth/:provider", OAuthController, :request
     get "/auth/:provider/callback", OAuthController, :callback
     post "/auth/complete", OAuthController, :complete
     get "/auth/oauth/confirm/:token", OAuthController, :confirm_signup
@@ -307,13 +367,11 @@ defmodule TymeslotWeb.Router do
       live "/dashboard/payments", DashboardLive, :payments
     end
 
-    post "/dashboard/payments/connect", Dashboard.PaymentsController, :connect
-
     # Where Stripe sends the host back; must equal `StripeConnectOAuth.redirect_uri/0`.
     get "/dashboard/payments/connect/callback", Dashboard.PaymentsController, :callback
 
-    # The booking pages screen was the Theme screen; its old addresses live on
-    # in bookmarks and sent emails.
+    # The booking pages screen is also reached by these older addresses, which
+    # live on in bookmarks and sent emails.
     get "/dashboard/theme", Dashboard.PagesRedirectController, :pages
     get "/dashboard/theme/customize/:theme_id", Dashboard.PagesRedirectController, :customize
   end
@@ -346,6 +404,19 @@ defmodule TymeslotWeb.Router do
       live "/general", AdminLive, :general
       live "/users", AdminLive, :users
     end
+  end
+
+  # The metrics and errors dashboards, behind the same checks as the admin
+  # pages above.
+  scope "/admin" do
+    pipe_through [
+      :browser,
+      :require_authenticated_user,
+      TymeslotWeb.Plugs.RequireAdminUiEnabled,
+      TymeslotWeb.Plugs.RequireAdmin
+    ]
+
+    admin_dashboards()
   end
 
   # Onboarding routes. The deployment's additional dashboard gates (plugs and
@@ -387,6 +458,10 @@ defmodule TymeslotWeb.Router do
            :cancel_confirmed
 
       live "/:username/meeting/:meeting_uid/reschedule", Themes.Core.Dispatcher, :reschedule
+
+      # Every session of a booking series, for its booker; the series uid
+      # is the page's bearer, as a meeting's uid is.
+      live "/:username/series/:series_uid", Themes.Core.Dispatcher, :series
     end
   end
 
@@ -399,6 +474,14 @@ defmodule TymeslotWeb.Router do
 
     get "/cancel", MeetingLinkController, :cancel
     get "/reschedule", MeetingLinkController, :reschedule
+  end
+
+  # A series page link without a username, resolved the same way: "series"
+  # is a reserved username too.
+  scope "/series/:series_uid", TymeslotWeb do
+    pipe_through :theme_browser
+
+    get "/", MeetingLinkController, :series
   end
 
   # Payment return pages (the Stripe Checkout success and cancel URLs). One
@@ -418,6 +501,14 @@ defmodule TymeslotWeb.Router do
 
       live "/themes/:theme_slug/payment-cancelled/:meeting_id",
            Themes.Shared.PaymentReturnLive.Cancelled
+
+      # A held group seat's checkout returns here. Stripe stores these URLs
+      # with each session, so their shape never changes once shipped.
+      live "/themes/:theme_slug/payment-processing/seat/:seat_hold_id",
+           Themes.Shared.PaymentReturnLive.SeatProcessing
+
+      live "/themes/:theme_slug/payment-cancelled/seat/:seat_hold_id",
+           Themes.Shared.PaymentReturnLive.SeatCancelled
     end
   end
 
@@ -444,6 +535,16 @@ defmodule TymeslotWeb.Router do
     # A group-booking seat's own calendar entry, under its management token
     # (the shared slot's uid is never handed to a participant).
     get "/seat/:token/calendar.ics", MeetingCalendarController, :seat
+  end
+
+  # The same entries opened in Google Calendar: a redirect to its prefilled
+  # new-event form, gated exactly as the downloads above are. A browser
+  # navigation asks for HTML, which `:public_feed` does not offer.
+  scope "/", TymeslotWeb do
+    pipe_through :public_redirect
+
+    get "/:username/meeting/:meeting_uid/google-calendar", MeetingCalendarController, :google
+    get "/seat/:token/google-calendar", MeetingCalendarController, :seat_google
   end
 
   # Public poll voting page. Declared before `:username_scheduling` so the
@@ -496,9 +597,6 @@ defmodule TymeslotWeb.Router do
     end
   end
 
-  # =============================================================================
-  # API Routes
-  # =============================================================================
   # =============================================================================
   # Catch-all Route
   # =============================================================================

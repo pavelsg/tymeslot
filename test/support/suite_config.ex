@@ -19,12 +19,14 @@ defmodule Tymeslot.Test.SuiteConfig do
     backup_tests: true,
     oauth_integration: true,
     calendar_integration: true,
+    stripe_live: true,
     e2e: true,
     migrations: true,
     proxy_integration: true,
     catalogue_freshness: true,
     tld_freshness: true,
     tz_freshness: true,
+    disposable_freshness: true,
     cloudron_package_freshness: true
   ]
 
@@ -39,7 +41,8 @@ defmodule Tymeslot.Test.SuiteConfig do
   rather than on every local run.
 
   `:tld_freshness` and `:tz_freshness` need outbound network access to IANA,
-  and `:cloudron_package_freshness` to git.cloudron.io, which a local run
+  `:disposable_freshness` to GitHub and publicsuffix.org, and
+  `:cloudron_package_freshness` to git.cloudron.io, which a local run
   cannot be assumed to have and which would make the suite fail offline for a
   reason that has nothing to do with the change under test.
 

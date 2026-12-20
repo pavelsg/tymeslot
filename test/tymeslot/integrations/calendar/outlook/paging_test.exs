@@ -4,7 +4,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.PagingTest do
   they came, reads every page or fails, and stops at one cap.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :integrations
   @moduletag :calendar
@@ -132,6 +132,28 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.PagingTest do
                {:error, :delta_link_expired, _message},
                Paging.delta_all("token", {:link, @delta})
              )
+    end
+
+    # A 5xx is `:server_error`, which the breaker every account shares counts.
+    test "a 501 on a delta read is a refusal naming Graph's error code, not a server error" do
+      expect(Tymeslot.HTTPClientMock, :request, fn :get, _url, _body, _headers, _opts ->
+        {:ok,
+         %Req.Response{
+           status: 501,
+           body:
+             Jason.encode!(%{
+               "error" => %{"code" => "NotImplemented", "message" => "not supported"}
+             })
+         }}
+      end)
+
+      assert {:error, :refused, message} =
+               Paging.delta_all(
+                 "token",
+                 {:start, "/me/calendars/pat-cal/calendarView/delta", %{}}
+               )
+
+      assert message =~ "HTTP 501 NotImplemented"
     end
   end
 

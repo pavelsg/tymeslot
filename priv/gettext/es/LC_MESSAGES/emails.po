@@ -41,11 +41,6 @@ msgstr "Duración"
 msgid "Email:"
 msgstr "Correo electrónico:"
 
-#: lib/tymeslot/emails/shared/greeting.ex
-#, elixir-autogen, elixir-format
-msgid "Hi %{name},"
-msgstr "Hola %{name}:"
-
 #: lib/tymeslot/emails/appointment_builder.ex
 #, elixir-autogen, elixir-format
 msgid "I'll send you a reminder %{label} before our appointment."
@@ -86,13 +81,13 @@ msgstr "DATOS DE LA REUNIÓN:"
 msgid "MESSAGE FROM ATTENDEE:"
 msgstr "MENSAJE DEL ASISTENTE:"
 
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/google_calendar_link.ex
+#: lib/tymeslot/meetings/calendar_text/ics_generator.ex
 #, elixir-autogen, elixir-format
 msgid "Meeting"
 msgstr "Reunión"
 
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/event_text.ex
 #, elixir-autogen, elixir-format
 msgid "Message from %{name}:"
 msgstr "Mensaje de %{name}:"
@@ -139,18 +134,18 @@ msgid "Type:"
 msgstr "Tipo:"
 
 #: lib/tymeslot/emails/shared/formatting.ex
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/emails/shared/series_sessions.ex
+#: lib/tymeslot/meetings/calendar_text/event_text.ex
 #, elixir-autogen, elixir-format
 msgid "Video Call"
 msgstr "Videollamada"
 
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/event_text.ex
 #, elixir-autogen, elixir-format
 msgid "Video meeting:"
 msgstr "Videollamada:"
 
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/event_text.ex
 #, elixir-autogen, elixir-format
 msgid "attendee"
 msgstr "asistente"
@@ -159,11 +154,6 @@ msgstr "asistente"
 #, elixir-autogen, elixir-format
 msgid "in %{label}"
 msgstr "en %{label}"
-
-#: lib/tymeslot/emails/appointment_builder.ex
-#, elixir-autogen, elixir-format
-msgid "in 30 minutes"
-msgstr "en 30 minutos"
 
 #: lib/tymeslot/emails/shared/formatting.ex
 #, elixir-autogen, elixir-format
@@ -201,8 +191,8 @@ msgstr "%{name} te invitó a un evento."
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
-msgid "Calendar Invitation - %{title} on %{date}"
-msgstr "Invitación de calendario – %{title} el %{date}"
+msgid "Calendar Invitation - %{title} on %{on_date}"
+msgstr "Invitación de calendario – %{title} el %{on_date}"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
@@ -320,11 +310,6 @@ msgstr "reservas que respetan tu tiempo"
 msgid "%{date} at %{time}"
 msgstr "%{date}, %{time}"
 
-#: lib/tymeslot/emails/shared/greeting.ex
-#, elixir-autogen, elixir-format
-msgid "Hi there,"
-msgstr "Hola:"
-
 #: lib/tymeslot/emails/shared/text_body_helper.ex
 #, elixir-autogen, elixir-format
 msgid "ADDITIONAL DETAILS:"
@@ -335,7 +320,7 @@ msgstr "DATOS ADICIONALES:"
 msgid "Additional details"
 msgstr "Datos adicionales"
 
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/ics_generator.ex
 #, elixir-autogen, elixir-format
 msgid "Join the video call"
 msgstr "Entrar a la videollamada"
@@ -400,38 +385,13 @@ msgstr "Todo el día"
 
 #: lib/tymeslot/emails/shared/formatting.ex
 #, elixir-autogen, elixir-format
-msgid "All day, until %{date}"
-msgstr "Todo el día, hasta el %{date}"
+msgid "All day, until %{until_date}"
+msgstr "Todo el día, hasta el %{until_date}"
 
 #: lib/tymeslot/emails/shared/text_body_helper.ex
 #, elixir-autogen, elixir-format
 msgid "Description:"
 msgstr "Descripción:"
-
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#, elixir-autogen, elixir-format
-msgid "Additional details:"
-msgstr "Datos adicionales:"
-
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#, elixir-autogen, elixir-format
-msgid "Attachments:"
-msgstr "Archivos adjuntos:"
-
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#, elixir-autogen, elixir-format
-msgid "Attendee: %{attendee}"
-msgstr "Asistente: %{attendee}"
-
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#, elixir-autogen, elixir-format
-msgid "Message from attendee:"
-msgstr "Mensaje del asistente:"
-
-#: lib/tymeslot/emails/shared/sign_in_provider.ex
-#, elixir-autogen, elixir-format
-msgid "single sign-on"
-msgstr "inicio de sesión único"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
@@ -455,8 +415,8 @@ msgstr "Cancelado – %{title} (todas las repeticiones)"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
-msgid "Cancelled - %{title} on %{date}"
-msgstr "Cancelado – %{title} el %{date}"
+msgid "Cancelled - %{title} on %{on_date}"
+msgstr "Cancelado – %{title} el %{on_date}"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
@@ -473,15 +433,10 @@ msgstr "NOTA DEL ORGANIZADOR:"
 msgid "Note from the organiser"
 msgstr "Nota del organizador"
 
-#: lib/tymeslot/bookings/booking_title.ex
+#: lib/tymeslot/meetings/booking_title.ex
 #, elixir-autogen, elixir-format
 msgid "%{meeting_type} with %{name}"
 msgstr "%{meeting_type} con %{name}"
-
-#: lib/tymeslot/bookings/demo_orchestrator.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting with %{name}"
-msgstr "Reunión con %{name}"
 
 #: lib/tymeslot/emails/shared/formatting.ex
 #, elixir-autogen, elixir-format
@@ -505,11 +460,6 @@ msgid_plural "%{count} participants"
 msgstr[0] "%{count} participante"
 msgstr[1] "%{count} participantes"
 
-#: lib/tymeslot/integrations/calendar/calendar_event_builder.ex
-#, elixir-autogen, elixir-format
-msgid "Attendees (%{count}):"
-msgstr "Asistentes (%{count}):"
-
 #: lib/tymeslot/emails/shared/text_body_helper.ex
 #, elixir-autogen, elixir-format
 msgid "Open in dashboard:"
@@ -532,7 +482,7 @@ msgstr "termina el %{date}, %{time}"
 msgid "Duration:"
 msgstr "Duración:"
 
-#: lib/tymeslot/integrations/calendar/utils/ics_generator.ex
+#: lib/tymeslot/meetings/calendar_text/event_text.ex
 #, elixir-autogen, elixir-format
 msgid "Scheduled with %{brand}: %{url}"
 msgstr "Reservado con %{brand}: %{url}"
@@ -553,11 +503,12 @@ msgid "%{name} has removed you from an event."
 msgstr "%{name} te quitó de un evento."
 
 #: lib/tymeslot/emails/shared/calendar_event_content.ex
+#: lib/tymeslot/emails/shared/meeting/description.ex
 #, elixir-autogen, elixir-format
 msgid "DESCRIPTION:"
 msgstr "DESCRIPCIÓN:"
 
-#: lib/tymeslot/emails/shared/calendar_event_content.ex
+#: lib/tymeslot/emails/shared/meeting/description.ex
 #, elixir-autogen, elixir-format
 msgid "Description"
 msgstr "Descripción"
@@ -584,8 +535,8 @@ msgstr "Invitación retirada"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
-msgid "Removed from %{title} on %{date}"
-msgstr "Invitación retirada – %{title} el %{date}"
+msgid "Removed from %{title} on %{on_date}"
+msgstr "Invitación retirada – %{title} el %{on_date}"
 
 #: lib/tymeslot/emails/templates/calendar_invitation.ex
 #, elixir-autogen, elixir-format
@@ -601,3 +552,23 @@ msgstr "Videollamada:"
 #, elixir-autogen, elixir-format
 msgid "Booked through your %{page} page"
 msgstr "Reservado a través de tu página «%{page}»"
+
+#: lib/tymeslot/emails/shared/meeting/video_section.ex
+#, elixir-autogen, elixir-format
+msgid "Opens %{host}"
+msgstr "Se abre en %{host}"
+
+#: lib/tymeslot/emails/shared/report_line.ex
+#, elixir-autogen, elixir-format
+msgid "Received this email unexpectedly? %{report_link}"
+msgstr "¿No esperabas este correo? %{report_link}"
+
+#: lib/tymeslot/emails/shared/report_line.ex
+#, elixir-autogen, elixir-format
+msgid "Received this email unexpectedly? Report it: %{url}"
+msgstr "¿No esperabas este correo? Denúncialo: %{url}"
+
+#: lib/tymeslot/emails/shared/report_line.ex
+#, elixir-autogen, elixir-format
+msgid "Report it"
+msgstr "Denúncialo"

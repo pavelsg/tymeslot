@@ -1,5 +1,5 @@
 defmodule Tymeslot.Jobs.DeletePendingAccountJobsTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :workers
@@ -17,6 +17,7 @@ defmodule Tymeslot.Jobs.DeletePendingAccountJobsTest do
   defp reminder(meeting_id) do
     %{
       "action" => "send_reminder_emails",
+      "relevant_until" => nil,
       "meeting_id" => meeting_id,
       "reminder_value" => 1,
       "reminder_unit" => "hours"

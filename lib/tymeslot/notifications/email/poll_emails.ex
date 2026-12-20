@@ -26,14 +26,17 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
   alias Tymeslot.Emails.Templates.PollParticipantLink
   alias Tymeslot.Emails.Templates.PollVoteDigest
   alias Tymeslot.Emails.Templates.PollVoteReceipt
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Notifications.Email.DeliveryOutcome
+  alias Tymeslot.Notifications.Email.Handler
   alias Tymeslot.Polls.PollParticipantQueries
   alias Tymeslot.Polls.PollParticipantSchema
   alias Tymeslot.Polls.PollQueries
   alias Tymeslot.Polls.PollSchema
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Utils.UrlBuilder
-  alias Tymeslot.Workers.DeliveryClaims
+
+  @behaviour Handler
 
   # The poll is gone or closed, or its host has no public page to link to.
   @no_username "host has no username"
@@ -60,12 +63,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
   @digest_cutoff "vote_digest:cutoff"
   @nudge_cutoff "host_nudge:cutoff"
 
-  @doc """
-  Whether `reason`, from a discard this module returned, is an expected end
-  of the email job rather than a fault
-  (see `Tymeslot.Infrastructure.ExpectedJobOutcome`).
-  """
-  @spec expected_discard?(term()) :: boolean()
+  @impl Handler
   def expected_discard?(reason),
     do:
       reason in [
@@ -203,7 +201,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
         delivered =
           DeliveryClaims.once(job_id, "host", fn ->
             poll
-            |> PollHostNudge.render(variant_atom(variant), results_url())
+            |> PollHostNudge.render(variant_atom(variant), UrlBuilder.dashboard_url(:polls))
             |> Delivery.deliver(sender: poll.email_sender)
             |> delivery_outcome()
           end)
@@ -257,7 +255,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
     delivered =
       DeliveryClaims.once(job_id, "host", fn ->
         poll
-        |> PollVoteDigest.render(voters, results_url())
+        |> PollVoteDigest.render(voters, UrlBuilder.dashboard_url(:polls))
         |> Delivery.deliver(sender: poll.email_sender)
         |> delivery_outcome()
       end)
@@ -313,7 +311,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
 
   Sent from what the job carries (`PollScheduler.schedule_cancellation/1`),
   so it goes out even when the host deleted the poll straight after
-  cancelling it. A job queued before jobs carried that reads the poll
+  cancelling it. A job queued before jobs carried that content reads the poll
   instead, and is discarded once the poll is gone.
   """
   @spec handle_cancelled(%{String.t() => term()}, DeliveryClaims.job_id()) ::
@@ -326,7 +324,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
       {:ok, host} ->
         poll = %PollSchema{id: args["poll_id"], title: title, user_id: host.id, user: host}
 
-        with_host_staying(poll, "poll cancellation", fn poll ->
+        with_poll_sender(poll, fn poll ->
           recipients
           |> Enum.map(&deliver_cancellation(poll, recipient(&1), job_id))
           |> cancellation_outcome(poll)
@@ -344,7 +342,7 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
   def handle_cancelled(%{"poll_id" => poll_id}, job_id) do
     case PollQueries.get_with_host(poll_id) do
       %{status: :cancelled} = poll ->
-        with_host_staying(poll, "poll cancellation", fn poll ->
+        with_poll_sender(poll, fn poll ->
           poll.participants
           |> Enum.map(&deliver_cancellation(poll, &1, job_id))
           |> cancellation_outcome(poll)
@@ -457,8 +455,8 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
 
   # A host whose account is about to be deleted is told nothing more about
   # their polls (`Tymeslot.Auth.deletion_pending?/1`; the poll's user is
-  # preloaded, so this costs no query). Resolve one sending revision only after
-  # that check, and pass it to every copy so edits cannot mix sender accounts.
+  # preloaded, so this costs no query). Cancellations bypass this gate: the
+  # participants still need to know the poll is off.
   defp with_host_staying(poll, action, fun) do
     if Auth.deletion_pending?(poll.user) do
       Logger.info("Skipping poll email: host account pending deletion",
@@ -468,14 +466,20 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
 
       {:discard, @host_leaving}
     else
-      case BookingDelivery.prepare(%{
-             organizer_user_id: poll.user_id,
-             email_sender: poll.email_sender
-           }) do
-        {:ok, _resource, sender} -> fun.(%{poll | email_sender: sender})
-        {:error, :owner_not_found} -> {:discard, @host_gone}
-        {:error, _reason} = error -> error
-      end
+      with_poll_sender(poll, fun)
+    end
+  end
+
+  # Resolves one sending revision and passes it to every copy, so edits cannot
+  # mix sender accounts within one execution.
+  defp with_poll_sender(poll, fun) do
+    case BookingDelivery.prepare(%{
+           organizer_user_id: poll.user_id,
+           email_sender: poll.email_sender
+         }) do
+      {:ok, _resource, sender} -> fun.(%{poll | email_sender: sender})
+      {:error, :owner_not_found} -> {:discard, @host_gone}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -507,10 +511,8 @@ defmodule Tymeslot.Notifications.Email.PollEmails do
   end
 
   defp personal_url(poll, username, participant) do
-    UrlBuilder.build_url("/#{username}/poll/#{poll.token}?p=#{participant.token}")
+    UrlBuilder.poll_url(username, poll.token, p: participant.token)
   end
-
-  defp results_url, do: UrlBuilder.build_url("/dashboard/polls")
 
   defp host_username(%{user: %{profile: %ProfileSchema{username: username}}})
        when is_binary(username),

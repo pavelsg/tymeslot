@@ -13,7 +13,7 @@ defmodule Tymeslot.Slack.ErrorMessages do
 
   Accepts the exact `{:error, term()}` shapes returned by
   `Tymeslot.Slack.test_integration/1`, delivery worker callbacks, and
-  `Tymeslot.Slack.set_channel/2` failures.
+  `Tymeslot.Slack.set_channel/3` failures.
   """
   @spec translate_error(term()) :: String.t()
   def translate_error({:error, reason}), do: translate_error(reason)
@@ -30,7 +30,7 @@ defmodule Tymeslot.Slack.ErrorMessages do
   def translate_error(:no_webhook_url),
     do: dgettext("dashboard_automation_chat", "Webhook URL is missing. Add it again to continue.")
 
-  def translate_error(reason) when reason in [:insufficient_plan, :pro_required],
+  def translate_error(:insufficient_plan),
     do:
       dgettext(
         "dashboard_automation_chat",

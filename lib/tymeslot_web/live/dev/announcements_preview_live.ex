@@ -14,6 +14,7 @@ defmodule TymeslotWeb.Dev.AnnouncementsPreviewLive do
 
   use TymeslotWeb, :live_view
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias TymeslotWeb.Components.AnnouncementModalComponent
 
@@ -45,8 +46,7 @@ defmodule TymeslotWeb.Dev.AnnouncementsPreviewLive do
           <.info_box variant={:info}>
             No announcements are currently registered. Add entries to
             <code>Tymeslot.Announcements.Catalog</code>
-            or any module listed under <code>:announcement_catalogs</code>
-            and they will appear here.
+            or any module listed under <code>:announcement_catalogs</code> and they will appear here.
           </.info_box>
         <% else %>
           <p class="text-token-xs text-tymeslot-500">
@@ -89,7 +89,7 @@ defmodule TymeslotWeb.Dev.AnnouncementsPreviewLive do
 
   defp load_all_announcements do
     :tymeslot
-    |> Application.get_env(:announcement_catalogs, [])
+    |> AppEnv.get_env(:announcement_catalogs, [])
     |> Enum.flat_map(&safe_list/1)
     |> Enum.sort_by(& &1.published_at, DateTime)
   end

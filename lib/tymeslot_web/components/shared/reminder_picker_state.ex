@@ -71,7 +71,7 @@ defmodule TymeslotWeb.Components.Shared.ReminderPickerState do
   end
 
   @doc """
-  Adds one of the preset lead times, as posted by a quick-add button.
+  Adds one of the preset lead times, as posted by its one-click button.
   """
   @spec add_quick(t(), map()) :: {:ok, t()} | {:noop, t()}
   def add_quick(state, %{"amount" => amount, "unit" => unit}), do: add(state, amount, unit)
@@ -98,7 +98,8 @@ defmodule TymeslotWeb.Components.Shared.ReminderPickerState do
 
   @doc """
   Adds what the open custom row still holds, for an owner about to act on the
-  list: focus leaving the row, or the quick-add meeting being created.
+  list: focus leaving the row, or a meeting booked from the calendar's side
+  panel being created.
 
   A typed value is the host's intent even if Add was never pressed, so it is
   added rather than dropped; a value that fails validation leaves its message
@@ -141,10 +142,6 @@ defmodule TymeslotWeb.Components.Shared.ReminderPickerState do
     {:ok, %{state | reminders: remaining, reminder_error: nil}}
   end
 
-  @doc "Forgets the confirmation shown after the last reminder was added."
-  @spec clear_confirmation(t()) :: t()
-  def clear_confirmation(state), do: %{state | reminder_confirmation: nil}
-
   # --- Private helpers ---
 
   defp add(state, value, unit) do
@@ -164,6 +161,8 @@ defmodule TymeslotWeb.Components.Shared.ReminderPickerState do
   end
 
   defp confirmation(reminder) do
-    dgettext("common", "Added %{label} before", label: ReminderPicker.reminder_label(reminder))
+    dgettext("dashboard_common", "Added %{label} before",
+      label: ReminderPicker.reminder_label(reminder)
+    )
   end
 end

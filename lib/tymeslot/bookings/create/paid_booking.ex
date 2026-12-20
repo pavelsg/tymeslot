@@ -30,12 +30,17 @@ defmodule Tymeslot.Bookings.Create.PaidBooking do
   require Logger
 
   alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.Checkout
   alias Tymeslot.Meetings.Scheduling
 
   @typedoc "The successful outcome: a held slot plus somewhere to go and pay."
   @type result ::
-          {:ok, :payment_required, %{meeting: struct(), checkout_url: String.t()}}
+          {:ok, :payment_required,
+           %{
+             required(:meeting) => map(),
+             required(:checkout_url) => String.t(),
+             optional(:seat_hold) => map()
+           }}
           | {:error, term()}
 
   @doc """
@@ -46,20 +51,21 @@ defmodule Tymeslot.Bookings.Create.PaidBooking do
   `Create`: `create_meeting` applies the conflict check, `create_guests`
   applies the guest policy, and `classify_error` maps a raw failure onto the
   caller's semantic error vocabulary.
+
+  The booking is not counted as created here: its payment counts it
+  (`Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompleted`).
   """
   @spec create(map(), map(), keyword()) :: result()
   def create(meeting_attrs, booking_data, callbacks) do
     create_meeting = Keyword.fetch!(callbacks, :create_meeting)
     create_guests = Keyword.fetch!(callbacks, :create_guests)
     classify_error = Keyword.fetch!(callbacks, :classify_error)
-    on_created = Keyword.fetch!(callbacks, :on_created)
 
     paid_attrs = Map.put(meeting_attrs, :status, :awaiting_payment)
 
     with {:ok, meeting} <- create_meeting.(paid_attrs),
          {:ok, _guests} <- guests_or_expire(meeting, booking_data, create_guests),
          {:ok, %{checkout_url: url}} <- checkout_or_expire(meeting) do
-      on_created.()
       {:ok, :payment_required, %{meeting: meeting, checkout_url: url}}
     else
       {:error, reason} -> {:error, classify_error.(reason)}
@@ -78,7 +84,7 @@ defmodule Tymeslot.Bookings.Create.PaidBooking do
   end
 
   defp checkout_or_expire(meeting) do
-    case MeetingPayments.create_checkout_session(meeting) do
+    case Checkout.create_checkout_session(meeting) do
       {:ok, result} ->
         {:ok, result}
 

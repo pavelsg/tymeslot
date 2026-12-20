@@ -7,6 +7,8 @@ defmodule Tymeslot.EmailSending.Destination do
   calendar integration policy, this boundary has no private-network opt-out.
   """
 
+  alias Tymeslot.AppEnv
+  alias Tymeslot.EmailSending
   alias Tymeslot.Security.{DnsResolution, PrivateIPv4, PrivateIPv6, UrlValidation}
 
   @type endpoint :: %{address: :inet.ip_address(), port: 465 | 587}
@@ -18,7 +20,7 @@ defmodule Tymeslot.EmailSending.Destination do
   @spec resolve(term(), term()) :: {:ok, endpoint()} | {:error, error()}
   def resolve(host, port) do
     cond do
-      Application.get_env(:tymeslot, :user_smtp_enabled, false) != true ->
+      not EmailSending.deployment_enabled?() ->
         {:error, :feature_disabled}
 
       not valid_host?(host) or port not in [465, 587] ->
@@ -42,7 +44,7 @@ defmodule Tymeslot.EmailSending.Destination do
   def valid_host?(_host), do: false
 
   defp resolve_public(host, port) do
-    resolver = Application.get_env(:tymeslot, :dns_resolver_module, DnsResolution)
+    resolver = AppEnv.get_env(:tymeslot, :dns_resolver_module, DnsResolution)
 
     case resolver.resolve_public("https://" <> host, []) do
       {:ok, [address | _rest] = addresses} ->
@@ -53,8 +55,13 @@ defmodule Tymeslot.EmailSending.Destination do
       {:ok, []} ->
         {:error, :dns_failed}
 
-      {:error, _reason} ->
+      # Nothing resolved, so there was no address to judge.
+      {:error, {:unresolved, _reason}} ->
         {:error, :dns_failed}
+
+      # The name resolved, but to an address the common policy refuses.
+      {:error, _refusal} ->
+        {:error, :invalid_destination}
     end
   end
 

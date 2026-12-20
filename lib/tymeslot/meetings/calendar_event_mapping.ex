@@ -19,6 +19,35 @@ defmodule Tymeslot.Meetings.CalendarEventMapping do
   require Logger
 
   @doc """
+  The identifier the meeting's event is addressed by on its provider:
+  `provider_event_id` when one is recorded, else `calendar_uid`.
+
+  Never `meeting.uid`: that is the booking's cancel/reschedule capability,
+  and whatever is returned here is sent to the provider and logged.
+  """
+  @spec event_identifier(MeetingSchema.t()) :: String.t() | nil
+  def event_identifier(%{provider_event_id: id}) when is_binary(id) and byte_size(id) > 0,
+    do: id
+
+  def event_identifier(meeting), do: meeting.calendar_uid
+
+  @doc """
+  Puts the key naming this create of the meeting's event into `event_data`,
+  so that a provider which can replay a create (Outlook's `transactionId`)
+  answers a retry with the event an earlier attempt wrote but never heard
+  back about, rather than writing a second.
+
+  The key carries the event the new one supersedes (the meeting's own UID on
+  its first create), so a deliberate re-create, after the event was deleted,
+  while it moves calendars or when it is replaced, is a new create and not a
+  replay.
+  """
+  @spec with_creation_key(map(), MeetingSchema.t()) :: map()
+  def with_creation_key(event_data, meeting) do
+    Map.put(event_data, :creation_key, "#{meeting.id}:#{event_identifier(meeting)}")
+  end
+
+  @doc """
   Persists the provider mapping after a successful create. If persistence
   fails, the provider event already exists but the meeting doesn't carry its
   UID/provider_event_id — so a worker retry of `create` would create a
@@ -138,8 +167,8 @@ defmodule Tymeslot.Meetings.CalendarEventMapping do
   # writing it to `calendar_uid` would key the meeting by a value no sync ever
   # produces.
   #
-  # A CalDAV create now also reports the resource's href, and that is
-  # deliberately not persisted here. `calendar_event_identifier/1` hands
+  # A CalDAV create also reports the resource's href, which is deliberately
+  # not persisted here. `calendar_event_identifier/1` hands
   # `provider_event_id` back as the uid of the next write, and an href is not
   # one. It belongs on the cached grid row, which addresses events by URL.
   defp put_provider_mapping(attrs, %CreatedEvent{uid: uid}) when is_binary(uid),

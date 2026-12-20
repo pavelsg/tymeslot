@@ -10,6 +10,7 @@ defmodule Tymeslot.Integrations.Calendar.CreationPrevalidationSkipTest do
 
   @moduletag :integrations
   @moduletag :calendar
+  @moduletag sync: [:logger, :app_env]
 
   import Tymeslot.ConfigTestHelpers
 
@@ -41,7 +42,11 @@ defmodule Tymeslot.Integrations.Calendar.CreationPrevalidationSkipTest do
     user = insert(:user)
 
     assert {:error, {:form_errors, %{generic: [_message]}}} =
-             Calendar.create_integration_with_validation(user.id, form("zimbra"))
+             Calendar.create_integration_with_validation(
+               user.id,
+               form("zimbra"),
+               recent_auth(user.id)
+             )
 
     assert Calendar.list_integrations(user.id) == []
   end

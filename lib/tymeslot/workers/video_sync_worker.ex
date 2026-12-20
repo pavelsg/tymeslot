@@ -12,8 +12,9 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
 
   Providers without a server-side meeting object (Google Meet, MiroTalk,
   Custom) resolve to `:ok` immediately, so enqueuing for them is a cheap no-op.
-  So does a Teams meeting attached to the booking's own calendar event, which
-  calendar sync keeps in step instead.
+  So does a room that is the booking's own calendar event (a Teams meeting on
+  the booking's Outlook event, or the Meet conference Google made for its
+  Google event), which calendar sync keeps in step instead.
 
   The meeting is re-read on every attempt so the provider always receives the
   current times — never stale args captured at enqueue time. A meeting that no
@@ -38,7 +39,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   in the same write that changes the location, so the meeting never advertises
   a join link for a place it is no longer held. The room still exists on the
   provider and nothing on the meeting points at it any more, so a `"release"`
-  job (`release/1`) carries the room's identity in its own args instead of
+  job (`enqueue_release/1`) carries the room's identity in its own args instead of
   re-reading the meeting.
 
   That makes the job the room's only record. A cancelled meeting that could
@@ -55,11 +56,12 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
     max_attempts: 5,
     priority: 2
 
+  import Tymeslot.Integrations.Video.EventRoom, only: [is_event_room: 2]
+
   alias Tymeslot.CalendarGrid
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Logging.Redactor
-  alias Tymeslot.Integrations.Calendar.CalendarEventScheduler
   alias Tymeslot.Integrations.Video
   alias Tymeslot.Integrations.Video.EventDetails
   alias Tymeslot.Integrations.Video.IntegrationResolver
@@ -71,12 +73,6 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   alias Tymeslot.Workers.VideoSync.Discards
 
   require Logger
-
-  # A rate-limited sync snoozes on `ErrorPolicy`'s growing interval for this
-  # many executions, about half an hour in all. A server still throttling after
-  # that falls through to the ordinary retries, which end the job, so a server
-  # that throttles for good cannot keep it snoozing for ever.
-  @max_rate_limit_snoozes 10
 
   # How long a released room waits for an integration that can reach it.
   @release_snooze_seconds 86_400
@@ -137,7 +133,9 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
 
   @doc """
   Enqueues deletion of the provider room `meeting` holds, for a meeting that
-  is about to stop holding it (see the module doc).
+  is about to stop holding it (see the module doc). Called through
+  `Tymeslot.Meetings.VideoRoomRelease.release/1`, which first sends a room on
+  the booking's own calendar event to calendar sync instead.
 
   Pass the meeting as it was *before* the room was detached: the room id, its
   provider, and the integration that created it are copied into the job, since
@@ -145,31 +143,8 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   two rooms released from the same meeting in quick succession are both
   deleted.
   """
-  @spec release(map()) :: {:ok, atom()} | {:error, term()}
-  def release(meeting)
-
-  # A room that is the booking's own calendar event (a Teams meeting on the
-  # same Microsoft account) is not the provider's to delete: deleting it would
-  # delete the booking's event, which calendar sync still owns. Graph keeps the
-  # online meeting on that event for good once set, so the only way to take
-  # the join link off it is a new event, and that is calendar sync's job. It
-  # runs in the calendar queue, one write per meeting at a time, so it cannot
-  # race the update the same location change enqueued there. The video queue
-  # does not wait for it, though: a later move back to Teams can attach a
-  # room to the event while it is being replaced. Both sides re-check the
-  # meeting under its row lock before recording anything
-  # (`Tymeslot.Meetings.CalendarEventSync.replace/3`,
-  # `Tymeslot.Meetings.VideoRoomAttachment.persist/2`), so whichever records
-  # first, the other gives way.
-  def release(%{id: meeting_id, video_room_id: event_id, provider_event_id: event_id})
-      when is_binary(meeting_id) and is_binary(event_id) do
-    case CalendarEventScheduler.schedule_calendar_replacement(meeting_id, event_id) do
-      {:ok, _job} -> {:ok, :calendar_event}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def release(%{id: meeting_id, video_room_id: room_id} = meeting)
+  @spec enqueue_release(map()) :: {:ok, atom()} | {:error, term()}
+  def enqueue_release(%{id: meeting_id, video_room_id: room_id} = meeting)
       when is_binary(meeting_id) and is_binary(room_id) do
     insert_job(
       %{
@@ -187,7 +162,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   # Uniqueness keys on the id of whatever the job acts on: keyed on an absent
   # `meeting_id`, every event room's jobs for one action would count as
   # duplicates, a released room is keyed by the room itself, and a room
-  # deleted by its provider id by that id and its integration.
+  # deleted by its provider id is keyed by that id and its integration.
   defp insert_job(args, unique_keys) do
     job_changeset =
       new(args,
@@ -396,8 +371,13 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
 
   # A grid event's own calendar event (an attached Teams meeting) is never
   # recorded; should one be, it goes with the event, as a booking's does.
-  defp dispatch_event_room(action, %{room_id: id, provider_event_id: id} = room, executions),
-    do: handle_result(:ok, action, event_room_target(room), executions)
+  defp dispatch_event_room(
+         action,
+         %{room_id: room_id, provider_event_id: event_id} = room,
+         executions
+       )
+       when is_event_room(room_id, event_id),
+       do: handle_result(:ok, action, event_room_target(room), executions)
 
   defp dispatch_event_room(action, room, executions) do
     resolvable = %{
@@ -435,9 +415,10 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   # provider is left alone and only the local record converges.
   defp dispatch(
          action,
-         %{video_room_id: event_id, provider_event_id: event_id} = meeting,
+         %{video_room_id: room_id, provider_event_id: event_id} = meeting,
          executions
-       ),
+       )
+       when is_event_room(room_id, event_id),
        do: handle_result(:ok, action, meeting_target(meeting), executions)
 
   defp dispatch(action, meeting, executions) do
@@ -493,7 +474,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   #
   # Clearing the room id after a delete is what makes "still holding a room id"
   # mean "cleanup has not happened yet", which both
-  # `Tymeslot.Workers.OrphanedVideoRoomScanWorker` (cancelled meetings) and
+  # `Tymeslot.Workers.OrphanedVideoRoomScanWorker` (released meetings) and
   # `Tymeslot.Workers.ExpiredVideoRoomCleanupWorker` (meetings that ended a while
   # ago) rely on to converge instead of re-deleting the same rooms nightly.
   defp handle_result(:ok, action, target, _executions) when action in @removals,
@@ -556,14 +537,6 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
     {:discard, ErrorPolicy.discard_reason(categorized)}
   end
 
-  # The provider is throttling Tymeslot. Retrying at once would only extend the
-  # throttle, so the job snoozes on the growing interval room creation uses,
-  # which costs no attempt, until the snooze budget is spent.
-  defp handle_result({:error, :rate_limited}, _action, _target, executions)
-       when executions < @max_rate_limit_snoozes do
-    ErrorPolicy.to_result(:rate_limited, executions)
-  end
-
   # The provider's circuit breaker is open: every attempt made before it
   # recovers is refused instantly. Snooze past the recovery window, the same
   # policy `VideoRoomWorker` already applies, rather than burning one of this
@@ -572,13 +545,23 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
     ErrorPolicy.to_result(:circuit_open, executions, target.provider)
   end
 
-  defp handle_result({:error, reason}, action, target, _executions) do
-    Logger.warning(
-      "Provider video sync failed, will retry",
-      target.log ++ [action: action, reason: LogFormat.reason(reason)]
-    )
+  defp handle_result({:error, reason}, action, target, executions) do
+    case ErrorPolicy.categorize(reason) do
+      # The provider is throttling Tymeslot. Retrying at once would only extend
+      # the throttle, so the job snoozes on the growing interval room creation
+      # uses, which costs no attempt, until the snooze budget is spent.
+      # `categorize/1` recognises each shape providers report a 429 in.
+      {:error, :rate_limited} ->
+        ErrorPolicy.to_result(:rate_limited, executions)
 
-    {:error, reason}
+      _other ->
+        Logger.warning(
+          "Provider video sync failed, will retry",
+          target.log ++ [action: action, reason: LogFormat.reason(reason)]
+        )
+
+        {:error, reason}
+    end
   end
 
   # The booking's join links are dead and go with the room. Its calendar event

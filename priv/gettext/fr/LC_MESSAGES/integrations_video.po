@@ -62,6 +62,7 @@ msgid "App password is required"
 msgstr "Le mot de passe d’application est obligatoire"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Authentication failed - Please check your API key"
 msgstr "Échec de l’authentification - veuillez vérifier votre clé API"
@@ -90,6 +91,7 @@ msgid "Connected to Nextcloud Talk %{version}"
 msgstr "Connecté à Nextcloud Talk %{version}"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Connection failed: %{reason}"
 msgstr "Échec de la connexion : %{reason}"
@@ -100,6 +102,7 @@ msgid "Connection refused - Server may be down or URL incorrect"
 msgstr "Connexion refusée - le serveur est peut-être hors service ou l’URL incorrecte"
 
 #: lib/tymeslot/integrations/video/providers/mirotalk_provider.ex
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
 #, elixir-autogen, elixir-format
 msgid "Connection successful - API key is valid"
 msgstr "Connexion réussie - la clé API est valide"
@@ -609,3 +612,48 @@ msgstr "Zoom ne dispose pas de l’autorisation nécessaire pour reporter des r�
 #, elixir-autogen, elixir-format
 msgid "Zoom token refresh failed after 401. Please reconnect your Zoom account."
 msgstr "Échec du renouvellement du jeton Zoom après une erreur 401. Veuillez reconnecter votre compte Zoom."
+
+#: lib/tymeslot/integrations/video/providers/google_meet_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Google Meet was connected without permission to create meetings. Please reconnect your Google account and allow Google Meet access."
+msgstr "Google Meet a été connecté sans l’autorisation de créer des réunions. Veuillez reconnecter votre compte Google et autoriser l’accès à Google Meet."
+
+#: lib/tymeslot/integrations/video/provider_config.ex
+#, elixir-autogen, elixir-format
+msgid "API key integration with automatic room creation"
+msgstr "Intégration par clé API avec création automatique de salles"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Connection timed out - Please try again later"
+msgstr "Délai de connexion dépassé - veuillez réessayer plus tard"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Domain not found - Please try again later"
+msgstr "Domaine introuvable - veuillez réessayer plus tard"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Rate limited by Whereby - Please try again shortly"
+msgstr "Limite de requêtes Whereby atteinte - veuillez réessayer plus tard"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Unexpected response (status %{status}) - Please verify your API key"
+msgstr "Réponse inattendue (statut %{status}) - veuillez vérifier votre clé API"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Whereby server error (status %{status}) - Please try again later"
+msgstr "Erreur du serveur Whereby (statut %{status}) - veuillez réessayer plus tard"
+
+#: lib/tymeslot/integrations/video/providers/whereby_provider.ex
+#, elixir-autogen, elixir-format
+msgid "Whereby refused the API key. Edit this integration and enter a new API key."
+msgstr "Whereby a refusé la clé API. Modifiez cette intégration et saisissez une nouvelle clé API."
+
+#: lib/tymeslot/integrations/video/join_host_restriction.ex
+#, elixir-autogen, elixir-format
+msgid "While your account is new, video links can only point to a well-known meeting service, such as Zoom, Google Meet, Microsoft Teams, Webex, Whereby or meet.jit.si. This keeps people from using new accounts to send links to unknown sites. You can use your own address once your account is a few days old."
+msgstr "Tant que votre compte est récent, les liens vidéo ne peuvent mener qu’à un service de visioconférence reconnu, comme Zoom, Google Meet, Microsoft Teams, Webex, Whereby ou meet.jit.si. Cela évite que des comptes tout juste créés servent à envoyer des liens vers des sites inconnus. Vous pourrez utiliser votre propre adresse dès que votre compte aura quelques jours."

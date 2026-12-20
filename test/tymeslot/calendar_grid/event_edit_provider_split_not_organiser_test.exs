@@ -9,14 +9,15 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitNotOrganiserTest do
   organiser off it (see `Tymeslot.Integrations.Calendar.Outlook.Provider`).
   The split must be refused before the tail is created.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -25,14 +26,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitNotOrganiserTest do
   setup :verify_on_exit!
 
   defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
+    with_scoped_config(:tymeslot, key, module)
   end
 
   setup do
@@ -151,7 +145,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitNotOrganiserTest do
     end)
 
     assert {:error, %{reason: :not_organiser}} =
-             CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+             Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                recurrence_scope: :following
              )
 

@@ -7,14 +7,19 @@ defmodule Tymeslot.Auth.Registration do
 
   require Logger
 
+  alias Tymeslot.AppEnv
+
   alias Tymeslot.Auth.{
     AdminBootstrap,
+    DisposableEmail,
     ErrorFormatter,
     Helpers.AccountLogging,
     RateLimit,
     RegistrationAnnouncement,
     SignupSecurity,
+    UserQueries,
     UserSchema,
+    UserTokenQueries,
     Validation,
     Verification
   }
@@ -22,6 +27,7 @@ defmodule Tymeslot.Auth.Registration do
   alias Tymeslot.Emails.EmailScheduler
   alias Tymeslot.Infrastructure.Config
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Mailer
   alias Tymeslot.Profiles
   alias Tymeslot.Repo
   alias Tymeslot.Security.{InputProcessor, Password, RateLimiter}
@@ -39,29 +45,40 @@ defmodule Tymeslot.Auth.Registration do
   ## Options
     - `:ip` (required), `:user_agent` - the requesting client, for the rate
       limit, the audit trail and the registration broadcast
+    - `:form_shown_at` - when the sign-up form appeared, as
+      `Tymeslot.Security.SubmitTiming.start/0` read it; a form sent sooner
+      after than a person could is refused (`Tymeslot.Auth.SignupSecurity`).
+      Left out, the submit is not timed
+    - `:detected_locale` - the language the visitor's browser or session
+      asked for, recorded on the account so its first emails are in it
     - `:via` - `:signup_form` (the default) or `:provisioning`, for trusted
-      server-side callers with no browser. Provisioning skips the honeypot
-      and reCAPTCHA, which only a browser form can satisfy, and its
-      broadcast carries no terms acceptance or client, so the caller alone
-      decides whether legal terms were accepted. The rate limit applies
-      either way.
+      server-side callers with no browser. Provisioning skips the honeypot,
+      the headless browser check, the time to submit and the bot check, which
+      are meant for a browser form, and its broadcast carries no terms
+      acceptance or client, so the caller alone decides whether legal terms
+      were accepted. The rate limit applies either way.
 
   ## Returns
     - `{:ok, user, message}` when a new account was created. A verification
       email that could not be sent (rate limited, or a scheduling failure)
-      does not change this: the account waits for a resend.
+      does not change this: the account waits for a resend. The install's
+      first account, its admin, comes back already verified when the instance
+      discards email (`Tymeslot.Mailer.discards_mail?/0`): no link could reach
+      its owner, who would be locked out of their own install. `message` then
+      says to log in, and no verification email is sent.
     - `{:existing_account, message}` when no account was created because the
       address already had one, or because it has used up its own sign-up
-      allowance. `message` is the same one a new account gets, and nothing
-      user-facing may tell these apart: the owner of a taken address is
-      emailed instead (see `create_and_verify_user/2`), and an address over
+      allowance. `message` is the same one a new unverified account gets, and
+      nothing user-facing may tell these apart: the owner of a taken address
+      is emailed instead (see `create_and_verify_user/2`), and an address over
       its allowance is sent nothing. The distinct tag exists so machine
       callers cannot mistake it for a created account. A `:provisioning`
       caller is refused with `{:error, :rate_limited, message}` over the
       address's allowance instead.
-    - `{:honeypot, message}` when the honeypot caught a bot. Nothing is
-      created, but the reply and the verification allowance spent match a
-      real sign-up's, so the bot learns nothing.
+    - `{:honeypot, message}` when the honeypot caught a bot, or the browser
+      declared itself headless. Nothing is created, but the reply and the
+      verification allowance spent match a real sign-up's, so the bot learns
+      nothing.
     - `{:error, reason, message}` on failure with appropriate flash message,
       which never depends on whether the address has an account
   """
@@ -132,7 +149,7 @@ defmodule Tymeslot.Auth.Registration do
 
     case create_and_verify_user(validated_params, opts) do
       {:ok, :existing_account} -> {:existing_account, success_message()}
-      {:ok, user} -> {:ok, user, success_message()}
+      {:ok, user} -> {:ok, user, new_account_message(user)}
       {:error, _reason, _message} = error -> error
     end
   end
@@ -164,6 +181,11 @@ defmodule Tymeslot.Auth.Registration do
     {:honeypot, success_message()}
   end
 
+  defp new_account_message(%UserSchema{verified_at: nil}), do: success_message()
+
+  defp new_account_message(_verified_user),
+    do: dgettext("auth", "Account created successfully. You can now log in.")
+
   # One message for every outcome that reaches the mailbox, new account or
   # taken address alike.
   defp success_message do
@@ -181,18 +203,22 @@ defmodule Tymeslot.Auth.Registration do
   ]
 
   defp validate_input(params) do
-    case InputProcessor.validate_form(params, @signup_field_spec) do
-      {:ok, validated_params} ->
-        validate_terms(params, validated_params)
-
+    with {:ok, validated_params} <- InputProcessor.validate_form(params, @signup_field_spec),
+         :ok <- check_permanent_email(validated_params["email"]) do
+      validate_terms(params, validated_params)
+    else
       {:error, errors} ->
         AccountLogging.log_validation_failure("signup", params["email"], errors)
         {:error, :input, errors}
     end
   end
 
+  defp check_permanent_email(email) do
+    with {:error, message} <- DisposableEmail.check(email), do: {:error, %{email: message}}
+  end
+
   defp validate_terms(params, validated_params) do
-    if Application.get_env(:tymeslot, :enforce_legal_agreements, false) do
+    if AppEnv.get_env(:tymeslot, :enforce_legal_agreements, false) do
       if Validation.terms_accepted?(params["terms_accepted"]) do
         {:ok, validated_params}
       else
@@ -227,7 +253,7 @@ defmodule Tymeslot.Auth.Registration do
   end
 
   defp create_new_user(validated_params, opts) do
-    case create_user(validated_params, Keyword.fetch!(opts, :metadata)) do
+    case create_user(validated_params, opts) do
       {:ok, user} ->
         AccountLogging.log_user_created(user)
         verify_and_notify_user(user, opts)
@@ -341,7 +367,7 @@ defmodule Tymeslot.Auth.Registration do
         Logger.info("Created profile", user_id: user.id)
 
         # Notify apps about the completed registration
-        RegistrationAnnouncement.announce(user)
+        RegistrationAnnouncement.announce(user, :password)
         :ok
 
       {:error, reason} ->
@@ -361,7 +387,7 @@ defmodule Tymeslot.Auth.Registration do
   # A send that is refused or fails must not change the reply, because a taken
   # address never reaches this point and would answer differently. The user
   # can resend from the verify-email screen, or sign in to be sent a new link.
-  defp send_verification_email(user, ip) do
+  defp send_verification_email(%UserSchema{verified_at: nil} = user, ip) do
     case Verification.send_verification_email(user, ip) do
       {:ok, _updated_user} ->
         :ok
@@ -376,9 +402,28 @@ defmodule Tymeslot.Auth.Registration do
     {:ok, user}
   end
 
+  defp send_verification_email(verified_user, _ip), do: {:ok, verified_user}
+
+  # Only the bootstrap makes a new account an admin, so this is the install's
+  # first account and never a later sign-up.
+  defp verify_unreachable_admin(%UserSchema{is_admin: true} = user) do
+    if Mailer.discards_mail?() do
+      with {:ok, verified} <- UserTokenQueries.consume_verification_token(user) do
+        AccountLogging.log_user_verified(verified, "email_discarded")
+        {:ok, verified}
+      end
+    else
+      {:ok, user}
+    end
+  end
+
+  defp verify_unreachable_admin(user), do: {:ok, user}
+
   # The registration hook's job is enqueued in the same transaction, so the
   # account never commits without it (and the terms acceptance it records).
-  defp create_user(params, metadata) do
+  defp create_user(params, opts) do
+    metadata = Keyword.fetch!(opts, :metadata)
+
     user_params = %{
       email: params["email"],
       password: params["password"],
@@ -391,8 +436,9 @@ defmodule Tymeslot.Auth.Registration do
       Repo.transaction(fn ->
         with {:ok, user} <- Config.user_queries_module().create_user(user_params),
              {:ok, bootstrapped_user} <- AdminBootstrap.maybe_promote_first_user(user),
-             :ok <- RegistrationAnnouncement.enqueue_hook(bootstrapped_user.id, metadata) do
-          bootstrapped_user
+             {:ok, new_user} <- verify_unreachable_admin(bootstrapped_user),
+             :ok <- RegistrationAnnouncement.enqueue_hook(new_user.id, metadata) do
+          UserQueries.record_detected_locale(new_user, opts[:detected_locale])
         else
           {:error, changeset} -> Repo.rollback(changeset)
         end
@@ -435,7 +481,7 @@ defmodule Tymeslot.Auth.Registration do
     {:error, :auth, changeset}
   end
 
-  # Helper function to safely extract constraint errors without sensitive data
+  # Keeps only constraint violations, so the log carries no submitted values.
   defp extract_constraint_errors(changeset) do
     changeset.errors
     |> Enum.filter(fn {_field, {_message, opts}} ->

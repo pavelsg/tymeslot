@@ -17,14 +17,15 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
   fail identically on every attempt and should be discarded rather than
   consuming the queue for ten tries.
 
-  Both snoozing verdicts pace and bound themselves against how many times the
-  job has run, snoozes included, so callers pass
-  `Tymeslot.Workers.SnoozePolicy.executions/1` rather than `job.attempt`.
+  Every snoozing verdict is bounded by how many times the job has run, snoozes
+  included, so callers pass `Tymeslot.Workers.SnoozePolicy.executions/1` rather
+  than `job.attempt`. A rate limit or an outage that outlasts its snoozes falls
+  back to the job's ordinary retries, which end it.
   """
 
   require Logger
 
-  alias Tymeslot.Infrastructure.VideoCircuitBreaker
+  alias Tymeslot.Integrations.Video.CircuitBreaker, as: VideoCircuitBreaker
   alias Tymeslot.Integrations.Video.ProviderConfig
   alias Tymeslot.Workers.SnoozePolicy
 
@@ -41,6 +42,10 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
 
   # A provider outage is worth waiting out at a fixed, unhurried interval.
   @service_unavailable_snooze_seconds 120
+
+  # The execution at which a rate limit or an outage stops being snoozed: after
+  # about half an hour of throttling, or twenty minutes of an outage.
+  @max_wait_snoozes 10
 
   # A breaker stuck open forever (a decommissioned self-host, a revoked
   # tenant) must not snooze the job forever with it. Ten cycles is generous
@@ -59,25 +64,33 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
   # recorded against the discarded job.
   @terminal %{
     unauthorized: "Authentication failed",
+    insufficient_scope: "Video integration lacks a required permission",
     meeting_not_found: "Meeting not found",
     invalid_configuration: "Invalid configuration",
     video_integration_missing: "Video integration missing",
     video_integration_inactive: "Video integration inactive",
     video_integration_needs_reauth: "Video integration needs reconnecting",
-    video_meeting_not_enabled: "Account cannot host video meetings"
+    video_meeting_not_enabled: "Account cannot host video meetings",
+    # Graph refused a Teams meeting on an event in a calendar another person
+    # shares with the account: an answer about that calendar, which another
+    # attempt on the same event does not change.
+    teams_not_available_in_shared_calendar:
+      "Teams cannot be added to an event in a shared calendar"
   }
 
   # The terminal failures that are an expected end of the job rather than a
   # fault: the meeting is gone, or only the user can give it a video room. An
   # integration already flagged for reconnecting is one of these: its owner
   # was told when the provider first refused it, which is the failure
-  # reported (`:unauthorized`); every booking after that is refused here.
+  # reported (`:unauthorized`, `:insufficient_scope`); every booking after
+  # that is refused here.
   @expected_terminal [
     :meeting_not_found,
     :video_integration_missing,
     :video_integration_inactive,
     :video_integration_needs_reauth,
-    :video_meeting_not_enabled
+    :video_meeting_not_enabled,
+    :teams_not_available_in_shared_calendar
   ]
   @expected_discard_reasons @terminal |> Map.take(@expected_terminal) |> Map.values()
 
@@ -92,7 +105,16 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
   def categorize({:configuration_error, _details}), do: {:error, :invalid_configuration}
   def categorize(:configuration_error), do: {:error, :invalid_configuration}
 
-  def categorize({:http_error, status}) when is_integer(status) and status in 500..599,
+  # The providers that report statuses through `ApiResponse.handle_tagged/2`
+  # (Zoom, Teams, Google Meet) report a 429 as a status like any other, so it
+  # is recognised here rather than in each of them.
+  def categorize({:http_error, 429}), do: {:error, :rate_limited}
+  def categorize({:http_error, 429, _message}), do: {:error, :rate_limited}
+
+  def categorize({:http_error, status}) when status in 500..599,
+    do: {:error, :service_unavailable}
+
+  def categorize({:http_error, status, _message}) when status in 500..599,
     do: {:error, :service_unavailable}
 
   def categorize(:rate_limited), do: {:error, :rate_limited}
@@ -139,15 +161,15 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
   """
   @spec to_result(reason(), pos_integer()) :: result()
   def to_result(:rate_limited, executions) do
-    seconds =
+    wait_out(
+      :rate_limited,
+      executions,
       min(@max_rate_limit_snooze_seconds, @rate_limit_snooze_step_seconds * executions)
-
-    Logger.warning("Video API rate limited, snoozing", snooze_seconds: seconds)
-    {:snooze, seconds}
+    )
   end
 
-  def to_result(:service_unavailable, _executions),
-    do: {:snooze, @service_unavailable_snooze_seconds}
+  def to_result(:service_unavailable, executions),
+    do: wait_out(:service_unavailable, executions, @service_unavailable_snooze_seconds)
 
   # The provider's circuit breaker is open, so every attempt made before it
   # recovers fails instantly. Snoozing past the recovery window costs no
@@ -194,6 +216,24 @@ defmodule Tymeslot.Workers.VideoRoom.ErrorPolicy do
   end
 
   def to_result(reason, executions, _provider), do: to_result(reason, executions)
+
+  defp wait_out(reason, executions, seconds) do
+    case SnoozePolicy.snooze_or_exhaust(executions,
+           max_snoozes: @max_wait_snoozes,
+           base_seconds: seconds
+         ) do
+      {:snooze, seconds} ->
+        Logger.warning("Video provider cannot serve the call yet, snoozing",
+          reason: reason,
+          snooze_seconds: seconds
+        )
+
+        {:snooze, seconds}
+
+      :exhausted ->
+        {:error, reason}
+    end
+  end
 
   defp circuit_open_result(executions, recovery_seconds) do
     case SnoozePolicy.snooze_or_exhaust(executions,

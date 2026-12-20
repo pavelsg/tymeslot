@@ -1,18 +1,19 @@
 defmodule TymeslotWeb.BookingPageBookingTest do
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
   @moduletag :bookings
   @moduletag :scheduling
 
   use Oban.Testing, repo: Tymeslot.Repo
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   alias Tymeslot.BookingPages
   alias Tymeslot.Emails.EmailService
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Repo
+  alias Tymeslot.Test.ClockHelpers
   alias Tymeslot.TestMocks
   alias Tymeslot.Utils.UrlBuilder
   alias Tymeslot.Workers.EmailWorker
@@ -22,7 +23,6 @@ defmodule TymeslotWeb.BookingPageBookingTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    AvailabilityCache.clear_all()
     TestMocks.setup_all_mocks()
     :ok
   end
@@ -30,6 +30,7 @@ defmodule TymeslotWeb.BookingPageBookingTest do
   @timezone "America/New_York"
 
   setup do
+    ClockHelpers.freeze_clock_unless_frozen()
     user = insert(:user)
 
     profile =
@@ -81,6 +82,28 @@ defmodule TymeslotWeb.BookingPageBookingTest do
     assert meeting.booking_page_id == page.id
   end
 
+  test "a name of few emoji but many codepoints is refused beside the field", %{
+    conn: conn,
+    user: user
+  } do
+    # 40 characters to a reader, 280 codepoints to the column.
+    name = String.duplicate("👨‍👩‍👧‍👦", 40)
+    {:ok, view, _html} = live(conn, ~p"/joern/einfachiso?timezone=#{@timezone}")
+
+    BookingDriver.book(view,
+      attendee: %{attendee("emoji-name@example.com") | name: name},
+      until: :submitted
+    )
+
+    assert has_element?(
+             view,
+             "#booking-form_name-error",
+             "Name is too long (maximum 100 characters)"
+           )
+
+    refute Repo.get_by(MeetingSchema, organizer_user_id: user.id)
+  end
+
   # A type's own link under the page (`/<username>/<page>/<type>`) books it
   # through the page.
   @tag :capture_log
@@ -119,13 +142,7 @@ defmodule TymeslotWeb.BookingPageBookingTest do
   # (under the username), and the cancellation email leads back to the page.
   @tag :capture_log
   test "cancelling a page's booking emails a link back to the page", %{conn: conn, user: user} do
-    Application.put_env(:tymeslot, :email_service_module, EmailService)
-    Application.put_env(:swoosh, :shared_test_process, self())
-
-    on_exit(fn ->
-      Application.put_env(:tymeslot, :email_service_module, Tymeslot.EmailServiceMock)
-      Application.delete_env(:swoosh, :shared_test_process)
-    end)
+    with_scoped_config(:tymeslot, :email_service_module, EmailService)
 
     {:ok, view, _html} = live(conn, ~p"/joern/einfachiso?timezone=#{@timezone}")
     BookingDriver.book(view, attendee: attendee("cancel-booker@example.com"))

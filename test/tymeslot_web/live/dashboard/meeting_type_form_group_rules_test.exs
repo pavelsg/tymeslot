@@ -9,7 +9,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
   must not get past the server-side guard either.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :meeting_types
   @moduletag :live
@@ -20,6 +20,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
   import Tymeslot.Factory
 
   alias Ecto.UUID
+  alias Tymeslot.AppEnv
   alias Tymeslot.MeetingTypes
 
   setup :setup_dashboard_user
@@ -104,6 +105,22 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
       |> render_click("toggle_requires_approval", %{})
 
       refute reload(meeting_type).requires_approval
+    end
+
+    test "email verification does not block group bookings", %{conn: conn, user: user} do
+      meeting_type =
+        insert(:meeting_type,
+          user: user,
+          requires_email_verification: true,
+          locations: at_venue(user)
+        )
+
+      view = edit(conn, meeting_type)
+
+      refute has_element?(view, "input[phx-click='toggle_group_bookings'][disabled]")
+      view |> element("input[phx-click='toggle_group_bookings']") |> render_click()
+
+      assert %{requires_email_verification: true, max_participants: 10} = reload(meeting_type)
     end
 
     test "turning approval off makes group bookings available again",
@@ -271,9 +288,9 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
     end
 
     setup do
-      assigns = Application.get_env(:tymeslot, :feature_assigns, [])
+      assigns = AppEnv.get_env(:tymeslot, :feature_assigns, [])
 
-      setup_config(:tymeslot,
+      with_scoped_config(:tymeslot,
         feature_access_checker: DenyGroupBookingsChecker,
         feature_assigns: Keyword.put(assigns, :group_bookings_allowed, false)
       )
@@ -341,11 +358,11 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
     end
 
     test "Core's own default leaves the section unlocked", %{conn: conn, user: user} do
-      setup_config(:tymeslot,
+      with_scoped_config(:tymeslot,
         feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
         feature_assigns:
           Keyword.put(
-            Application.get_env(:tymeslot, :feature_assigns),
+            AppEnv.get_env(:tymeslot, :feature_assigns),
             :group_bookings_allowed,
             true
           )

@@ -8,15 +8,25 @@ defmodule Tymeslot.Workers.IntegrationAutoPauseWorkerTest do
   import Tymeslot.TestFixtures
   import Tymeslot.WorkerTestHelpers, only: [insert_unhealthy_health_row: 4]
 
+  alias Ecto.Changeset
+  alias Tymeslot.Integrations.Calendar.CalendarIntegrationActivationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Video.VideoIntegrationQueries
   alias Tymeslot.Profiles.ProfileQueries
+  alias Tymeslot.Test.TelemetryCapture
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.IntegrationAutoPauseWorker
 
   setup do
     user = create_user_fixture()
     %{user: user}
+  end
+
+  # The number of days each enqueued "paused" email will state.
+  defp paused_email_days do
+    for %{args: %{"action" => "send_integration_paused_notification"} = args} <-
+          all_enqueued(worker: EmailWorker),
+        do: args["cutoff_days"]
   end
 
   describe "perform/1 — prolonged unhealthy trigger" do
@@ -86,6 +96,83 @@ defmodule Tymeslot.Workers.IntegrationAutoPauseWorkerTest do
     end
   end
 
+  describe "perform/1 — telemetry" do
+    setup do
+      %{ref: TelemetryCapture.attach([[:tymeslot, :integration, :auto_paused]])}
+    end
+
+    test "names the sustained hard failures that paused a calendar", %{user: user, ref: ref} do
+      integration = insert(:calendar_integration, user: user, provider: "caldav")
+
+      insert_unhealthy_health_row(user, :calendar, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -3 * 24 * 3600, :second),
+        consecutive_hard_failures: 200
+      )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert_received {[:tymeslot, :integration, :auto_paused], ^ref, %{count: 1},
+                       %{kind: :calendar, provider: :caldav, trigger: :sustained_hard_failures}}
+    end
+
+    test "names the prolonged unhealthy streak that paused a calendar", %{user: user, ref: ref} do
+      integration = insert(:calendar_integration, user: user, provider: "caldav")
+
+      insert_unhealthy_health_row(user, :calendar, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -15 * 24 * 3600, :second),
+        consecutive_hard_failures: 5
+      )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert_received {[:tymeslot, :integration, :auto_paused], ^ref, %{count: 1},
+                       %{kind: :calendar, provider: :caldav, trigger: :prolonged_unhealthy}}
+    end
+
+    test "names both when both thresholds were crossed", %{user: user, ref: ref} do
+      integration = insert(:calendar_integration, user: user, provider: "caldav")
+
+      insert_unhealthy_health_row(user, :calendar, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -15 * 24 * 3600, :second),
+        consecutive_hard_failures: 200
+      )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert_received {[:tymeslot, :integration, :auto_paused], ^ref, %{count: 1},
+                       %{kind: :calendar, provider: :caldav, trigger: :both}}
+    end
+
+    test "reports a video integration under its own kind", %{user: user, ref: ref} do
+      integration = insert(:video_integration, user: user, provider: "zoom")
+
+      insert_unhealthy_health_row(user, :video, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -3600, :second),
+        consecutive_hard_failures: 200
+      )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert_received {[:tymeslot, :integration, :auto_paused], ^ref, %{count: 1},
+                       %{kind: :video, provider: :zoom, trigger: :sustained_hard_failures}}
+    end
+
+    test "reports nothing for an integration that is still within both thresholds",
+         %{user: user, ref: ref} do
+      integration = insert(:calendar_integration, user: user, provider: "caldav")
+
+      insert_unhealthy_health_row(user, :calendar, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -3 * 24 * 3600, :second),
+        consecutive_hard_failures: 5
+      )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert {:ok, %{is_active: true}} = CalendarIntegrationQueries.get(integration.id)
+      refute_received {[:tymeslot, :integration, :auto_paused], ^ref, _, _}
+    end
+  end
+
   describe "perform/1 — sustained hard-failures trigger" do
     test "deactivates integrations with 168+ consecutive hard failures even when streak is short",
          %{user: user} do
@@ -105,10 +192,37 @@ defmodule Tymeslot.Workers.IntegrationAutoPauseWorkerTest do
       {:ok, paused} = CalendarIntegrationQueries.get(integration.id)
       assert paused.is_active == false
 
-      assert_enqueued(
-        worker: EmailWorker,
-        args: %{"action" => "send_integration_paused_notification"}
+      # The email states the days it had been failing, not the 14-day cutoff.
+      assert paused_email_days() == [3]
+    end
+
+    test "the email says one day when the integration has been unhealthy for less",
+         %{user: user} do
+      integration = insert(:video_integration, user: user, is_active: true)
+
+      insert_unhealthy_health_row(user, :video, integration.id,
+        became_unhealthy_at: DateTime.add(DateTime.utc_now(), -3600, :second),
+        consecutive_hard_failures: 200
       )
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert paused_email_days() == [1]
+    end
+
+    test "pauses and emails when the start of the unhealthy streak is not recorded",
+         %{user: user} do
+      integration = insert(:calendar_integration, user: user, is_active: true)
+
+      user
+      |> insert_unhealthy_health_row(:calendar, integration.id, consecutive_hard_failures: 200)
+      |> Changeset.change(became_unhealthy_at: nil)
+      |> Repo.update!()
+
+      assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})
+
+      assert {:ok, %{is_active: false}} = CalendarIntegrationQueries.get(integration.id)
+      assert paused_email_days() == [1]
     end
 
     test "leaves flappy integrations alone (low consecutive hard failures, recent streak)",
@@ -230,7 +344,7 @@ defmodule Tymeslot.Workers.IntegrationAutoPauseWorkerTest do
       # Re-activate manually so the is_active gate is no longer the guard on
       # the second run. The Oban 90-day uniqueness window is now the only
       # mechanism that must prevent a duplicate notification job.
-      {:ok, reactivated} = CalendarIntegrationQueries.toggle_active(paused)
+      {:ok, reactivated} = CalendarIntegrationActivationQueries.toggle_active(paused)
       assert reactivated.is_active == true
 
       assert :ok = IntegrationAutoPauseWorker.perform(%Oban.Job{})

@@ -15,12 +15,13 @@ defmodule Tymeslot.Integrations.HealthCheck.HealthSweepChainTest do
 
   @moduletag :integration
   @moduletag :integrations
+  @moduletag sync: [:mox_global, :app_env]
 
   import Mox
   import Tymeslot.Factory
   import Tymeslot.Integrations.HealthCheckTestSetup
 
-  alias Tymeslot.Infrastructure.CalendarCircuitBreaker
+  alias Tymeslot.Integrations.Calendar.CircuitBreaker, as: CalendarCircuitBreaker
   alias Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries
   alias Tymeslot.Workers.{IntegrationHealthSweepWorker, IntegrationHealthWorker}
 

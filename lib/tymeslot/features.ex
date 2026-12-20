@@ -7,6 +7,7 @@ defmodule Tymeslot.Features do
 
   require Logger
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Features.AccessErrors
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.Logging.LogFormat
@@ -16,7 +17,7 @@ defmodule Tymeslot.Features do
   @spec check_access(integer(), atom()) :: :ok | {:error, access_error()}
   def check_access(user_id, feature) when is_integer(user_id) and is_atom(feature) do
     module =
-      Application.get_env(
+      AppEnv.get_env(
         :tymeslot,
         :feature_access_checker,
         Tymeslot.Features.DefaultAccessChecker
@@ -32,9 +33,6 @@ defmodule Tymeslot.Features do
           error
 
         {:error, :feature_disabled} = error ->
-          error
-
-        {:error, :pro_required} = error ->
           error
 
         {:error, :stripe_required} = error ->
@@ -87,17 +85,23 @@ defmodule Tymeslot.Features do
   may actually be *persisted* without a live account is a separate question,
   answered by the meeting-type changeset.
 
-  Four call sites — the dashboard init hook, the integrations hub, the payments
-  controller and the meeting-type form — each carried their own copy of this
-  decision and cited three different, mutually inconsistent authorities for it,
-  one of which holds no gate at all. This is the authority.
+  Every surface that shows or configures payments (the dashboard init hook,
+  the integrations hub, the payments controller and the meeting-type form)
+  must ask this function rather than decide for itself.
   """
   @spec meeting_payments_allowed?(integer()) :: boolean()
-  def meeting_payments_allowed?(user_id) do
+  def meeting_payments_allowed?(user_id), do: meeting_payments_access(user_id) == :ok
+
+  @doc """
+  `meeting_payments_allowed?/1` with the reason for a refusal: `:ok` when the
+  host may use meeting payments, `{:error, :stripe_required}` included, and
+  otherwise the `check_access/2` error, for a caller that tells the host why.
+  """
+  @spec meeting_payments_access(integer()) :: :ok | {:error, access_error()}
+  def meeting_payments_access(user_id) do
     case check_access(user_id, :meeting_payments) do
-      :ok -> true
-      {:error, :stripe_required} -> true
-      _denied -> false
+      {:error, :stripe_required} -> :ok
+      result -> result
     end
   end
 end

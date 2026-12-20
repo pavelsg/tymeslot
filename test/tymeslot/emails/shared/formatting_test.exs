@@ -130,6 +130,12 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
       assert Formatting.format_date_short(~D[2024-01-05], "es") == "5/1"
     end
 
+    test "Dutch locale writes the day and an abbreviated month" do
+      assert Formatting.format_date_short(~D[2024-11-25], "nl") == "25 nov."
+      assert Formatting.format_date_short(~D[2024-01-05], "nl") == "5 jan."
+      assert Formatting.format_date_short(~D[2024-05-05], "nl") == "5 mei"
+    end
+
     test "works with DateTime input" do
       assert Formatting.format_date_short(~U[2024-11-25 14:30:00Z], "en") == "25 Nov"
       assert Formatting.format_date_short(~U[2024-11-25 14:30:00Z], "de") == "25.11."
@@ -180,6 +186,17 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
       datetime = DateTime.from_naive!(~N[2024-11-25 14:30:00], "America/New_York")
 
       assert Formatting.format_time(datetime, "en") == "02:30 PM EST"
+    end
+  end
+
+  describe "format_reminder_label/2" do
+    # The label follows a preposition ("за 1 годину до початку"), so a case
+    # language takes the accusative, not a bare duration's nominative.
+    test "inflects the lead time for the sentence it goes into" do
+      assert Formatting.format_reminder_label(%{value: 1, unit: "hours"}, "uk") == "1 годину"
+      assert Formatting.format_duration(60, "uk") != "1 годину"
+      assert Formatting.format_reminder_label(%{value: 1, unit: "days"}, "uk") == "1 день"
+      assert Formatting.format_reminder_label(%{value: 30, unit: "minutes"}, "en") == "30 minutes"
     end
   end
 

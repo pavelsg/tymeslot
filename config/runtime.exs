@@ -20,6 +20,11 @@ if config_env() != :test do
     end
 
   Tymeslot.Infrastructure.DotenvLoader.load(dotenv_paths)
+
+  # After the files, so that a value in one of them wins over the image's own.
+  System.get_env()
+  |> Tymeslot.Infrastructure.DockerImageDefaults.missing()
+  |> System.put_env()
 end
 
 # Helper to parse IP addresses using Erlang's built-in parser
@@ -50,7 +55,6 @@ end
 # system starts, so it is typically used to load production configuration
 # and secrets from environment variables or elsewhere. Do not define
 # any compile-time configuration in here, as it won't be applied.
-# The block below contains prod specific runtime configuration.
 
 # =============================================================================
 # HTTP PROXY CONFIGURATION
@@ -157,9 +161,10 @@ if config_env() == :prod do
   # A default value is used in config/dev.exs and config/test.exs but you
   # want to use a different value for prod and you most likely don't want
   # to check this value into version control, so we use an environment
-  # variable instead.
+  # variable instead. The Docker image generates one when none is set and keeps
+  # it on the data volume, which PersistedSecrets reads.
   secret_key_base =
-    System.get_env("SECRET_KEY_BASE") ||
+    Tymeslot.Infrastructure.PersistedSecrets.secret_key_base() ||
       raise """
       environment variable SECRET_KEY_BASE is missing.
       You can generate one by calling: mix phx.gen.secret
@@ -173,7 +178,7 @@ if config_env() == :prod do
   # old format), so existing deployments upgrade with no change; a malformed
   # value stops the boot (see Tymeslot.Security.Encryption.Keyring). Once a key
   # is set, run the re-encryption sweep (see README, "Data-at-rest encryption").
-  data_encryption_key = System.get_env("DATA_ENCRYPTION_KEY")
+  data_encryption_key = Tymeslot.Infrastructure.PersistedSecrets.data_encryption_key()
   data_encryption_keys = System.get_env("DATA_ENCRYPTION_KEYS")
 
   # Blank counts as unset, as it does for the keyring: Compose passes an unset
@@ -199,7 +204,57 @@ if config_env() == :prod do
       System.get_env("CLOUDRON_APP_DOMAIN") ||
       raise("environment variable PHX_HOST is missing")
 
-  port = String.to_integer(System.get_env("PORT") || "4000")
+  port = Tymeslot.Infrastructure.EnvValue.port!("PORT", System.get_env("PORT")) || 4000
+
+  # A loopback host (the quick start's PHX_HOST=localhost) is reached directly on
+  # the container's port, with no TLS-terminating proxy in front, so its URLs
+  # default to http on that port. Any other host is assumed to sit behind a
+  # reverse proxy (nginx, Caddy, Traefik, ...) on the standard ports, so it
+  # defaults to https and its generated URLs carry no port (https://example.com,
+  # not :443).
+  loopback_host? = host in ["localhost", "127.0.0.1", "::1"]
+
+  # URL scheme: Cloudron always uses https; Docker can override the default,
+  # which a set-but-blank URL_SCHEME= keeps.
+  url_scheme =
+    case deployment_type do
+      "cloudron" ->
+        "https"
+
+      "docker" ->
+        Tymeslot.Infrastructure.EnvValue.blank_to_nil(System.get_env("URL_SCHEME")) ||
+          if(loopback_host?, do: "http", else: "https")
+    end
+
+  # URL_PORT pins the port generated links carry, for an address the defaults
+  # get wrong: a LAN install reached as http://192.168.1.10:4000 with no proxy,
+  # or a port mapping whose host side differs from PORT.
+  url_port_override =
+    Tymeslot.Infrastructure.EnvValue.port!("URL_PORT", System.get_env("URL_PORT"))
+
+  # URL port for generation (what appears in generated URLs)
+  url_port =
+    case deployment_type do
+      "cloudron" ->
+        443
+
+      "docker" ->
+        cond do
+          url_port_override -> url_port_override
+          url_scheme == "https" -> 443
+          loopback_host? -> port
+          true -> 80
+        end
+    end
+
+  # An IPv6 address needs brackets in an origin; without them it parses to no
+  # host, which Phoenix raises on. Only an address bracketed: a host carrying a
+  # port (cal.example.com:8443) inside brackets would match no browser's origin.
+  origin_host =
+    case :inet.parse_address(String.to_charlist(host)) do
+      {:ok, address} when tuple_size(address) == 8 -> "[#{host}]"
+      _not_ipv6 -> host
+    end
 
   # Allowed origins for LiveView WebSocket (align with CSP 'connect-src' and site origin)
   # Both Cloudron and Docker build an allow-list from the host
@@ -209,40 +264,38 @@ if config_env() == :prod do
         ["https://#{host}", "http://#{host}"]
 
       "docker" ->
-        case System.get_env("WS_ALLOWED_ORIGINS") do
-          nil ->
-            [
-              "https://#{host}",
-              "http://#{host}",
-              "http://localhost:4000",
-              "https://localhost:4000"
-            ]
+        # Blank, or nothing but commas, is the same as unset: Phoenix raises on
+        # an empty origin, and an empty list would refuse every browser.
+        case Tymeslot.Infrastructure.EnvValue.list(System.get_env("WS_ALLOWED_ORIGINS")) do
+          [] ->
+            # A browser sends its origin with the port, so the host is accepted
+            # on the standard ports, on the listening port (a LAN address
+            # reached with no proxy in front) and on URL_PORT. A loopback host
+            # is accepted by any of its names. Port 4000 on localhost stays
+            # accepted whatever PORT says, for a container published there
+            # through a port mapping. Other hosts stay refused, which is what
+            # stops another site from opening an authenticated socket.
+            names =
+              if loopback_host?,
+                do: Enum.uniq([origin_host, "localhost", "127.0.0.1", "[::1]"]),
+                else: [origin_host]
 
-          list ->
-            list
-            |> String.split(",")
-            |> Enum.map(&String.trim/1)
+            ports = Enum.uniq([port | List.wrap(url_port_override)])
+
+            Enum.uniq(
+              ["https://#{origin_host}", "http://#{origin_host}"] ++
+                for(
+                  name <- names,
+                  origin_port <- ports,
+                  scheme <- ["http", "https"],
+                  do: "#{scheme}://#{name}:#{origin_port}"
+                ) ++
+                ["http://localhost:4000", "https://localhost:4000"]
+            )
+
+          origins ->
+            origins
         end
-    end
-
-  config :tymeslot, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
-
-  # URL scheme: Cloudron always uses https, Docker defaults to https but can override
-  # Production deployments should use https via reverse proxy (nginx, Caddy, Traefik, etc.)
-  url_scheme =
-    case deployment_type do
-      "cloudron" -> "https"
-      "docker" -> System.get_env("URL_SCHEME", "https")
-    end
-
-  # URL port for generation (what appears in generated URLs)
-  # Production: Always use standard ports (80/443) - assumes reverse proxy on standard ports
-  # Dev: Uses PORT variable directly (e.g., 4000) via dev.exs
-  # This ensures production URLs never include port suffix (https://example.com not https://example.com:443)
-  url_port =
-    case deployment_type do
-      "cloudron" -> 443
-      "docker" -> if url_scheme == "https", do: 443, else: 80
     end
 
   # Listen IP configuration
@@ -291,16 +344,36 @@ if config_env() == :prod do
   # are proxy hops rather than visitors. Like the flag above, this one key drives
   # the LiveView socket path and, through `ClientIP.remote_ip_proxies/0`, the
   # `RemoteIp` plug. An entry that does not parse stops the release here rather
-  # than raising inside `RemoteIp` on every request.
+  # than raising inside `RemoteIp` on every request. The ranges a hosting
+  # platform's own edge connects from are added to the operator's list.
   config :tymeslot,
          :trusted_proxies,
-         Tymeslot.Security.TrustedProxies.from_env(System.get_env("TRUSTED_PROXIES"))
+         Enum.uniq(
+           Tymeslot.Security.TrustedProxies.from_env(System.get_env("TRUSTED_PROXIES")) ++
+             Tymeslot.Security.TrustedProxies.platform_ranges(System.get_env())
+         )
+
+  # Whether a private peer may name the visitor it forwards for (the default).
+  # A value that is neither true nor false stops the release, since a misspelt
+  # `false` would otherwise leave forged headers trusted.
+  config :tymeslot,
+         :trust_private_peers,
+         Tymeslot.Infrastructure.EnvValue.boolean!(
+           "TRUST_PRIVATE_PEERS",
+           System.get_env("TRUST_PRIVATE_PEERS"),
+           true
+         )
 
   # Configure Oban for production
   # Queue definitions in config.exs are loaded at runtime by application.ex
   # This allows SaaS to extend Core queues via :oban_additional_queues config
   config :tymeslot, Oban,
     repo: Tymeslot.Repo,
+    # Leadership (cron, pruning, rescue) is held per node name. The
+    # distribution name is tymeslot@127.0.0.1 in every container, so two
+    # instances on one database, as in a deploy overlap, would both lead and
+    # insert every cron job twice; the container's hostname tells them apart.
+    node: :inet.gethostname() |> elem(1) |> List.to_string(),
     # Allow in-flight jobs 15 seconds to finish on shutdown. Whatever is still
     # running when that expires is killed with its row left `executing`: the
     # grace period reschedules nothing, which is what the lifeline is for.
@@ -314,7 +387,7 @@ if config_env() == :prod do
     lifeline: [rescue_after: {6, :hours}],
     pruner: [max_age: {7, :days}],
     # The crontab itself is `:oban_crontab` in config.exs, shared with dev;
-    # `Tymeslot.Infrastructure.ObanCron.extend/1` fills it in at startup.
+    # `Tymeslot.Application.ObanCron.extend/1` fills it in at startup.
     cron: []
 
   # Disable the Zoom update scope where the Marketplace app behind this
@@ -328,13 +401,14 @@ if config_env() == :prod do
   # Configure mailer based on EMAIL_ADAPTER setting. `Tymeslot.Mailer.Providers`
   # owns the list of supported values and the variables each one reads; an
   # unrecognised value raises rather than silently discarding every email.
-  # Default to smtp for self-hosted deployments.
+  # Default to smtp for self-hosted deployments, bar the Docker image, whose own
+  # default DockerImageDefaults has set by now.
   # On Cloudron: auto-detect sendmail addon when EMAIL_ADAPTER is not explicitly set.
   # A set-but-blank EMAIL_ADAPTER= is treated the same as unset, so it falls
   # through to the default/auto-detection below instead of raising as an
   # unrecognised provider name.
   email_adapter_explicit =
-    "EMAIL_ADAPTER" |> System.get_env() |> Tymeslot.Mailer.Providers.blank_to_nil()
+    "EMAIL_ADAPTER" |> System.get_env() |> Tymeslot.Infrastructure.EnvValue.blank_to_nil()
 
   mailer_config =
     cond do
@@ -383,7 +457,7 @@ if config_env() not in [:prod, :test] do
   email_adapter =
     "EMAIL_ADAPTER"
     |> System.get_env()
-    |> Tymeslot.Mailer.Providers.blank_to_nil()
+    |> Tymeslot.Infrastructure.EnvValue.blank_to_nil()
     |> Kernel.||(email_adapter_default)
 
   # A provider whose credentials are absent falls back to the local mailbox at
@@ -428,21 +502,11 @@ from_name =
 config :tymeslot, :email,
   from_name: from_name,
   from_email: from_email,
-  support_email: System.get_env("EMAIL_SUPPORT_ADDRESS") || from_email,
   contact_recipient: System.get_env("EMAIL_CONTACT_RECIPIENT") || from_email,
   domain:
     System.get_env("PHX_HOST") ||
       System.get_env("CLOUDRON_APP_DOMAIN") ||
       "tymeslot.app"
-
-# User-owned SMTP identities are opt-in. Fail closed on typos rather than
-# accidentally enabling a user-controlled outbound connection boundary.
-case System.get_env("USER_SMTP_ENABLED") do
-  nil -> :ok
-  "true" -> config :tymeslot, user_smtp_enabled: true
-  "false" -> config :tymeslot, user_smtp_enabled: false
-  _other -> raise "USER_SMTP_ENABLED must be true or false"
-end
 
 # Error tracking: every exception, crash and discarded job is stored in the
 # application database (ErrorTracker) with its request, LiveView or job
@@ -475,6 +539,14 @@ if System.get_env("ADMIN_ALERTS_ENABLED") in ["true", "1", "yes"] do
   config :tymeslot, :admin_alerts_enabled, true
 end
 
+# Abuse reports — disabled by default; see `:abuse_reports_enabled` in
+# config.exs. Reports are delivered as admin alerts.
+case System.get_env("ABUSE_REPORTS_ENABLED") do
+  value when value in ["true", "1", "yes"] -> config :tymeslot, :abuse_reports_enabled, true
+  value when value in ["false", "0", "no"] -> config :tymeslot, :abuse_reports_enabled, false
+  _unset -> :ok
+end
+
 case System.get_env("ADMIN_ALERT_EMAIL") do
   nil -> :ok
   "" -> :ok
@@ -486,21 +558,9 @@ if config_env() == :prod do
   stripe_secret_key = System.get_env("STRIPE_SECRET_KEY")
 
   if stripe_secret_key do
-    config :stripity_stripe,
-      api_key: stripe_secret_key
+    config :tymeslot, :stripe_secret_key, stripe_secret_key
 
-    # Stripe webhook secret (optional)
-    stripe_webhook_secret = System.get_env("STRIPE_WEBHOOK_SECRET")
-
-    if stripe_webhook_secret do
-      config :tymeslot, :stripe_webhook_secret, stripe_webhook_secret
-    else
-      Logger.warning(
-        "STRIPE_WEBHOOK_SECRET not set: /webhooks/stripe refuses every delivery with a 503"
-      )
-    end
-
-    # Stripe Connect webhook secret (separate from the platform webhook secret)
+    # Stripe Connect webhook secret
     stripe_connect_webhook_secret = System.get_env("STRIPE_CONNECT_WEBHOOK_SECRET")
 
     if stripe_connect_webhook_secret do
@@ -530,6 +590,21 @@ end
 case String.downcase(System.get_env("MEETING_PAYMENTS_ENABLED", "false")) do
   truthy when truthy in ["true", "1", "yes"] ->
     config :tymeslot, :meeting_payments_enabled, true
+
+  _ ->
+    :ok
+end
+
+# Whether users may send booking emails from their own email server. Unset
+# leaves it to the admin settings page; a recognised value pins the setting
+# there (Tymeslot.AppSettings.EnvPins), and any other value is reported at
+# boot and changes nothing.
+case String.downcase(System.get_env("CUSTOM_SENDER_ENABLED", "")) do
+  truthy when truthy in ["true", "1", "yes"] ->
+    config :tymeslot, :custom_sender_enabled, true
+
+  falsy when falsy in ["false", "0", "no"] ->
+    config :tymeslot, :custom_sender_enabled, false
 
   _ ->
     :ok
@@ -577,10 +652,7 @@ end
 
 # Development/test environment Stripe configuration
 if config_env() in [:dev, :test] do
-  config :stripity_stripe,
-    api_key: System.get_env("STRIPE_SECRET_KEY", "sk_test_fake")
-
-  config :tymeslot, :stripe_webhook_secret, System.get_env("STRIPE_WEBHOOK_SECRET")
+  config :tymeslot, :stripe_secret_key, System.get_env("STRIPE_SECRET_KEY", "sk_test_fake")
 
   config :tymeslot,
          :stripe_connect_webhook_secret,
@@ -630,6 +702,10 @@ config :tymeslot,
 
 config :tymeslot, registration_enabled: System.get_env("REGISTRATION_ENABLED", "true") == "true"
 config :tymeslot, password_auth_enabled: System.get_env("PASSWORD_AUTH_ENABLED", "true") == "true"
+
+# On unless switched off in so many words, so a mistyped value keeps the check
+config :tymeslot,
+  block_disposable_emails: System.get_env("BLOCK_DISPOSABLE_EMAILS", "true") != "false"
 
 # Social Authentication Configuration
 # These environment variables control whether social login is enabled
@@ -834,29 +910,45 @@ config :tymeslot, :recaptcha,
   expected_hostnames: recaptcha_expected_hostnames
 
 # The enabled flags are seeded from env in non-test environments only — test
-# config sets them explicitly in config/test.exs so the
-# developer shell can't accidentally enable reCAPTCHA for tests by exporting
-# RECAPTCHA_SIGNUP_ENABLED.
+# config sets them explicitly in config/test.exs so the developer shell can't
+# accidentally enable bot protection for tests by exporting
+# CAPTCHA_SIGNUP_ENABLED. The deprecated RECAPTCHA_*_ENABLED names are read
+# when the CAPTCHA_* one is unset. The :captcha parent is shared with the other
+# provider-neutral keys, so every write to it merges into the existing keyword.
 if config_env() != :test do
-  config :tymeslot, :recaptcha,
-    signup_enabled: System.get_env("RECAPTCHA_SIGNUP_ENABLED", "false") == "true",
-    booking_enabled: System.get_env("RECAPTCHA_BOOKING_ENABLED", "false") == "true"
-end
+  captcha_flag = fn vars ->
+    case Tymeslot.AppSettings.EnvPins.first_set(System.get_env(), vars) do
+      {_var, value} -> value == "true"
+      nil -> false
+    end
+  end
 
-# Admin-editable settings whose environment variable the operator has set.
-# A pinned setting outranks a value saved on the admin settings page, which
-# shows it greyed out and names the variable. Only a value the variable's
-# parse above explicitly recognises pins it; an unrecognised one (say
-# REGISTRATION_ENABLED=1) is logged at boot and leaves the admin page in
-# charge. Not seeded in test, for the same reason as the reCAPTCHA flags
-# above: tests pin settings explicitly.
-if config_env() != :test do
+  config :tymeslot, :captcha,
+    signup_enabled: captcha_flag.(["CAPTCHA_SIGNUP_ENABLED", "RECAPTCHA_SIGNUP_ENABLED"]),
+    booking_enabled: captcha_flag.(["CAPTCHA_BOOKING_ENABLED", "RECAPTCHA_BOOKING_ENABLED"])
+
+  # Admin-editable settings whose environment variable the operator has set.
+  # A pinned setting outranks a value saved on the admin settings page, which
+  # shows it greyed out and names the variable. Only a value the variable's
+  # parse above explicitly recognises pins it; an unrecognised one (say
+  # REGISTRATION_ENABLED=1) is logged at boot and leaves the admin page in
+  # charge. Not seeded in test, for the same reason as the bot-protection flags
+  # above: tests pin settings explicitly.
   {env_pinned_settings, env_unrecognised_settings} =
     Tymeslot.AppSettings.EnvPins.from_env(System.get_env())
 
   config :tymeslot,
     env_pinned_settings: env_pinned_settings,
-    env_unrecognised_settings: env_unrecognised_settings
+    env_unrecognised_settings: env_unrecognised_settings,
+    env_deprecated_vars: Tymeslot.AppSettings.EnvPins.deprecated(System.get_env())
+
+  # Provider and difficulty are set only when the variable holds a recognised
+  # value (see EnvPins); otherwise they stay unset so the saved admin value or
+  # the computed default applies.
+  for {key, child} <- [captcha_provider: :provider, altcha_difficulty: :altcha_difficulty],
+      var = env_pinned_settings[key] do
+    config :tymeslot, :captcha, [{child, var |> System.get_env() |> String.trim()}]
+  end
 end
 
 # Webhook base URL for inbound push notifications from calendar providers.
@@ -879,9 +971,8 @@ end
 # Operators who intentionally run those integrations on a private network — the
 # common self-hosting case — opt out by setting ALLOW_PRIVATE_IPS_FOR_CALENDAR=true.
 #
-# For backwards compatibility this also satisfies video, which it was originally
-# documented as covering, unless ALLOW_PRIVATE_IPS_FOR_VIDEO below is set;
-# that is the switch to reach for now.
+# This also satisfies video unless ALLOW_PRIVATE_IPS_FOR_VIDEO below is set;
+# that is the dedicated video switch.
 #
 # This does NOT relax webhook SSRF protection (Tymeslot.Webhooks.SsrfValidator);
 # webhooks have their own switch (ALLOW_PRIVATE_IPS_FOR_WEBHOOKS below).
@@ -915,6 +1006,22 @@ if config_env() != :test and allow_private_ips_for_video != "" do
   config :tymeslot,
          :allow_private_ips_for_video,
          allow_private_ips_for_video in ["true", "1", "yes"]
+end
+
+# Integration addresses (CalDAV servers, calendar feeds, self-hosted video) are
+# refused at save when they name a port other than the usual web ones: none,
+# 80, 443, 2079-2080 (cPanel), 5000-5001 (Synology), 5232 (Radicale) or
+# 8000-8999 (Tymeslot.Security.SsrfGuard.validate_port/2).
+# EXTRA_INTEGRATION_PORTS widens that for a server that listens elsewhere, as a
+# comma-separated list of ports and ranges such as "3000,9000-9100". A value
+# that is not one stops the boot rather than being ignored. The private-address
+# opt-outs above (calendar, video) lift the port rule too.
+extra_integration_ports = String.trim(System.get_env("EXTRA_INTEGRATION_PORTS", ""))
+
+if config_env() != :test and extra_integration_ports != "" do
+  config :tymeslot,
+         :extra_integration_ports,
+         Tymeslot.Security.SsrfGuard.parse_ports!(extra_integration_ports)
 end
 
 # Webhook-scoped sibling of the above. In :prod, outbound webhook deliveries to

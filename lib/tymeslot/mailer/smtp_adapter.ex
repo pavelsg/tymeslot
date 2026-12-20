@@ -24,6 +24,11 @@ defmodule Tymeslot.Mailer.SMTPAdapter do
   that adapter's shapes too: a failure inside the transaction is
   `{:send, {type, host, message}}`.
 
+  The message is encoded before the session is opened, so one that cannot be
+  encoded safely (a line break in an address would inject SMTP commands) is
+  returned as an error without contacting the relay: `:invalid_recipient` when
+  the address is one it is sent to, which no retry can deliver.
+
   `require_auth: true` refuses a relay without AUTH. User-configured SMTP
   must set this option; trusted deployment relays retain the legacy fallback.
 
@@ -52,9 +57,10 @@ defmodule Tymeslot.Mailer.SMTPAdapter do
   def deliver(%Email{} = email, config) do
     options = SMTP.gen_smtp_config(config)
 
-    with {:ok, client} <- open_session(options, config) do
+    with {:ok, body} <- encode(email, config),
+         {:ok, client} <- open_session(options, config) do
       notify_session_opened(config)
-      message = {Helpers.sender(email), recipients(email), Helpers.body(email, config)}
+      message = {Helpers.sender(email), recipients(email), body}
 
       try do
         case :gen_smtp_client.deliver(client, message) do
@@ -67,6 +73,12 @@ defmodule Tymeslot.Mailer.SMTPAdapter do
       after
         :gen_smtp_client.close(client)
       end
+    end
+  end
+
+  defp encode(email, config) do
+    with {:error, {:invalid_address, address}} = error <- Helpers.safe_body(email, config) do
+      if address in recipients(email), do: {:error, :invalid_recipient}, else: error
     end
   end
 
@@ -111,18 +123,18 @@ defmodule Tymeslot.Mailer.SMTPAdapter do
     open_owned_by(options, owner, true)
   rescue
     _error ->
-      Logger.warning("User SMTP session failed unexpectedly")
+      Logger.warning("Custom sender session failed unexpectedly")
       {:error, :invalid_smtp_response}
   catch
     _kind, _reason ->
-      Logger.warning("User SMTP session terminated unexpectedly")
+      Logger.warning("Custom sender session terminated unexpectedly")
       {:error, :invalid_smtp_response}
   end
 
   defp open_safely(options, owner, false), do: open_owned_by(options, owner, false)
 
   # `auth: :always` makes a rejected login fail loudly, but it also refuses a
-  # relay that offers no AUTH at all, which `:if_available` used to send to
+  # relay that offers no AUTH at all, which `:if_available` would send to
   # without logging in. Credentials left configured for such a relay are a
   # harmless leftover rather than a wrong password, so that one case is
   # reopened without a login instead of failing every send. Stripping AUTH

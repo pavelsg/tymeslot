@@ -6,6 +6,7 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
 
   @moduletag :emails
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Swoosh.TestAssertions
   import Tymeslot.ConfigTestHelpers
@@ -13,10 +14,10 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
   alias Ecto.Changeset
   alias Tymeslot.Clock
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.UserSmtpSettingsSchema
+  alias Tymeslot.EmailSending.SendingIdentitySchema
+  alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.Polls.PollQueries
-  alias Tymeslot.Security.Encryption
   alias Tymeslot.Test.FakeSmtpRelay
   alias Tymeslot.Workers.EmailWorker
 
@@ -39,9 +40,9 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
 
   setup %{certificates: certificates} do
     with_config(:tymeslot,
-      user_smtp_enabled: true,
-      user_smtp_destination_module: Destination,
-      user_smtp_cacertfile: certificates.cacertfile
+      custom_sender_enabled: true,
+      custom_sender_destination_module: Destination,
+      custom_sender_cacertfile: certificates.cacertfile
     )
 
     owner = insert(:user)
@@ -84,7 +85,8 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
     for {action, args} <- [
           {"send_poll_invitation", %{"participant_id" => context.participant.id}},
           {"send_poll_participant_link", %{"participant_id" => context.participant.id}},
-          {"send_poll_deadline_reminders", %{"poll_id" => context.poll.id}}
+          {"send_poll_deadline_reminders",
+           %{"poll_id" => context.poll.id, "relevant_until" => nil}}
         ] do
       assert :ok = run(job(action, args))
       body = message()
@@ -107,7 +109,8 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
       rcpt_replies: %{other.email => "451 Temporary mailbox failure"}
     )
 
-    job = job("send_poll_deadline_reminders", %{"poll_id" => context.poll.id})
+    job =
+      job("send_poll_deadline_reminders", %{"poll_id" => context.poll.id, "relevant_until" => nil})
 
     assert {:error, _reason} = run(job)
     first = message()
@@ -201,23 +204,29 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
        context do
     job = job("send_poll_cancelled", cancellation_args(context))
     Repo.delete!(context.owner)
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
 
     assert {:discard, "poll host not found"} = run(job)
     refute_email_sent()
     refute_received {:smtp_relay, _event}
-    refute Repo.get(UserSmtpSettingsSchema, context.settings.id)
+    refute Repo.get(SendingIdentitySchema, context.settings.id)
   end
 
-  test "cancellation snapshots respect a host's pending account deletion", context do
+  test "cancellation snapshots still reach participants while the host's deletion is pending",
+       context do
+    with_config(:tymeslot, custom_sender_enabled: false)
     job = job("send_poll_cancelled", cancellation_args(context))
 
     context.owner
     |> Changeset.change(deletion_scheduled_at: DateTime.truncate(Clock.utc_now(), :second))
     |> Repo.update!()
 
-    assert {:discard, "host account pending deletion"} = run(job)
-    refute_email_sent()
+    assert :ok = run(job)
+
+    assert_email_sent(fn email ->
+      assert [{_name, address}] = email.to
+      assert address == context.participant.email
+    end)
   end
 
   test "a custom account authentication failure never falls back to platform delivery", context do
@@ -233,7 +242,7 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
   test "feature disablement restores the platform sender for queued poll mail", context do
     use_relay(context.certificates)
     job = job("send_poll_invitation", %{"participant_id" => context.participant.id})
-    with_config(:tymeslot, user_smtp_enabled: false)
+    with_config(:tymeslot, custom_sender_enabled: false)
 
     assert :ok = run(job)
     platform = Application.fetch_env!(:tymeslot, :email)[:from_email]
@@ -245,7 +254,9 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
     other = insert(:poll_participant, poll: context.poll)
     reference = make_ref()
     use_relay(context.certificates, after_data: {:await, reference})
-    job = job("send_poll_deadline_reminders", %{"poll_id" => context.poll.id})
+
+    job =
+      job("send_poll_deadline_reminders", %{"poll_id" => context.poll.id, "relevant_until" => nil})
 
     pending = Tasks.async_nolink(Tymeslot.TaskSupervisor, fn -> run(job) end)
     first = message()
@@ -272,7 +283,11 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
     refute_email_sent()
 
     assert {:ok, _enabled} =
-             EmailSending.enable_settings(context.owner, {disabled.id, disabled.revision})
+             EmailSending.enable_settings(
+               context.owner,
+               {disabled.id, disabled.revision},
+               recent_auth(context.owner)
+             )
 
     use_relay(context.certificates)
     assert :ok = run(job("send_poll_participant_link", %{"participant_id" => remaining.id}))
@@ -280,20 +295,24 @@ defmodule Tymeslot.EmailSending.PollRoutingTest do
   end
 
   defp settings(owner, address \\ "polls@brand.example.com") do
-    Repo.insert!(%UserSmtpSettingsSchema{
-      user_id: owner.id,
-      host: "smtp.example.com",
-      port: 587,
-      security: :starttls,
-      username_encrypted: Encryption.encrypt("smtp-login"),
-      password_encrypted: Encryption.encrypt("smtp-password"),
-      from_address: address,
-      from_name: "Poll brand",
-      enabled: true,
-      revision: 1,
-      tested_revision: 1,
-      tested_at: Clock.utc_now()
-    })
+    Repo.insert!(
+      EmailSendingTestHelpers.put_credentials(
+        %SendingIdentitySchema{
+          user_id: owner.id,
+          host: "smtp.example.com",
+          port: 587,
+          security: :starttls,
+          from_address: address,
+          from_name: "Poll brand",
+          enabled: true,
+          revision: 1,
+          tested_revision: 1,
+          tested_at: Clock.utc_now()
+        },
+        "smtp-login",
+        "smtp-password"
+      )
+    )
   end
 
   defp cancellation_args(context) do

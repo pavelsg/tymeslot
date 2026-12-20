@@ -3,7 +3,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyReadWriteSplitTest do
   # selected and writes only to the writable ones. The split is made once, in
   # `ProviderCommon.caldav_build_client_configs/1`, and each member's `new/1`
   # must carry it through to the client it builds.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
@@ -56,6 +56,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyReadWriteSplitTest do
         assert write_client == ClientManager.booking_client({integration.id, user.id})
         assert write_client in reads
         refute Enum.any?(write_client.client.calendar_paths, &(&1 =~ "/cal/rota"))
+
+        # Carried for the log line a failed read writes.
+        assert Enum.map(reads, & &1.client.calendar_integration_id) == [
+                 integration.id,
+                 integration.id
+               ]
       end
     end
 
@@ -110,6 +116,46 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyReadWriteSplitTest do
              |> ClientManager.clients_for_integration()
              |> Enum.flat_map(& &1.client.calendar_paths)
              |> Enum.sort() == ["/cal/bookings/", "/cal/rota/"]
+    end
+  end
+
+  # A calendar shared as busy times only answers a calendar query with 403,
+  # so its read client must know to send a free-busy query instead.
+  describe "a free/busy-only calendar selected on a CalDAV-family integration" do
+    for provider <- Enum.map(Family.members(), &Atom.to_string/1) do
+      test "gets a #{provider} read client that reads it by free-busy query", %{user: user} do
+        inserted =
+          insert(:calendar_integration,
+            user: user,
+            provider: unquote(provider),
+            base_url: "https://cal.example.com",
+            calendar_paths: ["/cal/bookings/", "/cal/busy/"],
+            default_booking_calendar_id: "/cal/bookings/",
+            calendar_list: [
+              %{id: "/cal/bookings/", path: "/cal/bookings/", name: "Bookings", selected: true},
+              %{
+                id: "/cal/busy/",
+                path: "/cal/busy/",
+                name: "Colleague",
+                selected: true,
+                read_only: true,
+                free_busy_only: true
+              }
+            ]
+          )
+
+        {:ok, integration} = Management.fetch_integration_for_user(inserted.id, user.id)
+
+        free_busy_by_path =
+          integration
+          |> ClientManager.clients_for_integration()
+          |> Map.new(fn %{client: client} -> {client.calendar_paths, client.free_busy_paths} end)
+
+        assert free_busy_by_path == %{
+                 ["/cal/bookings/"] => [],
+                 ["/cal/busy/"] => ["/cal/busy/"]
+               }
+      end
     end
   end
 end

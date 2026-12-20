@@ -6,6 +6,7 @@ defmodule Tymeslot.Workers.EmailWorker.AdminAlertSchedulerTest do
   @moduletag :unit
 
   alias Ecto.Changeset
+  alias Tymeslot.AdminAlertDelivery.Alert
   alias Tymeslot.Emails.EmailScheduler.Helpers
   alias Tymeslot.Repo
   alias Tymeslot.Test.LogCapture
@@ -129,7 +130,7 @@ defmodule Tymeslot.Workers.EmailWorker.AdminAlertSchedulerTest do
       # Other tests schedule email concurrently and the capture handler sees
       # every process, so only this alert's lines, found by its hash, count.
       dedup_key = "debug-log:#{System.unique_integer([:positive])}"
-      alert_hash = AdminAlertScheduler.alert_hash("Queue", dedup_key)
+      alert_hash = Alert.hash("Queue", dedup_key)
       schedule = fn -> schedule_repeat_alert(dedup_key) end
 
       assert :ok = schedule.()
@@ -228,35 +229,39 @@ defmodule Tymeslot.Workers.EmailWorker.AdminAlertSchedulerTest do
     end
   end
 
-  describe "build_args/5" do
-    test "serialises atom metadata values to strings" do
-      args =
-        AdminAlertScheduler.build_args("ops@example.com", "Cat", :warning, "Msg", %{env: :prod})
+  test "build_args/6 stores the metadata serialised" do
+    args =
+      AdminAlertScheduler.build_args("ops@example.com", "Cat", :warning, "Msg", %{env: :prod})
 
-      assert args["metadata"]["env"] == "prod"
-    end
-
-    test "preserves numeric metadata values" do
-      args =
-        AdminAlertScheduler.build_args("ops@example.com", "Cat", :warning, "Msg", %{count: 42})
-
-      assert args["metadata"]["count"] == 42
-    end
-
-    test "converts atom metadata keys to strings" do
-      args =
-        AdminAlertScheduler.build_args("ops@example.com", "Cat", :warning, "Msg", %{
-          my_key: "value"
-        })
-
-      assert Map.has_key?(args["metadata"], "my_key")
-    end
+    assert args["metadata"] == %{"env" => "prod"}
   end
 
   defp schedule_repeat_alert(dedup_key) do
     AdminAlertScheduler.schedule("ops@example.com", "Queue", :error, "Repeat alert", %{},
       dedup_key: dedup_key
     )
+  end
+
+  describe "delivers?/2" do
+    test "is true for the email worker's admin alert and digest actions" do
+      assert AdminAlertScheduler.delivers?("Tymeslot.Workers.EmailWorker", "send_admin_alert")
+
+      assert AdminAlertScheduler.delivers?(
+               "Tymeslot.Workers.EmailWorker",
+               "send_admin_alert_digest"
+             )
+    end
+
+    test "is false for another of the email worker's actions" do
+      refute AdminAlertScheduler.delivers?("Tymeslot.Workers.EmailWorker", "send_reminder")
+    end
+
+    test "is false for the same action on another worker" do
+      refute AdminAlertScheduler.delivers?(
+               "Tymeslot.Workers.AdminAlertDigestWorker",
+               "send_admin_alert"
+             )
+    end
   end
 
   # The messages logged at `level` or above about the alert with this hash

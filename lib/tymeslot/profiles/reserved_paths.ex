@@ -4,16 +4,25 @@ defmodule Tymeslot.Profiles.ReservedPaths do
   This module separates the concern of namespace management from the broader profile context.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Demo
   alias Tymeslot.Locales
+  alias Tymeslot.Profiles.BrandNames
+  alias Tymeslot.Profiles.ReservedWordFile
+
+  @system_words_path Path.expand("../../../priv/reserved_usernames/system_words.txt", __DIR__)
+  @external_resource @system_words_path
+  @system_words ReservedWordFile.words!(@system_words_path)
 
   @doc """
   Whether `username` is reserved, so no organiser may choose it.
 
-  A username is reserved when it is on `list/0`, when it has the shape of a
-  regional or script locale tag (`pt-pt`, `es-419`, `zh-hans`), or when it
-  lies in the namespace the configured demo provider reserves for its demo
-  pages (`Tymeslot.Demo.demo_username?/1`).
+  A username is reserved when `system_reserved?/1` says so, or when it
+  passes for a well-known brand (`Tymeslot.Profiles.BrandNames`) while
+  `config :tymeslot, :reserve_brand_usernames` is on. That key is on by
+  default: on an instance open to sign-ups, anyone could otherwise put up
+  `paypal-support`. An instance whose users are all known, such as one
+  company's own, can turn it off.
 
   Only new choices are refused: a profile's current username is never
   re-checked (`Tymeslot.Profiles.username_status/2`), so a handle chosen
@@ -21,11 +30,31 @@ defmodule Tymeslot.Profiles.ReservedPaths do
   """
   @spec reserved?(String.t()) :: boolean()
   def reserved?(username) when is_binary(username),
+    do: system_reserved?(username) or brand_reserved?(username)
+
+  @doc """
+  Whether `username` is reserved for a reason no operator can waive: it is
+  on `list/0`, it has the shape of a regional or script locale tag (`pt-pt`,
+  `es-419`, `zh-hans`), or it lies in the namespace the configured demo
+  provider reserves for its demo pages (`Tymeslot.Demo.demo_username?/1`).
+
+  A brand name is reserved too, but an operator can grant one to its owner
+  (`Tymeslot.Profiles.Usernames.grant/2`), which checks this alone.
+  """
+  @spec system_reserved?(String.t()) :: boolean()
+  def system_reserved?(username) when is_binary(username),
     do: username in list() or locale_tag?(username) or Demo.demo_username?(username)
+
+  defp brand_reserved?(username),
+    do:
+      AppEnv.get_env(:tymeslot, :reserve_brand_usernames, true) and
+        BrandNames.impersonates?(username)
 
   @doc """
   Returns a list of top-level paths and usernames that are reserved for system use.
-  Includes system routes, security-sensitive terms, brand-related paths, and inappropriate content.
+  Includes system routes, security-sensitive terms, brand-related paths, inappropriate content,
+  the protocol and account words in `priv/reserved_usernames/system_words.txt`,
+  and the words a deployment adds for routes of its own (`config :tymeslot, :extra_reserved_usernames`).
   """
   @spec list() :: [String.t()]
   def list do
@@ -33,16 +62,22 @@ defmodule Tymeslot.Profiles.ReservedPaths do
     TymeslotWeb.static_paths() ++
       locale_paths() ++
       system_paths() ++
+      @system_words ++
+      AppEnv.get_env(:tymeslot, :extra_reserved_usernames, []) ++
       brand_paths() ++
       security_paths() ++
       common_paths() ++
       offensive_paths()
   end
 
-  # Supported locale codes can serve as top-level URL prefixes for localised
-  # pages (/de, /fr, ...), so a username must never be able to shadow one —
-  # or be shadowed by one — should a longer locale code ever launch.
-  defp locale_paths, do: Locales.supported_codes()
+  # Interface locale codes can serve as top-level URL prefixes for localised
+  # pages (/de, /fr, ...), so a username must never be able to shadow one, or
+  # be shadowed by one, should a longer locale code ever launch. Booking-only
+  # codes get no prefix, but are reserved too: a booking-only locale may later
+  # become an interface language, and a profile's existing username is never
+  # re-checked.
+  # Lowercased: a regional code (`pt_PT`) is written in mixed case, and a username is not.
+  defp locale_paths, do: Enum.map(Locales.supported_codes(:booking), &String.downcase/1)
 
   # A locale launched later could take a regional or script variant as its
   # URL prefix (European Portuguese as `pt-pt`, beside `pt` for Brazil), and
@@ -57,15 +92,15 @@ defmodule Tymeslot.Profiles.ReservedPaths do
 
   defp system_paths do
     ~w(
-      auth dashboard api dev docs admin healthcheck webhooks email-change debug onboarding
+      auth altcha dashboard api dev docs admin healthcheck webhooks email-change debug onboarding
       login logout signin sign-in signup sign-up register settings profile account password reset-password
       setup config configuration system root mail email billing subscription
       payment invoice plans pricing upgrade downgrade feedback report abuse
       webhook callback oauth connect integration marketplace apps plugins
       extensions themes templates layouts components assets static media
       uploads downloads files images icons fonts scripts styles
-      meeting meetings meeting-request schedule user users www home app
-      guest seat invite
+      meeting meetings meeting-request verify-booking schedule user users www home app
+      guest seat invite series embed-unavailable free-busy
     )
   end
 
@@ -74,8 +109,14 @@ defmodule Tymeslot.Profiles.ReservedPaths do
   end
 
   defp security_paths do
-    ~w(test demo staging production local localhost internal private hidden)
+    ~w(test demo staging production local localhost internal private hidden) ++
+      scanner_probe_paths()
   end
+
+  # `TymeslotWeb.Plugs.RejectScannerProbesPlug` answers 404 under these, so a
+  # host with one as a username would have no booking page. `cgi-bin` is in
+  # `system_words.txt`.
+  defp scanner_probe_paths, do: ~w(wp-admin wp-includes wp-content phpmyadmin)
 
   defp common_paths do
     ~w(

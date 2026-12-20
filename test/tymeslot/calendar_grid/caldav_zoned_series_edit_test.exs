@@ -11,14 +11,15 @@ defmodule Tymeslot.CalendarGrid.CalDAVZonedSeriesEditTest do
   write travels down to the HTTP client.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventCreation
   alias Tymeslot.Integrations.Calendar.ICalBuilder.LineFolder
   alias Tymeslot.Integrations.Calendar.Runtime.Operations
@@ -30,14 +31,7 @@ defmodule Tymeslot.CalendarGrid.CalDAVZonedSeriesEditTest do
   @first_start ~U[2026-10-05 07:00:00Z]
 
   setup do
-    previous_module = Application.get_env(:tymeslot, :calendar_module)
-    Application.put_env(:tymeslot, :calendar_module, Operations)
-
-    on_exit(fn ->
-      if previous_module,
-        do: Application.put_env(:tymeslot, :calendar_module, previous_module),
-        else: Application.delete_env(:tymeslot, :calendar_module)
-    end)
+    with_scoped_config(:tymeslot, :calendar_module, Operations)
 
     user = insert(:user)
 
@@ -125,7 +119,7 @@ defmodule Tymeslot.CalendarGrid.CalDAVZonedSeriesEditTest do
     occurrence = cached_occurrence(context, ~N[2026-10-12 09:00:00])
 
     assert {:ok, _updated} =
-             CalendarGrid.update_event(context.user.id, occurrence, %{summary: "Moved sync"},
+             Changes.update_event(context.user.id, occurrence, %{summary: "Moved sync"},
                recurrence_scope: :this_only
              )
 
@@ -139,7 +133,7 @@ defmodule Tymeslot.CalendarGrid.CalDAVZonedSeriesEditTest do
     occurrence = cached_occurrence(context, ~N[2026-11-02 09:00:00])
 
     assert {:ok, _updated} =
-             CalendarGrid.update_event(context.user.id, occurrence, %{summary: "New sync"},
+             Changes.update_event(context.user.id, occurrence, %{summary: "New sync"},
                recurrence_scope: :following
              )
 

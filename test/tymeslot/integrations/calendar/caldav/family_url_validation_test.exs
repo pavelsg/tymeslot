@@ -3,18 +3,16 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyUrlValidationTest do
   # except that a member with a fixed address accepts that address alone.
   # The verdicts are written out per member, so a member that drifts back to
   # validation of its own fails its rows here.
-  #
-  # Not async: the private-address opt-out is application config.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :calendar
   @moduletag :integrations
   @moduletag :security
 
-  import Tymeslot.ConfigTestHelpers, only: [with_config: 3]
+  import Tymeslot.ConfigTestHelpers, only: [with_scoped_config: 3]
 
   alias Tymeslot.Integrations.Calendar.CalDAV.Family
-  alias Tymeslot.Integrations.Calendar.ProviderConfig
+  alias Tymeslot.Integrations.Calendar.Providers.ProviderRegistry
 
   @https "Use HTTPS for non-local calendar servers"
   @private "Private or local network addresses are not allowed"
@@ -43,7 +41,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyUrlValidationTest do
     @expected Keyword.get(fixed, member, open)
 
     test "#{member} answers #{url} with #{inspect(@expected)}" do
-      with_config(:tymeslot, :allow_private_ips_for_calendar, false)
+      with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, false)
 
       assert verdict(@member, @url) == @expected
     end
@@ -55,7 +53,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyUrlValidationTest do
       @expected Keyword.get([apple: @apple, mailbox_org: @mailbox], member, :ok)
 
       test "#{member} answers a private server with #{inspect(@expected)}" do
-        with_config(:tymeslot, :allow_private_ips_for_calendar, true)
+        with_scoped_config(:tymeslot, :allow_private_ips_for_calendar, true)
 
         assert verdict(@member, "http://10.0.0.1:5232") == @expected
       end
@@ -65,7 +63,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.FamilyUrlValidationTest do
   defp verdict(member, url) do
     config = %{base_url: url, username: "user", password: "pass"}
 
-    module = ProviderConfig.get_provider_module(member) || flunk("no module for #{member}")
+    {:ok, module} = ProviderRegistry.get_provider(member)
 
     case module.validate_config(config) do
       :ok -> :ok

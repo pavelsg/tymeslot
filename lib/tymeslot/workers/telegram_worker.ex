@@ -9,7 +9,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
   its final attempt, and a plan that no longer covers automations switches
   the integration off.
 
-  The send is claimed through `Tymeslot.Workers.DeliveryClaims` before it is
+  The send is claimed through `Tymeslot.Jobs.DeliveryClaims` before it is
   made, so a job the Oban lifeline rescues after the message reached Telegram
   does not send it to the chat a second time. Only a successful send keeps
   the claim; every retry, snooze and discard path releases it.
@@ -35,10 +35,11 @@ defmodule Tymeslot.Workers.TelegramWorker do
   alias Tymeslot.Infrastructure.ErrorTracking
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Jobs.DeliveryClaims
   alias Tymeslot.Notifications.Recipients
+  alias Tymeslot.Notifications.Telemetry
   alias Tymeslot.Telegram
   alias Tymeslot.Telegram.{API, MessageBuilder, TelegramIntegrationSchema, TelegramQueries}
-  alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.MeetingNotificationJob
   alias Tymeslot.Workers.RetryHelpers
   alias Tymeslot.Workers.SnoozePolicy
@@ -74,17 +75,21 @@ defmodule Tymeslot.Workers.TelegramWorker do
       ]
 
   @impl Oban.Worker
-  def perform(
-        %Oban.Job{
-          args:
-            %{
-              "integration_id" => integration_id,
-              "event_type" => event_type,
-              "meeting_id" => meeting_id
-            } = args,
-          attempt: attempt
-        } = job
-      ) do
+  def perform(%Oban.Job{args: args} = job) do
+    Telemetry.track_automation_delivery(job, :telegram, args["event_type"], fn -> run(job) end)
+  end
+
+  defp run(
+         %Oban.Job{
+           args:
+             %{
+               "integration_id" => integration_id,
+               "event_type" => event_type,
+               "meeting_id" => meeting_id
+             } = args,
+           attempt: attempt
+         } = job
+       ) do
     Logger.metadata(job_id: job.id, attempt: attempt)
 
     with {:ok, integration} <- TelegramQueries.get_integration(integration_id),
@@ -94,7 +99,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
          {:ok, meeting} <- MeetingNotificationJob.load_meeting(meeting_id, args["participant_id"]),
          {:ok, token} <- Telegram.resolve_bot_token(integration) do
       timezone = Recipients.get_organizer_timezone(meeting)
-      message = MessageBuilder.build_message(event_type, meeting, timezone)
+      message = MessageBuilder.build_message(event_type, meeting, timezone, args["series"])
 
       DeliveryClaims.once(job, "telegram_message", fn ->
         result = send_message(token, integration.chat_id, message)
@@ -105,7 +110,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
     end
   end
 
-  def perform(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
+  defp run(%Oban.Job{id: job_id, args: args, attempt: attempt}) do
     Logger.metadata(job_id: job_id, attempt: attempt)
 
     Logger.error("TelegramWorker job missing required parameters",
@@ -131,22 +136,33 @@ defmodule Tymeslot.Workers.TelegramWorker do
   Schedules a message for a meeting event.
 
   `participant_id` names the seat of a group meeting the event is about (see
-  `Tymeslot.Meetings.SeatView`); the message then names that seat's
-  participant. Each seat is its own message, so it is part of the uniqueness
-  key; a solo meeting passes `nil`, which is stored and keyed as well, so a
-  seat's message and the meeting's own are never taken for duplicates (see
+  `Tymeslot.Meetings.SeatView`), or is `nil` for a solo meeting; the seat is
+  part of the uniqueness key (see
   `Tymeslot.Workers.MeetingNotificationJob.schedule/5`).
+
+  `series` is the event's `series` object
+  (`Tymeslot.BookingSeries.Automation`), stored with the job for the
+  message of a series event.
   """
-  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil) ::
+  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil, map() | nil) ::
           :ok | {:error, term()}
-  def schedule_delivery(integration_id, event_type, meeting_id, participant_id \\ nil) do
+  def schedule_delivery(
+        integration_id,
+        event_type,
+        meeting_id,
+        participant_id \\ nil,
+        series \\ nil
+      ) do
     MeetingNotificationJob.schedule(
       __MODULE__,
-      %{
-        "integration_id" => integration_id,
-        "event_type" => event_type,
-        "meeting_id" => meeting_id
-      },
+      put_series(
+        %{
+          "integration_id" => integration_id,
+          "event_type" => event_type,
+          "meeting_id" => meeting_id
+        },
+        series
+      ),
       participant_id,
       [:integration_id, :event_type, :meeting_id],
       queue: :telegram_messages
@@ -155,6 +171,11 @@ defmodule Tymeslot.Workers.TelegramWorker do
 
   @impl Oban.Worker
   defdelegate backoff(job), to: MeetingNotificationJob, as: :chat_backoff
+
+  # The event's `series` object (`Tymeslot.BookingSeries.Automation`), which
+  # a series event's message counts its sessions from.
+  defp put_series(args, nil), do: args
+  defp put_series(args, series) when is_map(series), do: Map.put(args, "series", series)
 
   # Private functions
 

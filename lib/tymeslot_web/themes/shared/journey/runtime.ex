@@ -22,11 +22,18 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
        forgotten (`clear/2`), so the page moves back to them;
     5. anything else is `:unhandled`, which `SchedulingLive` logs and drops.
 
+  A fact the page collects and the booking needs that becomes known through
+  an event is reported as `Telemetry.step_completed/2`, whichever way it
+  was completed (its own event, or Next on a moment that confirms it), once
+  per page view: a fact forgotten and completed again is not counted again
+  (`:journey_reported`). A page that is not a visitor's (a demo, a preview)
+  computes and reports nothing.
+
   A theme's own `theme:<name>` events never reach this module. With
-  `Navigators.Paged` only the current moment is visible, so a canonical
-  event sent from another step is dropped, as it always was. A page without
-  a journey (the meeting and poll pages the same LiveView serves) handles
-  none of them, and its step indicator moves nothing.
+  `Navigators.Paged` only the current moment is visible, so a canonical event
+  sent from another step is dropped. A page without a journey (the meeting and
+  poll pages the same LiveView serves) handles none of them, and its step
+  indicator moves nothing.
 
   `transition_to/3` shows a moment or an outcome: it sets `:current_state`
   and, for a moment, opens it (`open_moment/3`: its `defaults:`, then
@@ -51,7 +58,9 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   import Phoenix.Component, only: [assign: 2, assign: 3]
 
   alias Phoenix.LiveView.Socket
-  alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.Checkout
+  alias Tymeslot.Meetings.SeatHolds
+  alias TymeslotWeb.Live.Scheduling.Telemetry
   alias TymeslotWeb.Themes.Shared.ChoicesInUrl
   alias TymeslotWeb.Themes.Shared.GuestBooking
   alias TymeslotWeb.Themes.Shared.Journey
@@ -59,6 +68,7 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   alias TymeslotWeb.Themes.Shared.Journey.Moment
   alias TymeslotWeb.Themes.Shared.Journey.Progress
   alias TymeslotWeb.Themes.Shared.ReschedulePin
+  alias TymeslotWeb.Themes.Shared.VerificationResend
 
   @type reply :: {:noreply, Socket.t()}
 
@@ -85,7 +95,11 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
           fact_event(journey, socket, moment_key, event, data)
       end
 
-    enter_ready_after(reply)
+    changed? = reply != {:noreply, socket}
+    reply = enter_ready_after(reply)
+
+    # An event that changed nothing completes nothing, so it reports nothing.
+    if changed?, do: report_completed(reply), else: reply
   end
 
   def handle_step_event(_socket, _moment_key, _event, _data), do: :unhandled
@@ -159,6 +173,34 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   end
 
   def enter_ready(socket), do: socket
+
+  @doc """
+  Brings each fact up to date (`Fact.refresh/1`) that a shown moment
+  collects, has entered and the booking requires: a moment that opened
+  stays entered while it is shown, so what it derived from a fact above it
+  (the series' sessions from the time picked) follows that fact here.
+  Runs after every step event, before `enter_ready/1`.
+  """
+  @spec refresh_shown(Socket.t()) :: Socket.t()
+  def refresh_shown(
+        %Socket{assigns: %{journey: %Journey{navigator: navigator} = journey}} = socket
+      ) do
+    put_off = MapSet.new(Map.keys(deferred(socket)))
+
+    navigator.visible(journey, socket.assigns)
+    |> Enum.filter(fn {moment, _state} -> MapSet.member?(opened(socket), moment.key) end)
+    |> Enum.flat_map(fn {moment, _state} -> Enum.map(moment.collects, &{moment.key, &1}) end)
+    |> Enum.reject(&MapSet.member?(put_off, &1))
+    |> Enum.map(fn {_moment_key, fact_key} -> Journey.fact!(fact_key) end)
+    |> Enum.uniq()
+    |> Enum.reduce(socket, fn fact, acc ->
+      if function_exported?(fact, :refresh, 1) and fact.required?(acc.assigns),
+        do: fact.refresh(acc),
+        else: acc
+    end)
+  end
+
+  def refresh_shown(socket), do: socket
 
   @doc """
   On a journey whose address follows its facts (`url: :facts`), moves the
@@ -262,6 +304,7 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
     socket
     |> clear(Progress.dependents(:meeting_type, socket.assigns) -- [:meeting_type])
     |> forget_payment_wait()
+    |> VerificationResend.forget()
     |> GuestBooking.assign_defaults()
     |> ReschedulePin.abandon()
     |> assign(selected_date: nil, selected_time: nil, form: nil, paid_payment: nil)
@@ -276,17 +319,29 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
 
   @doc """
   Forgets a paid booking's payment wait: the meeting it waited on and its
-  checkout link, and the page's subscription to that meeting's payment
-  broadcasts, so a repeated broadcast for it cannot move a later booking.
+  checkout link, the seat hold a group booking waited on, and the page's
+  subscription to the payment broadcasts of either, so a repeated broadcast
+  for it cannot move a later booking.
   """
   @spec forget_payment_wait(Socket.t()) :: Socket.t()
   def forget_payment_wait(socket) do
+    # A seat's wait holds its meeting too, so this also unsubscribes that
+    # meeting's topic, which the seat's page never joined: harmless.
     case socket.assigns[:awaiting_payment_meeting] do
-      %{id: id} -> Phoenix.PubSub.unsubscribe(Tymeslot.PubSub, MeetingPayments.payment_topic(id))
+      %{id: id} -> Phoenix.PubSub.unsubscribe(Tymeslot.PubSub, Checkout.payment_topic(id))
       _none -> :ok
     end
 
-    assign(socket, awaiting_payment_meeting: nil, awaiting_payment_checkout_url: nil)
+    case socket.assigns[:awaiting_payment_hold] do
+      %{id: id} -> Phoenix.PubSub.unsubscribe(Tymeslot.PubSub, SeatHolds.topic(id))
+      _none -> :ok
+    end
+
+    assign(socket,
+      awaiting_payment_meeting: nil,
+      awaiting_payment_hold: nil,
+      awaiting_payment_checkout_url: nil
+    )
   end
 
   @doc """
@@ -398,8 +453,10 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   # (a time picked for another meeting type's length, the details form opened
   # for it) is forgotten, so settling moves the page back to the first moment
   # still to complete. The fact itself keeps its new value.
+  # A fact may keep them through a change of its own (a known series counted
+  # again keeps the details opened for it, `Fact.keeps_dependents?/2`).
   defp forget_dependents({:noreply, socket}, fact, before) do
-    if changed?(fact, before, socket) do
+    if changed?(fact, before, socket) and not keeps_dependents?(fact, before, socket) do
       key = fact.key()
       {:noreply, clear(socket, Progress.dependents(key, socket.assigns) -- [key])}
     else
@@ -408,6 +465,11 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   end
 
   defp forget_dependents(other, _fact, _before), do: other
+
+  defp keeps_dependents?(fact, before, socket),
+    do:
+      function_exported?(fact, :keeps_dependents?, 2) and
+        fact.keeps_dependents?(before.assigns, socket.assigns)
 
   # What a fact holds is what its `clear/1` resets, so it changed when one of
   # those assigns did. Comparing them, rather than taking every event as a
@@ -483,9 +545,24 @@ defmodule TymeslotWeb.Themes.Shared.Journey.Runtime do
   defp deferred(socket), do: socket.assigns[:journey_deferred] || %{}
 
   defp enter_ready_after({:noreply, socket}),
-    do: {:noreply, socket |> enter_ready() |> follow_url()}
+    do: {:noreply, socket |> refresh_shown() |> enter_ready() |> follow_url()}
 
   defp enter_ready_after(other), do: other
+
+  defp report_completed({:noreply, socket}),
+    do: {:noreply, Telemetry.steps_completed(socket, completed(socket))}
+
+  defp report_completed(other), do: other
+
+  # The facts the page's moments collect that the booking needs and holds.
+  defp completed(%Socket{assigns: %{journey: journey} = assigns}) do
+    journey.moments
+    |> Enum.flat_map(& &1.collects)
+    |> Enum.uniq()
+    |> Enum.map(&Journey.fact!/1)
+    |> Enum.filter(&(&1.required?(assigns) and &1.known?(assigns)))
+    |> Enum.map(& &1.key())
+  end
 
   defp opened(socket), do: socket.assigns[:journey_opened] || MapSet.new()
 

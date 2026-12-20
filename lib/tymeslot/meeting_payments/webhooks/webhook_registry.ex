@@ -7,6 +7,8 @@ defmodule Tymeslot.MeetingPayments.Webhooks.WebhookRegistry do
   and acknowledges it.
   """
 
+  @behaviour Tymeslot.Payments.Behaviours.WebhookRegistry
+
   alias Tymeslot.MeetingPayments.Webhooks.{
     AccountDeauthorized,
     AccountUpdated,
@@ -15,14 +17,18 @@ defmodule Tymeslot.MeetingPayments.Webhooks.WebhookRegistry do
     ChargeRefunded,
     CheckoutSessionAsyncPaymentFailed,
     CheckoutSessionCompleted,
-    CheckoutSessionExpired
+    CheckoutSessionExpired,
+    RefundUpdated
   }
 
+  alias Tymeslot.Payments.Behaviours.WebhookRegistry
+
+  @impl WebhookRegistry
   @spec handler_for(String.t()) :: module() | :ignore | nil
   def handler_for(event_type), do: Map.get(handlers(), event_type)
 
-  # A function rather than a module attribute, as in the platform registry,
-  # so this module is not a compile-time dependant of every handler.
+  # A function rather than a module attribute, so this module is not a
+  # compile-time dependant of every handler.
   defp handlers do
     %{
       "checkout.session.completed" => CheckoutSessionCompleted,
@@ -35,6 +41,11 @@ defmodule Tymeslot.MeetingPayments.Webhooks.WebhookRegistry do
       "checkout.session.async_payment_failed" => CheckoutSessionAsyncPaymentFailed,
       "checkout.session.expired" => CheckoutSessionExpired,
       "charge.refunded" => ChargeRefunded,
+      # A refund that changed after Stripe accepted it. Stripe's older
+      # `charge.refund.updated` carries the same refund object, so an
+      # endpoint subscribed to it instead is handled alike.
+      "refund.updated" => RefundUpdated,
+      "charge.refund.updated" => RefundUpdated,
       "charge.dispute.created" => ChargeDisputeCreated,
       "charge.dispute.closed" => ChargeDisputeClosed,
       "account.updated" => AccountUpdated,

@@ -1,16 +1,17 @@
 defmodule Tymeslot.Integrations.MeetingProvisioningTest do
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   @moduletag :integrations
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
+  alias Tymeslot.Integrations.Calendar.WriteDeadline
   alias Tymeslot.Integrations.MeetingProvisioning
   alias Tymeslot.Integrations.Shared.MicrosoftConfig
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Security.Encryption
   alias Tymeslot.Test.ClockHelpers
-  alias Tymeslot.Workers.CalendarEventWorker
 
   setup :verify_on_exit!
 
@@ -228,14 +229,14 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
     end
   end
 
-  describe "MeetingProvisioning.teams_room_placement/1" do
+  describe "MeetingProvisioning.booking_room_placement/1 with Teams" do
     # The booking's calendar is the one the resolver names for this very
     # meeting; answering for any other meeting would hide a caller that asks
     # about the wrong one.
-    defp stub_booking_calendar(%MeetingSchema{id: meeting_id}, calendar_id) do
+    defp stub_booking_calendar(%MeetingSchema{id: meeting_id}, calendar_id, path \\ "primary") do
       stub(Tymeslot.CalendarMock, :get_booking_integration_info, fn
         %MeetingSchema{id: ^meeting_id} ->
-          {:ok, %{integration_id: calendar_id, calendar_path: "primary"}}
+          {:ok, %{integration_id: calendar_id, calendar_path: path}}
       end)
     end
 
@@ -247,7 +248,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
         insert(:calendar_integration,
           user: user,
           provider: Keyword.get(opts, :calendar_provider, "outlook"),
-          provider_account_id: Keyword.get(opts, :calendar_account, "entra-oid-1")
+          provider_account_id: Keyword.get(opts, :calendar_account, "entra-oid-1"),
+          calendar_list: Keyword.get(opts, :calendar_list, [])
         )
 
       video =
@@ -264,7 +266,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
           video_integration_id: video.id,
           calendar_integration_id: Keyword.get(opts, :mapped_calendar, calendar.id),
           provider_event_id: Keyword.get(opts, :provider_event_id),
-          inserted_at: Keyword.get(opts, :inserted_at, DateTime.utc_now(:second))
+          inserted_at: Keyword.get(opts, :inserted_at, DateTime.utc_now(:second)),
+          provisioning_started_at: Keyword.get(opts, :provisioning_started_at)
         )
 
       %{user: user, calendar: calendar, video: video, meeting: meeting}
@@ -287,7 +290,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       adding_seconds =
         Enum.filter(0..180, fn seconds ->
-          at.(seconds, fn -> MeetingProvisioning.booking_online_meeting(meeting) != nil end)
+          at.(seconds, fn -> MeetingProvisioning.booking_event_video_fields(meeting) != %{} end)
         end)
 
       assert adding_seconds != []
@@ -297,7 +300,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
       outrun =
         Enum.reject(adding_seconds, fn seconds ->
           at.(seconds + deadline_seconds, fn ->
-            MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
+            MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
           end)
         end)
 
@@ -306,13 +309,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
     end
 
     defp with_calendar_deadline(ms, fun) do
-      Application.put_env(:tymeslot, :calendar_timeout_ms, ms)
-
-      try do
-        fun.()
-      after
-        Application.delete_env(:tymeslot, :calendar_timeout_ms)
-      end
+      with_scoped_config(:tymeslot, :calendar_timeout_ms, ms)
+      fun.()
     end
 
     defp encrypt_present(nil), do: nil
@@ -322,15 +320,38 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
       %{calendar: calendar, meeting: meeting} = teams_booking(provider_event_id: "AAMk-event-1")
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) ==
-               {:calendar_event, "AAMk-event-1"}
+      assert MeetingProvisioning.booking_room_placement(meeting) ==
+               {:calendar_event,
+                [calendar_event_id: "AAMk-event-1", calendar_event_calendar_id: nil]}
+    end
+
+    test "addresses the booking's event through the calendar shared with the account that holds it" do
+      %{calendar: calendar, meeting: meeting} =
+        teams_booking(
+          provider_event_id: "AAMk-event-1",
+          calendar_list: [
+            %{"id" => "own-default", "primary" => true, "selected" => true},
+            %{
+              "id" => "pat-cal",
+              "selected" => true,
+              "owner_name" => "Pat Principal",
+              "owner_address" => "pat@example.com"
+            }
+          ]
+        )
+
+      stub_booking_calendar(meeting, calendar.id, "pat-cal")
+
+      assert MeetingProvisioning.booking_room_placement(meeting) ==
+               {:calendar_event,
+                [calendar_event_id: "AAMk-event-1", calendar_event_calendar_id: "pat-cal"]}
     end
 
     test "waits for the booking's event when the same account's calendar has not written it yet" do
       %{calendar: calendar, meeting: meeting} = teams_booking(provider_event_id: nil)
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
     end
 
     test "stops waiting and creates its own event once the booking's event is overdue" do
@@ -341,7 +362,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
     end
 
     # The grace period is measured on Tymeslot.Clock, so it can be pinned.
@@ -354,11 +375,11 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
       stub_booking_calendar(meeting, calendar.id)
 
       ClockHelpers.with_frozen_clock(DateTime.add(booked_at, 119, :second), fn ->
-        assert MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
+        assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
       end)
 
       ClockHelpers.with_frozen_clock(DateTime.add(booked_at, 121, :second), fn ->
-        assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+        assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
       end)
     end
 
@@ -370,7 +391,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
     end
 
     test "creates its own event when the Outlook calendar is another Microsoft account" do
@@ -379,7 +400,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
     end
 
     test "creates its own event when the booking calendar is not Outlook" do
@@ -388,7 +409,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
     end
 
     test "creates its own event when the booking has no calendar" do
@@ -398,33 +419,74 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
         {:error, :no_integration}
       end)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
     end
 
-    test "is not asked about any provider but Teams, and never consults the calendar" do
+    test "never consults the calendar for a provider no calendar can carry" do
       %{meeting: meeting} =
-        teams_booking(video_provider: "google_meet", provider_event_id: "AAMk-event-1")
+        teams_booking(video_provider: "mirotalk", provider_event_id: "AAMk-event-1")
 
       expect(Tymeslot.CalendarMock, :get_booking_integration_info, 0, fn _meeting ->
-        flunk("the booking calendar is irrelevant to a non-Teams room")
+        flunk("the booking calendar is irrelevant to a room of its own")
       end)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :own_event
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
     end
   end
 
   # Graph mails the attendees of an organiser's event on every write to it, so
   # the booking's event is created with its Teams meeting rather than given it
   # by a second write (issue #191).
-  describe "MeetingProvisioning.booking_online_meeting/1" do
+  # A booking held until its attendee verifies their email, or pays, sets
+  # off its jobs only then, however long after it was made.
+  describe "MeetingProvisioning with Teams, for a booking released after it was made" do
+    test "has the event of a booking released just now created with the meeting" do
+      %{calendar: calendar, meeting: meeting} =
+        teams_booking(
+          provider_event_id: nil,
+          inserted_at: DateTime.add(DateTime.utc_now(:second), -3600, :second),
+          provisioning_started_at: DateTime.utc_now(:second)
+        )
+
+      stub_booking_calendar(meeting, calendar.id)
+
+      assert %{online_meeting: %{isOnlineMeeting: true}} =
+               MeetingProvisioning.booking_event_video_fields(meeting)
+
+      assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
+    end
+
+    test "gives up on the event of a booking released long ago" do
+      an_hour_ago = DateTime.add(DateTime.utc_now(:second), -3600, :second)
+
+      %{calendar: calendar, meeting: meeting} =
+        teams_booking(
+          provider_event_id: nil,
+          inserted_at: an_hour_ago,
+          provisioning_started_at: an_hour_ago
+        )
+
+      stub_booking_calendar(meeting, calendar.id)
+
+      assert MeetingProvisioning.booking_event_video_fields(meeting) == %{}
+      assert MeetingProvisioning.booking_room_placement(meeting) == :own_event
+    end
+  end
+
+  describe "MeetingProvisioning.booking_event_video_fields/1 with Teams" do
     test "has the event created with the meeting while the meeting waits for it" do
       %{calendar: calendar, meeting: meeting} =
         teams_booking(provider_event_id: nil, tenant_id: "11111111-2222-3333-4444-555555555555")
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.booking_online_meeting(meeting) ==
-               %{isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness"}
+      assert MeetingProvisioning.booking_event_video_fields(meeting) ==
+               %{
+                 online_meeting: %{
+                   isOnlineMeeting: true,
+                   onlineMeetingProvider: "teamsForBusiness"
+                 }
+               }
     end
 
     test "names no provider for a personal Microsoft account" do
@@ -433,7 +495,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.booking_online_meeting(meeting) == %{isOnlineMeeting: true}
+      assert MeetingProvisioning.booking_event_video_fields(meeting) ==
+               %{online_meeting: %{isOnlineMeeting: true}}
     end
 
     # The Teams job may give up waiting while a create late in the wait is
@@ -446,8 +509,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
-      assert MeetingProvisioning.booking_online_meeting(meeting) == nil
+      assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
+      assert MeetingProvisioning.booking_event_video_fields(meeting) == %{}
     end
 
     # The race behind a second Teams meeting: a create that adds the meeting
@@ -456,7 +519,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
     # second at which the create adds the meeting must leave the Teams job
     # still waiting that deadline later.
     test "the Teams job outwaits every create that adds the meeting" do
-      assert_meeting_added_only_while_outwaited(CalendarEventWorker.attempt_timeout_ms())
+      assert_meeting_added_only_while_outwaited(WriteDeadline.ms())
     end
 
     test "the margin follows the calendar job's configured deadline" do
@@ -478,8 +541,8 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
         stub_booking_calendar(meeting, calendar.id)
 
         ClockHelpers.with_frozen_clock(booked_at, fn ->
-          assert MeetingProvisioning.teams_room_placement(meeting) == :awaiting_calendar_event
-          assert MeetingProvisioning.booking_online_meeting(meeting) == nil
+          assert MeetingProvisioning.booking_room_placement(meeting) == :awaiting_calendar_event
+          assert MeetingProvisioning.booking_event_video_fields(meeting) == %{}
         end)
       end)
     end
@@ -488,7 +551,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
       %{calendar: calendar, meeting: meeting} = teams_booking(provider_event_id: "AAMk-event-1")
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.booking_online_meeting(meeting) == nil
+      assert MeetingProvisioning.booking_event_video_fields(meeting) == %{}
     end
 
     test "adds nothing when the Outlook calendar is another Microsoft account" do
@@ -497,7 +560,7 @@ defmodule Tymeslot.Integrations.MeetingProvisioningTest do
 
       stub_booking_calendar(meeting, calendar.id)
 
-      assert MeetingProvisioning.booking_online_meeting(meeting) == nil
+      assert MeetingProvisioning.booking_event_video_fields(meeting) == %{}
     end
   end
 end

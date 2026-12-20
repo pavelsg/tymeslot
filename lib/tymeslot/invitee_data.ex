@@ -17,9 +17,11 @@ defmodule Tymeslot.InviteeData do
       years by default). It clears every meeting that ended before the window,
       with its seats, guests and booking payments, and the participants of
       every poll whose last proposed time did. A draft poll last saved before
-      the window loses the invitees it held, and an invitation link last
-      changed before it, whose meetings all ended before it, loses the name
-      and email it was addressed to; the link itself is kept.
+      the window loses the invitees it held, a booking series loses its
+      booker's name and email once its last session is cleared, and an
+      invitation link last changed before it, whose meetings all ended
+      before it, loses the name and email it was addressed to; the link
+      itself is kept.
 
   A draft poll's invitees are not yet participants, so an erasure takes the
   person off the draft's list rather than anonymising them. An invitation
@@ -33,17 +35,51 @@ defmodule Tymeslot.InviteeData do
 
   Upcoming bookings are refused rather than erased: a confirmed meeting with
   its invitee's address removed could no longer be cancelled, moved or
-  reminded about. Cancel them first, then erase.
+  reminded about. Cancel them first, then erase. An open seat checkout (a
+  seat hold still `held` inside its window,
+  `Tymeslot.Meetings.SeatHolds.overdue_cutoff/1`) is refused the same way,
+  since its payment could still turn it into a seat. A `held` hold past its
+  window (one the sweeper has yet to settle, or keeps failing to), or on a
+  meeting already past or released, does not block: it is kept for the
+  sweeper, with what this person gave on it cleared, and settles into the
+  30-day prune.
+
+  A booking still held for email confirmation is neither refused nor named:
+  the host has not been told of it. It is released, silently as a disowned
+  hold is (`Tymeslot.Meetings.EmailVerification.release/1`, or
+  `release_seat/1` for a group seat, which voids a slot it alone was
+  holding), and then erased, so a late click on the confirmation link
+  cannot confirm a booking with no one behind it.
+
+  Seat holds are deleted rather than anonymised: a settled hold, naming the
+  person as its booker or as one of its guests, holds nothing a host's
+  history needs (a paid booker's seat lives on as a participant), and the
+  retention worker deletes them a month after they settle anyway
+  (`Tymeslot.Meetings.SeatHolds.prune_settled/1`).
+
+  A booking series holds its booker's name and email too. An erasure clears
+  the series booked under the address, and the purge clears a series with
+  the last of its sessions; either marks it `invitee_data_erased_at`.
 
   Booking payments keep their amounts for the statutory period
   (`Tymeslot.FinancialRetention`); only the attendee's name and
   email are cleared.
+
+  The cached copy of the host's calendar (`provider_calendar_events`) is left
+  alone. It mirrors the host's own calendar, is pruned about 395 days after
+  the event, and a sync can restore a cleared row for as long as the original
+  exists. For a full erasure the host deletes the event from their calendar,
+  and the next sync removes the copy.
   """
 
   require Logger
 
+  alias Tymeslot.Availability
   alias Tymeslot.Clock
   alias Tymeslot.InviteeData.InviteeDataQueries, as: Queries
+  alias Tymeslot.InviteeData.SeatHoldErasureQueries
+  alias Tymeslot.Meetings.EmailVerification
+  alias Tymeslot.Meetings.SeatHolds
   alias Tymeslot.Repo
 
   @batch_size 500
@@ -56,6 +92,8 @@ defmodule Tymeslot.InviteeData do
           draft_polls: non_neg_integer(),
           invitations: non_neg_integer(),
           booking_payments: non_neg_integer(),
+          seat_holds: non_neg_integer(),
+          series: non_neg_integer(),
           deliveries: non_neg_integer()
         }
 
@@ -122,16 +160,53 @@ defmodule Tymeslot.InviteeData do
     now = DateTime.truncate(Clock.utc_now(), :second)
 
     result =
-      Repo.transaction(fn ->
-        case Queries.upcoming_meeting_uids(email, scope, now) do
-          [] -> erase_rows(email, scope, now)
-          uids -> Repo.rollback({:upcoming_meetings, uids})
-        end
-      end)
+      announce_released(
+        Repo.transaction(fn ->
+          case Queries.upcoming_meeting_uids(email, scope, now, SeatHolds.overdue_cutoff(now)) do
+            [] -> {release_holds(email, scope), erase_rows(email, scope, now)}
+            uids -> Repo.rollback({:upcoming_meetings, uids})
+          end
+        end)
+      )
 
     log_erasure(result, scope)
     result
   end
+
+  # The holds, one-to-one bookings and group seats alike, are released inside
+  # the erasure's transaction, and the time they free announced only once it
+  # commits (`announce_released/1`).
+  defp release_holds(email, scope) do
+    bookings =
+      email
+      |> Queries.held_meetings_for_attendee(scope)
+      |> Enum.flat_map(fn meeting ->
+        case EmailVerification.release_in_transaction(meeting) do
+          {:ok, released} -> [released.organizer_user_id]
+          {:error, :not_awaiting_verification} -> []
+        end
+      end)
+
+    seats =
+      email
+      |> Queries.held_seats_for_email(scope)
+      |> Enum.flat_map(fn seat ->
+        case EmailVerification.release_seat_in_transaction(seat) do
+          {:ok, slot} -> [slot]
+          {:error, :not_awaiting_verification} -> []
+        end
+      end)
+
+    {bookings, seats}
+  end
+
+  defp announce_released({:ok, {{organiser_ids, slots}, erased}}) do
+    organiser_ids |> Enum.uniq() |> Enum.each(&Availability.changed/1)
+    slots |> Enum.uniq_by(& &1.id) |> Enum.each(&EmailVerification.announce_seat_released/1)
+    {:ok, erased}
+  end
+
+  defp announce_released({:error, _reason} = error), do: error
 
   defp erase_rows(email, scope, now) do
     meeting_ids = Queries.meeting_ids_for_attendee(email, scope)
@@ -153,6 +228,10 @@ defmodule Tymeslot.InviteeData do
       draft_polls: count(Queries.remove_draft_invitee(email, scope)),
       invitations: count(Queries.scrub_invitations(email, meeting_ids, scope, now)),
       booking_payments: count(Queries.scrub_booking_payments({:email, email, scope}, now)),
+      seat_holds:
+        count(SeatHoldErasureQueries.delete_settled_for_email(email, scope)) +
+          count(SeatHoldErasureQueries.scrub_held_for_email(email, scope, now)),
+      series: count(Queries.scrub_series_for_email(email, scope, now)),
       deliveries: Queries.delete_deliveries(touched_meetings)
     }
   end
@@ -162,9 +241,11 @@ defmodule Tymeslot.InviteeData do
       Repo.transaction(fn ->
         Queries.scrub_participants({:meetings, meeting_ids}, now)
         Queries.scrub_guests({:meetings, meeting_ids}, now)
-        Queries.scrub_booking_payments({:meetings, meeting_ids}, now)
         Queries.delete_deliveries(meeting_ids)
-        count(Queries.scrub_meetings(meeting_ids, now, erased_at: now))
+        scrubbed = count(Queries.scrub_meetings(meeting_ids, now, erased_at: now))
+        Queries.scrub_booking_payments({:meetings, meeting_ids}, now)
+        Queries.scrub_finished_series(meeting_ids, now)
+        scrubbed
       end)
 
     count

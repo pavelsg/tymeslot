@@ -1,0 +1,189 @@
+#  "msgid"s in this file come from POT (.pot) files.
+# #
+# # Do not add, change, or remove "msgid"s manually here as
+# # they're tied to the ones in the corresponding POT file
+# # (with the same domain).
+# #
+# # Use "mix gettext.extract --merge" or "mix gettext.merge"
+# # to merge POT files into PO files.
+msgid ""
+msgstr ""
+"Language: pt_PT\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: lib/tymeslot_web/components/announcement_modal_component.ex
+#, elixir-autogen, elixir-format
+msgid "%{current} / %{total}"
+msgstr "%{current} / %{total}"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Account settings and log out are here in the top-right."
+msgstr "As definições da conta e o botão para terminar sessão ficam aqui, no canto superior direito."
+
+#: lib/tymeslot_web/components/announcement_modal_component.ex
+#: lib/tymeslot_web/components/tour_overlay.ex
+#, elixir-autogen, elixir-format
+msgid "Back"
+msgstr "Voltar"
+
+#: lib/tymeslot_web/components/tour_overlay.ex
+#, elixir-autogen, elixir-format
+msgid "Finish"
+msgstr "Concluir"
+
+#: lib/tymeslot_web/components/announcement_modal_component.ex
+#, elixir-autogen, elixir-format
+msgid "Got it"
+msgstr "Percebi"
+
+#: lib/tymeslot_web/components/announcement_modal_component.ex
+#, elixir-autogen, elixir-format
+msgid "New feature"
+msgstr "Novidade"
+
+#: lib/tymeslot_web/components/announcement_modal_component.ex
+#: lib/tymeslot_web/components/tour_overlay.ex
+#, elixir-autogen, elixir-format
+msgid "Next"
+msgstr "Avançar"
+
+#: lib/tymeslot_web/components/tour_overlay.ex
+#, elixir-autogen, elixir-format
+msgid "Skip"
+msgstr "Saltar"
+
+#: lib/tymeslot_web/components/tour_overlay.ex
+#, elixir-autogen, elixir-format
+msgid "Step %{n} of %{total}"
+msgstr "Passo %{n} de %{total}"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Take 30 seconds to learn where everything lives."
+msgstr "Dedique 30 segundos a descobrir onde fica cada coisa."
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Welcome to your Tymeslot dashboard"
+msgstr "Boas-vindas ao seu painel do Tymeslot"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "You're set"
+msgstr "Tudo pronto"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Your account"
+msgstr "A sua conta"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Read the docs"
+msgstr "Ler a documentação"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Everything lives here"
+msgstr "Tudo fica aqui"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Your calendar is home. Meetings, availability, integrations, and your profile are all one click away."
+msgstr "Tudo começa no seu calendário. Reuniões, disponibilidade, integrações e o seu perfil estão a um clique de distância."
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Open it to connect a calendar, customise your booking page, and share your link. It disappears once every step is done."
+msgstr "Abra-a para ligar um calendário, personalizar a sua página de marcação e partilhar a sua ligação. Desaparece quando todos os passos estiverem concluídos."
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Your setup checklist"
+msgstr "A sua lista de primeiros passos"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Two new booking page themes: Folio and Paper"
+msgstr "Dois novos temas para a página de marcação: Folio e Paper"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Folio introduces you before anyone picks a time: a cover image, your portrait, headline and bio, in serif type on one continuous page. Paper does the opposite: one calm card in the colour palette you choose, light or dark, and the time and details on a single screen. Open the Theme page to preview either on your own booking page before you switch."
+msgstr "O Folio faz a sua apresentação antes de alguém escolher uma hora: imagem de capa, o seu retrato, título e biografia, em letra com serifa numa única página contínua. O Paper faz o contrário: um cartão sereno na paleta de cores que escolher, clara ou escura, com a hora e os detalhes reunidos num só ecrã. Abra a página Tema para pré-visualizar qualquer um dos dois na sua própria página de marcação antes de mudar."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Polls that invite, confirm and keep you posted"
+msgstr "Sondagens que convidam, confirmam e vão dando notícias"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A poll can be open, so anyone with the link asks for a voting link by email, or invite-only. You can be emailed as votes arrive. After sending you can change the deadline, add times, resend an invitation and remove people; reminders go to invited people who haven't voted. The meeting a poll confirms is yours: everyone on it is a guest, and only you can move or cancel it."
+msgstr "Uma sondagem pode ser aberta, caso em que qualquer pessoa com a ligação pede por e-mail uma ligação de votação, ou apenas por convite. Pode receber um e-mail a cada voto. Depois do envio, é possível alterar o prazo, adicionar horas, reenviar um convite e remover pessoas; os lembretes seguem para as pessoas convidadas que ainda não votaram. A reunião que uma sondagem confirma é sua: todos os participantes são convidados e só pode ser remarcada ou cancelada por si."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Tymeslot now speaks Spanish"
+msgstr "O Tymeslot já fala espanhol"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Your dashboard, booking pages and every email are now available in Spanish. Tymeslot follows your browser's language, or you can choose one yourself in Account Settings. People who book you see booking pages and confirmations in their own language too."
+msgstr "O seu painel, as suas páginas de marcação e todos os e-mails estão agora disponíveis em espanhol. O Tymeslot segue o idioma do seu navegador, ou pode escolher um nas Definições da conta. Quem marca consigo também vê as páginas de marcação e as confirmações no seu próprio idioma."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Book a whole course of sessions at once"
+msgstr "Marque um ciclo inteiro de sessões de uma só vez"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Clients can now book a series in one go: the same time every week or month, or a set of sessions at times they choose. Each session is a normal booking with its own reminders and links, and a series can be paid upfront. Turn it on for each meeting type, under Series."
+msgstr "Os clientes podem agora marcar uma série de uma só vez: à mesma hora todas as semanas ou todos os meses, ou um conjunto de sessões às horas que escolherem. Cada sessão é uma marcação normal, com lembretes e ligações próprios, e a série pode ser paga antecipadamente. Ative-a em cada tipo de reunião, em Série."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Your dashboard calendar, redesigned"
+msgstr "O calendário do seu painel, redesenhado"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "We've redesigned the calendar from the ground up: a fresh look, a clearer layout with more room for your week, and quicker ways to plan, create and change your meetings. Have a look around, or read the docs for a tour of everything that's new."
+msgstr "Redesenhámos o calendário de raiz: um novo aspeto, uma disposição mais clara com mais espaço para a sua semana e formas mais rápidas de planear, criar e alterar as suas reuniões. Explore à vontade ou consulte a documentação para conhecer todas as novidades."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A group meeting type can now take payment. Set a price and each person pays for their own spot when they book, including any guests they bring. Their spot is held while they pay, and if you cancel the session, everyone still booked can be refunded in full."
+msgstr "Agora um tipo de reunião de grupo pode receber pagamento. Defina um preço e cada pessoa paga o seu próprio lugar ao marcar, incluindo os lugares dos convidados que levar. O lugar fica reservado enquanto o pagamento é feito e, se cancelar a sessão, todas as pessoas que ainda tiverem marcação podem ser reembolsadas na totalidade."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Charge for your group sessions"
+msgstr "Cobre pelas suas sessões de grupo"
+
+#: lib/tymeslot/onboarding/dashboard_tour.ex
+#, elixir-autogen, elixir-format
+msgid "Go create your first meeting type - and let people book you."
+msgstr "Crie o seu primeiro tipo de reunião e deixe que as pessoas marquem consigo."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A live metrics dashboard for your instance"
+msgstr "Um painel de métricas em tempo real para a sua instância"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "As an admin, you can now watch how your Tymeslot instance is doing: response and database query times, memory, background jobs, calendar syncs, bookings and more, as live charts. They start empty and fill in while the page is open. You'll find the Metrics button in Admin Settings."
+msgstr "Com acesso de administração, pode agora acompanhar o estado da sua instância do Tymeslot: tempos de resposta e de consulta à base de dados, memória, tarefas em segundo plano, sincronizações de calendários, marcações e mais, em gráficos em tempo real. Os gráficos começam vazios e vão sendo preenchidos enquanto a página estiver aberta. O botão Métricas está nas Definições de administrador."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "See the errors your instance has recorded"
+msgstr "Veja os erros que a sua instância registou"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "When something goes wrong, Tymeslot records it, and as an admin you can now look through those errors yourself. Errors of the same kind are grouped, with a stack trace and when each last happened. Resolve one you have dealt with, or mute a known one to stop its alerts. You'll find the Errors button in Admin Settings."
+msgstr "Quando algo corre mal, o Tymeslot regista o erro e, com acesso de administração, pode agora consultar esses erros diretamente. Os erros do mesmo tipo aparecem agrupados, com o rastreio da pilha e a data da última ocorrência de cada um. Assinale como resolvido um erro que já tratou ou silencie um que já conhece para deixar de receber os respetivos alertas. O botão Erros está nas Definições de administrador."

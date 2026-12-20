@@ -6,22 +6,23 @@ defmodule Tymeslot.Integrations.Video.OAuth do
   for an authorisation URL, and turn a misconfiguration into a message naming
   the environment variable the operator has to set.
 
-  That last part used to be three near-identical clause ladders differing only
-  in a brand name and an env-var prefix, which is what `@providers` replaces.
-  The messages are operator-facing and name concrete variables, so they are the
-  kind of text that is easy to get subtly wrong in one copy and not the others.
+  That last part differs between providers only in a brand name and an env-var
+  prefix, so `@providers` holds it in one place. The messages are
+  operator-facing and name concrete variables, so they are the kind of text
+  that is easy to get subtly wrong in one copy and not the others.
 
   What is *not* tabled is the call into each helper: Google needs its scopes
   passed explicitly and Teams and Zoom do not, so those keep a clause each
   rather than being forced into a shared shape.
   """
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Integrations.Shared.OAuth.GoogleOAuthHelper
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.Integrations.Shared.OAuthConfig
   alias Tymeslot.Integrations.Video.Teams.TeamsOAuthHelper
   alias Tymeslot.Integrations.Video.Zoom.ZoomOAuthHelper
-  alias TymeslotWeb.Endpoint
+  alias Tymeslot.Utils.UrlBuilder
 
   @typedoc "A video provider that authenticates over OAuth."
   @type provider :: :google_meet | :teams | :zoom
@@ -80,7 +81,7 @@ defmodule Tymeslot.Integrations.Video.OAuth do
   @spec redirect_uri(provider()) :: String.t()
   def redirect_uri(provider) do
     %{callback: callback} = Map.fetch!(@providers, provider)
-    "#{Endpoint.url()}/auth/#{callback}/video/callback"
+    UrlBuilder.build_url("/auth/#{callback}/video/callback")
   end
 
   # Each provider's helper takes its options last; Google additionally needs
@@ -104,14 +105,14 @@ defmodule Tymeslot.Integrations.Video.OAuth do
   end
 
   defp google_helper do
-    Application.get_env(:tymeslot, :google_calendar_oauth_helper, GoogleOAuthHelper)
+    AppEnv.get_env(:tymeslot, :google_calendar_oauth_helper, GoogleOAuthHelper)
   end
 
   defp teams_helper do
-    Application.get_env(:tymeslot, :teams_oauth_helper, TeamsOAuthHelper)
+    AppEnv.get_env(:tymeslot, :teams_oauth_helper, TeamsOAuthHelper)
   end
 
   defp zoom_helper do
-    Application.get_env(:tymeslot, :zoom_oauth_helper, ZoomOAuthHelper)
+    AppEnv.get_env(:tymeslot, :zoom_oauth_helper, ZoomOAuthHelper)
   end
 end

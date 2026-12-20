@@ -31,6 +31,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.Infrastructure.BreakerOutcome
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
   alias Tymeslot.Infrastructure.Logging.LogFormat
@@ -38,11 +39,11 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationQueries
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationWebhookQueries
-  alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Tokens
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Integrations.Shared.RetryAfterMessage
   alias Tymeslot.Workers.Backoff
-  alias Tymeslot.Workers.RetryHelpers
+  alias Tymeslot.Workers.ReauthOutcome
   alias Tymeslot.Workers.SnoozePolicy
 
   @refresh_threshold_hours 2
@@ -105,7 +106,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
         {:discard, @integration_gone}
 
       {:error, :requires_reencryption, integration} ->
-        Management.handle_reauth_required(integration)
+        ReauthOutcome.handle_reauth_required(integration)
 
       {:ok, integration} ->
         refresh_integration_token(
@@ -224,7 +225,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
         # point at different things (the owner's account, our client
         # registration) and the flag alone cannot tell them apart.
         with {:discard, message} <-
-               Management.handle_reauth_required(integration,
+               ReauthOutcome.handle_reauth_required(integration,
                  cause: ReauthHandling.rejection_cause(reason)
                ) do
           {:discard, "#{message}: #{reason}"}
@@ -248,7 +249,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   defp wait_out_rate_limit(reason, executions) do
     case SnoozePolicy.snooze_or_exhaust(executions,
            max_snoozes: @max_rate_limit_waits,
-           base_seconds: RetryHelpers.parse_retry_after_from_message(reason) || 300
+           base_seconds: RetryAfterMessage.parse(reason) || 300
          ) do
       {:snooze, _seconds} = snooze -> snooze
       :exhausted -> {:error, "#{reason}"}
@@ -275,7 +276,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   defp refresh_recording_crashes(integration) do
     Tokens.refresh_oauth_token(integration,
       buffer_seconds: @refresh_threshold_hours * 3600,
-      lock_timeout: Application.get_env(:tymeslot, :token_refresh_lock_timeout_ms, 60_000)
+      lock_timeout: AppEnv.get_env(:tymeslot, :token_refresh_lock_timeout_ms, 60_000)
     )
   rescue
     exception ->
@@ -288,9 +289,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   # integration card translates the stored English by looking it up as one: the
   # refresh reason (an OAuth error code or an exception's text) is for the log
   # line `log_failure/3` writes, not for the owner, and a sentence built from it
-  # could never be translated. The repair migration
-  # `ReactivateCalendarsDeactivatedByTokenRefresh` matched the earlier wording;
-  # it has run, so nothing reads the text back any more.
+  # could never be translated.
   defp refresh_failure_message do
     dgettext_noop(
       "integrations_calendar",

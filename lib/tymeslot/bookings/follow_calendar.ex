@@ -27,10 +27,11 @@ defmodule Tymeslot.Bookings.FollowCalendar do
   alias Tymeslot.Availability
   alias Tymeslot.Bookings.RescheduleLocation
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.MeetingCalendarQueries
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
-  alias Tymeslot.Meetings.VideoRooms
+  alias Tymeslot.Meetings.VideoRoomJoinUrls
   alias Tymeslot.Notifications.{Events, Orchestrator}
   alias Tymeslot.Repo
   alias Tymeslot.Workers.VideoSyncWorker
@@ -108,9 +109,10 @@ defmodule Tymeslot.Bookings.FollowCalendar do
            MeetingQueries.update_meeting(current, attrs(current, start_time, end_time)),
          :ok <- repin_reminders(updated) do
       :ok = MeetingCalendarQueries.put_seen_calendar_end(updated.id, updated.end_time)
-      # Everyone is told the new times, so an end change still waiting to be
-      # announced has nothing left to say.
+      # As in `Reschedule`: everyone is told the new times, and the guests
+      # answer again for the new one.
       :ok = MeetingCalendarQueries.clear_notified_ends(updated.id)
+      _reset = GuestQueries.reset_for_new_time(updated.id)
       updated
     else
       {:error, reason} -> Repo.rollback(reason)
@@ -125,7 +127,8 @@ defmodule Tymeslot.Bookings.FollowCalendar do
   # relative to the meeting time are rebuilt for the new one before the
   # write, since the emails are rendered from the row it returns. The
   # external-change flag, and the host's dismissal of it, described the
-  # difference the move removes.
+  # difference the move removes. The move is announced afresh, so whether the
+  # last announcement carried a join link no longer matters.
   defp attrs(current, start_time, end_time) do
     Map.merge(
       %{
@@ -136,9 +139,10 @@ defmodule Tymeslot.Bookings.FollowCalendar do
         reminder_email_sent: false,
         ical_sequence: current.ical_sequence + 1,
         calendar_sync_status: nil,
-        calendar_sync_status_dismissed_at: nil
+        calendar_sync_status_dismissed_at: nil,
+        announced_without_link_at: nil
       },
-      VideoRooms.refreshed_join_url_attrs(current, start_time)
+      VideoRoomJoinUrls.refreshed_join_url_attrs(current, start_time)
     )
   end
 

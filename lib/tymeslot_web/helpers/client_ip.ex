@@ -11,7 +11,9 @@ defmodule TymeslotWeb.Helpers.ClientIP do
 
   ## One resolution rule for both paths
 
-  The conn path is resolved by the endpoint's `RemoteIp` plug: the entries of
+  Forwarded headers count only on a connection from a peer that may forward
+  (`trusted_forwarder?/1`); otherwise the peer itself is the visitor. The conn
+  path is then resolved by the endpoint's `RemoteIp` plug: the entries of
   `X-Forwarded-For` and `X-Real-IP` are read in the order the headers arrived,
   and the rightmost one that is not a proxy hop names the visitor. The socket
   path (`get_from_mount/1`) applies the same rule to the same two headers, so
@@ -40,15 +42,22 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   `RemoteIp` as `proxies:`, and the socket path here. A socket peer in one of
   them is also trusted to forward headers, which covers a deployment where the
   edge connects to the app with no private hop in between.
+
+  ## Private peers that are not a reverse proxy
+
+  A private peer is taken for the operator's reverse proxy, but Docker's
+  userland proxy connects from the bridge gateway too, and passes on whatever
+  headers the visitor sent. The two cannot be told apart from here, so an
+  operator who publishes the container port straight to visitors turns
+  `:trust_private_peers` off (`TRUST_PRIVATE_PEERS=false`). Only loopback and
+  `:trusted_proxies` peers may then forward, on both paths.
   """
 
   alias Phoenix.LiveView
   alias Plug.Conn
+  alias Tymeslot.AppEnv
   alias Tymeslot.Security.PrivateIPv6
-  alias Tymeslot.Security.TrustedProxies
-
-  # The ranges `trusted_peer?/1` matches, in the CIDR form `RemoteIp` takes.
-  @private_client_blocks ~w[127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 ::1/128 fc00::/7]
+  alias TymeslotWeb.Helpers.ClientIP.ProxyRule
 
   # The forwarded headers the socket path reads: the same two, and only those,
   # that the endpoint's `RemoteIp` plug is configured with.
@@ -69,7 +78,7 @@ defmodule TymeslotWeb.Helpers.ClientIP do
 
   @doc false
   @spec remote_ip_clients(boolean()) :: [String.t()]
-  def remote_ip_clients(true), do: @private_client_blocks
+  def remote_ip_clients(true), do: ProxyRule.private_blocks()
   def remote_ip_clients(false), do: []
 
   @doc """
@@ -92,6 +101,20 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   """
   @spec remote_ip_proxies() :: [String.t()]
   def remote_ip_proxies, do: configured_trusted_proxies()
+
+  @doc """
+  Whether a connection from `address` may name the visitor it forwards for:
+  a loopback peer, one in a `:trusted_proxies` range, or, unless
+  `:trust_private_peers` is off, a private one.
+
+  The conn path's half of the peer rule `get_from_mount/1` and
+  `get_from_transport/1` apply: the endpoint runs `RemoteIp` only for such a
+  peer, so a visitor connecting straight to the app cannot choose its own
+  address with a forwarded header.
+  """
+  @spec trusted_forwarder?(:inet.ip_address() | nil) :: boolean()
+  def trusted_forwarder?(address),
+    do: ProxyRule.forwarding_peer?(ProxyRule.new(false, configured_trusted_proxies()), address)
 
   @doc """
   Extracts the client IP address from a Plug.Conn or Phoenix.LiveView.Socket.
@@ -131,9 +154,8 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   only during mount/3 of the root LiveView. Typical usage is to read the value
   and immediately store it in socket assigns for later usage.
 
-  IMPORTANT: Checks forwarded headers FIRST (x-forwarded-for and x-real-ip,
-  resolved as the moduledoc describes) before falling back to peer_data. This is critical when behind a reverse proxy like
-  Cloudron, Nginx, etc., where peer_data would return the proxy's internal IP.
+  Forwarded headers from a trusted peer (resolved as the moduledoc describes)
+  win over `peer_data`, which behind a reverse proxy is the proxy's address.
   """
   @spec get_from_mount(Phoenix.LiveView.Socket.t()) :: String.t()
   def get_from_mount(%Phoenix.LiveView.Socket{} = socket) do
@@ -160,7 +182,7 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   @spec get_from_mount(Phoenix.LiveView.Socket.t(), boolean(), [String.t()]) :: String.t()
   def get_from_mount(%Phoenix.LiveView.Socket{} = socket, trust_private_clients?, trusted_proxies)
       when is_boolean(trust_private_clients?) and is_list(trusted_proxies) do
-    rule = hop_rule(trust_private_clients?, trusted_proxies)
+    rule = ProxyRule.new(trust_private_clients?, trusted_proxies)
 
     # Try forwarded headers first (critical for reverse proxy setups)
     forwarded_ip = get_forwarded_from_socket(socket, rule)
@@ -169,6 +191,25 @@ defmodule TymeslotWeb.Helpers.ClientIP do
     case forwarded_ip do
       "unknown" -> peer_ip
       ip -> ip
+    end
+  end
+
+  @doc """
+  The client IP named by a socket connection's `connect_info`, for code
+  running in the connection's own process rather than in a LiveView. Resolved
+  by the same rule as `get_from_mount/1`.
+  """
+  @spec get_from_transport(map()) :: String.t()
+  def get_from_transport(connect_info) when is_map(connect_info) do
+    rule = ProxyRule.new(trust_private_clients?(), configured_trusted_proxies())
+    peer_data = connect_info[:peer_data]
+
+    with true <- forwarding_peer?(peer_data, rule),
+         headers when is_list(headers) <- connect_info[:x_headers],
+         ip when ip != "unknown" <- extract_forwarded_ip_from_tuples(headers, rule) do
+      ip
+    else
+      _not_forwarded -> format_peer(peer_data)
     end
   end
 
@@ -259,9 +300,9 @@ defmodule TymeslotWeb.Helpers.ClientIP do
     # Unreachable or not, it applies the same hop filtering as the socket path
     # and as RemoteIp: leftmost-entry semantics here would mean a deployment
     # that ever does fall through to this branch resolves the head of a
-    # client-supplied `X-Forwarded-For`, the exact divergence between the two
-    # paths that issue #96 was about.
-    rule = hop_rule(trust_private_clients?(), configured_trusted_proxies())
+    # client-supplied `X-Forwarded-For`; the socket and conn paths must agree
+    # on which hop is the client.
+    rule = ProxyRule.new(trust_private_clients?(), configured_trusted_proxies())
 
     connecting_ip = conn |> first_req_header("cf-connecting-ip") |> usable_forwarded_ip(rule)
     real_ip = conn |> first_req_header("x-real-ip") |> usable_forwarded_ip(rule)
@@ -307,7 +348,7 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   # To keep production semantics intact, we only synthesize a deterministic per-process
   # IP in the test environment.
   defp fallback_unknown_conn_ip do
-    case Application.get_env(:tymeslot, :environment) do
+    case AppEnv.get_env(:tymeslot, :environment) do
       :test ->
         # Each ExUnit test runs in its own process, so this avoids cross-test collisions
         # while staying stable within a single test.
@@ -330,42 +371,23 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   end
 
   # Only call from get_from_mount/1
-  #
+  defp get_from_connect_info(socket),
+    do: socket |> LiveView.get_connect_info(:peer_data) |> format_peer()
+
   # The address is unmapped before formatting so a dual-stack listener yields
   # "203.0.113.5" rather than "::ffff:203.0.113.5" — the same string the conn
   # path produces for that client, so both paths share one rate-limit bucket.
-  defp get_from_connect_info(socket) do
-    case LiveView.get_connect_info(socket, :peer_data) do
-      %{address: address} ->
-        address |> PrivateIPv6.unmap() |> :inet.ntoa() |> to_string()
+  defp format_peer(%{address: address}),
+    do: address |> PrivateIPv6.unmap() |> :inet.ntoa() |> to_string()
 
-      _other ->
-        "unknown"
-    end
-  end
+  defp format_peer(_peer_data), do: "unknown"
 
   # Only call from get_from_mount/1
   # Reads x-headers from connect_info (configured in endpoint.ex socket options).
   # Forwarded headers are only trusted when the direct peer (socket's TCP source)
-  # is a private/loopback address — i.e. a trusted local reverse proxy. A client
-  # connecting directly from a public IP cannot inject a spoofed forwarded header.
-  #
-  # `:trust_private_client_ips` deliberately does not move this line. It answers
-  # "may a private *forwarded* address name a visitor?", whereas this one answers
-  # "may this peer speak for someone else?"; trusting a public peer's headers
-  # would let any visitor forge their own rate-limit key.
-  #
-  # A peer in a `:trusted_proxies` range is trusted as well: the operator has
-  # declared it a proxy, which is what lets an edge that connects straight to
-  # the app (no private hop in between) forward the visitor's address.
+  # may forward (`ProxyRule.forwarding_peer?/2`).
   defp get_forwarded_from_socket(socket, rule) do
-    peer_address =
-      case LiveView.get_connect_info(socket, :peer_data) do
-        %{address: addr} -> addr
-        _other -> nil
-      end
-
-    if trusted_peer?(peer_address) or trusted_proxy_peer?(peer_address, rule) do
+    if socket |> LiveView.get_connect_info(:peer_data) |> forwarding_peer?(rule) do
       case LiveView.get_connect_info(socket, :x_headers) do
         headers when is_list(headers) ->
           extract_forwarded_ip_from_tuples(headers, rule)
@@ -382,51 +404,10 @@ defmodule TymeslotWeb.Helpers.ClientIP do
     end
   end
 
-  # Unmapped first, for the dual-stack reason `trusted_peer?/1` gives.
-  defp trusted_proxy_peer?(nil, _rule), do: false
+  defp forwarding_peer?(%{address: address}, rule),
+    do: ProxyRule.forwarding_peer?(rule, address)
 
-  defp trusted_proxy_peer?(address, rule),
-    do: address |> PrivateIPv6.unmap() |> in_trusted_proxies?(rule)
-
-  # Returns true when address is a loopback or RFC-1918/4193 private range,
-  # the same ranges that Plug.RemoteIp trusts on the conn path in production.
-  #
-  # The peer is normalised first: a dual-stack listener reports an IPv4 proxy as
-  # the IPv4-mapped `::ffff:172.18.0.1`, an 8-element tuple that matches none of
-  # the IPv4 clauses below. Left unmapped, every socket-path request behind the
-  # reverse proxy is treated as untrusted, the forwarded headers are dropped and
-  # `get_from_mount/1` falls back to the proxy's own address — collapsing every
-  # IP-keyed rate limit into a single bucket shared by all visitors.
-  #
-  # Deliberately narrower than `PrivateIPv4.private?/1`, which also covers
-  # 0.0.0.0/8, 100.64/10 and 169.254/16: that predicate answers "is this
-  # unroutable?" for SSRF, whereas this one answers "may this peer speak for
-  # someone else?". Trusting a CGNAT or link-local peer would let a client
-  # forge `x-forwarded-for` and evade the rate limits keyed on it.
-  defp trusted_peer?(nil), do: false
-
-  defp trusted_peer?({0, 0, 0, 0, 0, 0xFFFF, _hi, _lo} = address),
-    do: address |> PrivateIPv6.unmap() |> trusted_peer?()
-
-  # IPv4 loopback: 127.0.0.0/8
-  defp trusted_peer?({127, _b, _c, _d}), do: true
-
-  # IPv4 private: 10.0.0.0/8
-  defp trusted_peer?({10, _b, _c, _d}), do: true
-
-  # IPv4 private: 172.16.0.0/12 (172.16.0.0 – 172.31.255.255)
-  defp trusted_peer?({172, b, _c, _d}) when b in 16..31, do: true
-
-  # IPv4 private: 192.168.0.0/16
-  defp trusted_peer?({192, 168, _c, _d}), do: true
-
-  # IPv6 loopback: ::1
-  defp trusted_peer?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
-
-  # IPv6 unique-local (fc00::/7 covers fc00:: and fd00::)
-  defp trusted_peer?({fc, _b, _c, _d, _e, _f, _g, _h}) when fc in 0xFC00..0xFDFF, do: true
-
-  defp trusted_peer?(_addr), do: false
+  defp forwarding_peer?(_peer_data, _rule), do: false
 
   defp get_forwarded_from_connect_params(socket, rule) do
     with %{} = connect_params <- LiveView.get_connect_params(socket),
@@ -460,16 +441,15 @@ defmodule TymeslotWeb.Helpers.ClientIP do
 
   # A forwarded header may only name a *client*, never another hop.
   #
-  # `trusted_peer?/1` already draws that line for the socket's direct peer, and
-  # the same line applies here: an address in one of those ranges is a proxy
-  # talking about itself, not a visitor. Accepting one collapses every IP-keyed
+  # An address `ProxyRule.proxy_hop?/2` matches is a proxy talking about
+  # itself, not a visitor. Accepting one collapses every IP-keyed
   # rate limit into a single bucket shared by the whole deployment, which is
   # how a two-tier proxy (`proxy_set_header X-Real-IP $remote_addr` on the
-  # inner hop) locked one self-hoster out of their own booking page — the
-  # limiter kept refusing bookings keyed on `192.168.1.254` (issue #96).
+  # inner hop) locks a self-hoster out of their own booking page: the limiter
+  # keeps refusing bookings keyed on `192.168.1.254`.
   #
-  # This matches `Plug.RemoteIp`, which skips reserved blocks on the conn path;
-  # before this the two paths disagreed, and only the socket path was wrong.
+  # This matches `Plug.RemoteIp`, which skips reserved blocks on the conn path,
+  # so the two paths agree.
   #
   # A deployment whose visitors genuinely are on a private network (an
   # intranet-only self-host) is the case this gets wrong, and it resolves every
@@ -488,43 +468,9 @@ defmodule TymeslotWeb.Helpers.ClientIP do
     candidate = value |> String.trim() |> strip_port()
 
     case :inet.parse_address(String.to_charlist(candidate)) do
-      {:ok, address} -> if proxy_hop?(address, rule), do: nil, else: candidate
+      {:ok, address} -> if ProxyRule.proxy_hop?(rule, address), do: nil, else: candidate
       {:error, :einval} -> nil
     end
-  end
-
-  # Does this forwarded address name a hop rather than a visitor?
-  #
-  # The same order `RemoteIp.type/2` applies on the conn path, where `clients:`
-  # (the private blocks, when `:trust_private_client_ips` is on) is consulted
-  # before `proxies:` (`:trusted_proxies`), and both before its hardcoded
-  # `@reserved` list; its own `client_from/2` walks the list from the right.
-  #
-  # - A private address is a hop unless the flag is on, even when it also falls
-  #   in a trusted range: `clients:` outranks `proxies:`.
-  # - Any other address is a hop when it falls in a trusted range.
-  #
-  # The two paths therefore stay in agreement in every combination. A forwarded
-  # address is matched against the trusted ranges as written, without
-  # unmapping, because `RemoteIp` matches it that way.
-  defp proxy_hop?(address, rule) do
-    if trusted_peer?(address),
-      do: not rule.trust_private_clients,
-      else: in_trusted_proxies?(address, rule)
-  end
-
-  # How `get_from_mount/3` and the conn fallback tell a hop from a visitor: the
-  # `:trust_private_client_ips` decision and the `:trusted_proxies` ranges,
-  # parsed once per resolution.
-  defp hop_rule(trust_private_clients?, trusted_proxies) do
-    %{
-      trust_private_clients: trust_private_clients?,
-      trusted_proxies: Enum.map(trusted_proxies, &TrustedProxies.parse!/1)
-    }
-  end
-
-  defp in_trusted_proxies?(address, rule) do
-    Enum.any?(rule.trusted_proxies, &TrustedProxies.contains?(&1, address))
   end
 
   # The operator-declared proxy ranges, validated at boot by
@@ -532,7 +478,7 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   # `remote_ip_proxies/0` for the conn path, so the two cannot be configured
   # apart.
   defp configured_trusted_proxies do
-    Application.get_env(:tymeslot, :trusted_proxies, [])
+    AppEnv.get_env(:tymeslot, :trusted_proxies, [])
   end
 
   # Whether forwarded addresses in loopback/RFC-1918/4193 ranges name visitors.
@@ -544,7 +490,7 @@ defmodule TymeslotWeb.Helpers.ClientIP do
   # key. The socket path reads it here and the conn path through
   # `remote_ip_clients/0`, so the two cannot be configured apart.
   defp trust_private_clients? do
-    Application.get_env(:tymeslot, :trust_private_client_ips, false)
+    AppEnv.get_env(:tymeslot, :trust_private_client_ips, false)
   end
 
   # Some proxies write the source port into the header: `[2001:db8::1]:8080`

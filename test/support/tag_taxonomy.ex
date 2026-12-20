@@ -104,6 +104,7 @@ defmodule Tymeslot.Test.TagTaxonomy do
       # Excluded by default in ExUnit.configure — keep in sync with test_helper.exs
       :oauth_integration,
       :calendar_integration,
+      :stripe_live,
       :backup_tests,
       # General-purpose exclusion / environment markers
       :external,
@@ -140,6 +141,10 @@ defmodule Tymeslot.Test.TagTaxonomy do
       # Fetches IANA's latest time zone release to check the vendored tz data
       # has not gone stale — run with mix test --only tz_freshness
       :tz_freshness,
+      # Fetches the upstream list of throwaway email domains to check
+      # priv/disposable_email/domains.txt has not fallen far behind — run with
+      # mix test --only disposable_freshness
+      :disposable_freshness,
       # Fetches the Cloudron App Store package's Dockerfile to check it has not
       # drifted from Dockerfile.docker — run with
       # mix test --only cloudron_package_freshness
@@ -158,6 +163,52 @@ defmodule Tymeslot.Test.TagTaxonomy do
     |> Map.values()
     |> List.flatten()
   end
+
+  # Why a module runs `async: false`, given as `@moduletag sync: <reason>` (or a
+  # list of them) and required by `CredoChecks.TestSyncReasonRequired`. Each but
+  # `:timing` is node-wide state a concurrent test would see or disturb.
+  @sync_reasons [
+    # Writes application env that a scoped override cannot reach: a key a
+    # library reads, or one read outside the test's process tree
+    :app_env,
+    # Sets OS environment variables (`System.put_env/2`) that a scoped override
+    # cannot reach: read by `config/runtime.exs`, a migration or a library
+    :system_env,
+    # Trips or resets a VM-wide circuit breaker
+    :breaker,
+    # Patches a module with :meck, which replaces it for every process
+    :meck,
+    # Puts Mox into global mode
+    :mox_global,
+    # Collects every process's mail (Swoosh's `:shared_test_process`)
+    :mailbox,
+    # Changes the Logger level or handlers, or asserts on logs captured from
+    # every process rather than with `LogCapture`'s `scope: :test`
+    :logger,
+    # Attaches a node-wide `:telemetry` handler other than `TelemetryCapture`'s
+    :telemetry,
+    # Uses a named process, ETS table, cache or `:persistent_term` entry that
+    # other tests use too, or code loaded node-wide
+    :global_state,
+    # Writes files at a path other tests use
+    :file_system,
+    # Puts the SQL sandbox into shared mode
+    :sandbox,
+    # Changes the database schema
+    :migrations,
+    # Drives a browser against the running endpoint
+    :browser,
+    # Heavy enough, or close enough to a timeout, that sharing the CPU with
+    # the parallel suite makes it fail under load
+    :timing
+  ]
+
+  @doc """
+  The reasons a test module may give for running `async: false`; see
+  `CredoChecks.TestSyncReasonRequired`.
+  """
+  @spec sync_reasons() :: [atom()]
+  def sync_reasons, do: @sync_reasons
 
   @doc """
   Returns the taxonomy map grouped by category, for documentation and tooling.

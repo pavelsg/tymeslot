@@ -1,14 +1,15 @@
 defmodule TymeslotWeb.Live.Themes.AvailabilityRefinementTest do
   use TymeslotWeb.LiveCase, async: false
   @moduletag :utils
+  @moduletag sync: :sandbox
 
   import Mox
   import Phoenix.LiveViewTest
   import Tymeslot.Factory
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.BookingTestHelpers
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar.CalendarEvent
   alias Tymeslot.Repo
   alias Tymeslot.TestMocks
@@ -18,7 +19,7 @@ defmodule TymeslotWeb.Live.Themes.AvailabilityRefinementTest do
   setup tags do
     Mox.set_mox_from_context(tags)
     Sandbox.mode(Repo, {:shared, self()})
-    AvailabilityCache.clear_all()
+    Cache.clear_all()
 
     TestMocks.setup_email_mocks()
     TestMocks.setup_calendar_mocks()

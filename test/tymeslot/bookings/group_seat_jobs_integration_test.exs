@@ -11,7 +11,7 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
   `Tymeslot.Bookings.GroupBookingEmailsIntegrationTest` gives.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :bookings
   @moduletag :emails
@@ -34,6 +34,7 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Notifications.Email.SeatEmails
+  alias Tymeslot.Notifications.EmailHandlers
   alias Tymeslot.Notifications.Events
   alias Tymeslot.Repo
   alias Tymeslot.TestMocks
@@ -48,7 +49,12 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
       {:ok, []}
     end)
 
-    user = insert(:user, email: "organizer@example.com", name: "Test Organizer")
+    user =
+      insert(:user,
+        email: "organizer-group-seat-jobs-integration@example.com",
+        name: "Test Organizer"
+      )
+
     profile = insert(:profile, user: user, timezone: "America/New_York")
     open_schedule_for(profile)
 
@@ -118,6 +124,7 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
         assert :ok =
                  perform_job(EmailWorker, %{
                    "action" => "send_reminder_emails",
+                   "relevant_until" => nil,
                    "meeting_id" => meeting.id,
                    "reminder_value" => value,
                    "reminder_unit" => unit
@@ -134,7 +141,13 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
 
       # The same offset dispatched again is the same email.
       assert :ok =
-               EmailScheduler.schedule_seat_reminder_email(meeting.id, first_id, 15, "minutes")
+               EmailScheduler.schedule_seat_reminder_email(
+                 meeting.id,
+                 first_id,
+                 15,
+                 "minutes",
+                 nil
+               )
 
       assert length(seat_jobs("send_seat_reminder", first_id)) == 2
     end
@@ -320,7 +333,7 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
       meeting = book_seat!(meeting_params, "First Booker", "first@example.com")
       first_id = participant_id!(meeting.id, "first@example.com")
 
-      assert {:discard, _reason} =
+      assert {:discard, reason} =
                SeatEmails.handle_seat_cancellation_emails(
                  %{
                    "meeting_id" => meeting.id,
@@ -329,6 +342,9 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
                  },
                  nil
                )
+
+      # A seat job overtaken by events is not a fault.
+      assert EmailHandlers.expected_discard?(reason)
     end
   end
 
@@ -444,15 +460,19 @@ defmodule Tymeslot.Bookings.GroupSeatJobsIntegrationTest do
 
       assert :ok = perform_job(EmailWorker, seat_args)
 
-      assert_received {:organizer, "organizer@example.com", details}
+      assert_received {:organizer, "organizer-group-seat-jobs-integration@example.com", details}
       assert details.attendee_name == "Solo Booker"
       assert details.slot_freed == true
 
       email =
-        SeatUpdateForOrganizer.render(:cancelled, "organizer@example.com", %{
-          details
-          | organizer_locale: "en"
-        })
+        SeatUpdateForOrganizer.render(
+          :cancelled,
+          "organizer-group-seat-jobs-integration@example.com",
+          %{
+            details
+            | organizer_locale: "en"
+          }
+        )
 
       assert email.subject =~ "Slot freed: Solo Booker cancelled"
 

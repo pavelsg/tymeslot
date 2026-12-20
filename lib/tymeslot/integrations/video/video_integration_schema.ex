@@ -1,6 +1,6 @@
 defmodule Tymeslot.Integrations.Video.VideoIntegrationSchema do
   @moduledoc """
-  Schema for video conferencing integrations (MiroTalk).
+  Schema for video conferencing integrations.
   """
   use Ecto.Schema
   use Gettext, backend: TymeslotWeb.Gettext
@@ -91,7 +91,7 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationSchema do
     # never cast from attrs.
     field(:room_creation_error, Ecto.Enum, values: @room_creation_errors)
     field(:room_creation_error_since, :utc_datetime)
-    # Code to the time the owner was last emailed about it, as
+    # Maps each code to the time the owner was last emailed about it, as
     # `Tymeslot.Integrations.Video.RoomCreationError` describes. A map rather
     # than a list of codes, so an entry can be given back when its email never
     # went out, and a code nothing reads any more is an entry nothing looks up.
@@ -368,15 +368,8 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationSchema do
   # Private functions
 
   defp validate_provider_specific_fields(changeset) do
-    with {:ok, provider_type} <- ProviderConfig.parse_known(get_field(changeset, :provider)),
-         module when module != nil <- ProviderConfig.get_provider_module(provider_type) do
-      apply_credential_spec(changeset, module.credential_spec())
-    else
-      _other -> changeset
-    end
-  end
+    spec = ProviderConfig.credential_spec(get_field(changeset, :provider))
 
-  defp apply_credential_spec(changeset, spec) do
     changeset
     |> validate_required(spec.required)
     |> apply_credential_pairs(spec.credential_pairs)
@@ -393,10 +386,12 @@ defmodule Tymeslot.Integrations.Video.VideoIntegrationSchema do
   # into private-address video hosts must also be able to store one, or the
   # switch permits a URL that can never be entered.
   defp apply_url_validations(changeset, fields) do
-    block_private_ips = not SsrfGuard.allow_private_for_video?()
+    allow_private = SsrfGuard.allow_private_for_video?()
 
     Enum.reduce(fields, changeset, fn field, acc ->
-      URLValidator.validate_url(acc, field, block_private_ips: block_private_ips)
+      acc
+      |> URLValidator.validate_url(field, block_private_ips: not allow_private)
+      |> URLValidator.validate_port(field, allow_private: allow_private)
     end)
   end
 

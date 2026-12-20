@@ -16,6 +16,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.InvitationsComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Clock
   alias Tymeslot.Invitations
   alias Tymeslot.Invitations.InvitationStatus
@@ -77,6 +78,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.InvitationsComponent do
       {:error, :rate_limited, message} ->
         {:noreply, socket |> assign(form_error: message) |> assign_form(params)}
 
+      {:error, {:total_reached, _kind} = refusal} ->
+        {:noreply,
+         socket |> assign(form_error: AccountTotals.message(refusal)) |> assign_form(params)}
+
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply,
          socket
@@ -129,6 +134,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.InvitationsComponent do
           )
         )
 
+        {:noreply, load_entries(socket)}
+
+      {:error, {:total_reached, _kind} = refusal} ->
+        Flash.error(AccountTotals.message(refusal))
         {:noreply, load_entries(socket)}
 
       _refused ->

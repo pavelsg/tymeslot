@@ -12,6 +12,7 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ContextIntegrationTest do
 
   @moduletag :infrastructure
   @moduletag :integration
+  @moduletag sync: :app_env
 
   import Ecto.Query
   import Mox
@@ -22,7 +23,6 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ContextIntegrationTest do
   alias ErrorTracker.Error
   alias ErrorTracker.Occurrence
   alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
   alias Tymeslot.SignedToken
   alias Tymeslot.Workers.ColourWriteBackWorker
 
@@ -48,7 +48,6 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ContextIntegrationTest do
         http_client_module: Tymeslot.HTTPClientMock
       )
 
-      RateLimiter.clear_all()
       :ok
     end
 
@@ -127,13 +126,9 @@ defmodule Tymeslot.Infrastructure.ErrorTracking.ContextIntegrationTest do
 
   describe "an Oban job" do
     test "records the user from the job args and the job's correlation id", %{user: user} do
-      # A job enqueued before `colour` joined the args shape raises in `perform/1`.
+      # A job whose args lack the event's `uid` raises in `perform/1`.
       assert_raise MatchError, fn ->
-        perform_job(ColourWriteBackWorker, %{
-          "user_id" => user.id,
-          "integration_id" => 1,
-          "uid" => "event-uid"
-        })
+        perform_job(ColourWriteBackWorker, %{"user_id" => user.id, "integration_id" => 1})
       end
 
       context = occurrence_context!("Elixir.MatchError")

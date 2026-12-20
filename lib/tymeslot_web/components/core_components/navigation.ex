@@ -288,7 +288,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
     do: {tone, label}
 
   defp tab_status(%{error: true}),
-    do: {:danger, dgettext("common", "This tab contains errors")}
+    do: {:danger, dgettext("dashboard_common", "This tab contains errors")}
 
   defp tab_status(_tab), do: nil
 
@@ -363,6 +363,8 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
   attr :id, :string, required: true
   attr :value, :any, required: true, doc: "the chosen option's value"
   attr :on_change, :any, required: true, doc: "event pushed when an option is chosen"
+  # LiveView sends a clicked button's own `value` under "value", over any
+  # phx-value-value, so each button carries its option's value as well.
   attr :param, :string, default: "value", doc: "the parameter the chosen value is sent under"
 
   attr :values, :map,
@@ -375,7 +377,8 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
   attr :size, :atom,
     default: :md,
     values: [:sm, :md, :lg],
-    doc: "`:lg` gives each option a 44px touch target"
+    doc:
+      "`:lg` gives each option a 44px target everywhere; `:sm` and `:md` reach 44px on touch screens"
 
   attr :disabled, :boolean, default: false
 
@@ -414,6 +417,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
         :for={option <- @option}
         type="button"
         id={"#{@id}-#{option.value}"}
+        value={option.value}
         aria-pressed={to_string(chosen?(option, @value))}
         disabled={@disabled || option[:disabled]}
         data-testid={option[:testid]}
@@ -453,8 +457,11 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
     |> Map.put("phx-value-#{param}", to_string(value))
   end
 
-  defp segment_size_class(:sm), do: "px-2.5 py-1 text-token-xs"
-  defp segment_size_class(:md), do: "px-3 py-1.5 text-token-sm"
+  # On touch screens every size reaches a 44px tap target with a real height,
+  # not a stretched hit area: segments abut, so an enlarged hit area would
+  # overlap the neighbouring option and steal its taps.
+  defp segment_size_class(:sm), do: "px-2.5 py-1 pointer-coarse:min-h-11 text-token-xs"
+  defp segment_size_class(:md), do: "px-3 py-1.5 pointer-coarse:min-h-11 text-token-sm"
   defp segment_size_class(:lg), do: "min-h-11 px-4 py-2 text-token-sm"
 
   attr :count, :integer, required: true

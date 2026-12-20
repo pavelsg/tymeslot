@@ -25,7 +25,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCrudJourneyTest do
       `Notifications.ChannelFanout` own that, and both are covered.
   """
 
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   @moduletag :slack
   @moduletag :automation
@@ -57,7 +57,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCrudJourneyTest do
     user = create_user_fixture()
     {:ok, user} = OnboardingQueries.mark_onboarding_complete(user)
 
-    ConfigTestHelpers.setup_config(:tymeslot,
+    ConfigTestHelpers.with_scoped_config(:tymeslot,
       slack_notifications_allowed: true,
       slack_oauth_available: true,
       slack_client_id: "test-client-id",
@@ -259,7 +259,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCrudJourneyTest do
       integration: integration
     } do
       all_events = EventTypes.all()
-      assert length(all_events) == 6
+      assert length(all_events) == 11
 
       integration
       |> Changeset.change(events: all_events)
@@ -286,6 +286,37 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCrudJourneyTest do
       assert [updated] = Slack.list_integrations(user.id)
       assert updated.name == "Every Event"
       assert Enum.sort(updated.events) == Enum.sort(all_events)
+    end
+
+    @tag :capture_log
+    test "an edit past the write limit flashes the refusal and changes nothing", %{
+      conn: conn,
+      user: user,
+      integration: integration
+    } do
+      message = RateLimiterTestHelpers.exhaust_limit!(:webhook_write, user.id)
+      view = open_slack_tab(conn)
+
+      view
+      |> element(edit_button(integration))
+      |> render_click()
+
+      view
+      |> form("form[phx-submit='slack_update']", %{
+        "slack" => %{
+          "name" => "Blocked Rename",
+          "webhook_url" => "",
+          "webhook_channel_hint" => "#general",
+          "events" => ["meeting.cancelled"]
+        }
+      })
+      |> render_submit()
+
+      assert render(view) =~ HTML.html_escape(message)
+
+      assert [unchanged] = Slack.list_integrations(user.id)
+      assert unchanged.name == "Original Name"
+      assert unchanged.events == ["meeting.created"]
     end
 
     test "leaving the webhook URL blank keeps the stored credential", %{

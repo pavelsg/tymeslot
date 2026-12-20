@@ -8,6 +8,7 @@ defmodule TymeslotWeb.EndpointTest do
   import Tymeslot.ConfigTestHelpers
 
   alias Tymeslot.Infrastructure.CorrelationId
+  alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Endpoint
 
   describe "request_log_level/1" do
@@ -23,8 +24,10 @@ defmodule TymeslotWeb.EndpointTest do
             ["seat", "secret-token", "cancel"],
             ["seat", "secret-token", "reschedule"],
             ["seat", "secret-token", "calendar.ics"],
+            ["seat", "secret-token", "google-calendar"],
             ["free-busy", "abc"],
             ["meeting-request", "secret-token"],
+            ["verify-booking", "secret-token"],
             ["invite", "secret-token"],
             ["themes", "quill", "payment-processing", "meeting-id"],
             ["themes", "rhythm", "payment-cancelled", "meeting-id"],
@@ -32,7 +35,10 @@ defmodule TymeslotWeb.EndpointTest do
             ["alice", "meeting", "secret-uid", "cancel"],
             ["alice", "meeting", "secret-uid", "cancel-confirmed"],
             ["alice", "meeting", "secret-uid", "reschedule"],
-            ["alice", "meeting", "secret-uid", "calendar.ics"]
+            ["alice", "meeting", "secret-uid", "calendar.ics"],
+            ["alice", "meeting", "secret-uid", "google-calendar"],
+            ["alice", "series", "secret-uid"],
+            ["series", "secret-uid"]
           ] do
         assert {path_info, Endpoint.request_log_level(%Plug.Conn{path_info: path_info})} ==
                  {path_info, false}
@@ -52,9 +58,12 @@ defmodule TymeslotWeb.EndpointTest do
             ["auth", "reset-password-sent"],
             ["email-change"],
             ["meeting-request"],
+            ["verify-booking"],
             ["invite"],
             ["themes", "quill", "payment-cancelled"],
             ["alice", "poll"],
+            ["alice", "series"],
+            ["series"],
             # A meeting type slugged "meeting" has its booking page here.
             ["alice", "meeting", "book"],
             ["dashboard", "meetings"]
@@ -100,6 +109,41 @@ defmodule TymeslotWeb.EndpointTest do
     end
   end
 
+  describe "LiveView socket protocol" do
+    # Without upgrade headers a request that passes connect fails the upgrade
+    # with a 400, while a refused connect answers 403.
+    test "refuses a WebSocket connect that names no protocol version or 1.0.0", %{conn: conn} do
+      for path <- ["/live/websocket", "/embed-live/websocket"],
+          query <- ["", "?vsn=1.0.0"] do
+        assert get(conn, path <> query).status == 403, "expected #{path}#{query} refused"
+      end
+    end
+
+    test "accepts the 2.0.0 protocol the LiveView client names", %{conn: conn} do
+      for path <- ["/live/websocket", "/embed-live/websocket"] do
+        assert get(conn, path <> "?vsn=2.0.0").status == 400
+      end
+    end
+
+    test "refuses an address over its connect budget on both sockets", %{conn: conn} do
+      conn = put_req_header(conn, "x-forwarded-for", "203.0.113.9")
+      :ok = RateLimiter.consume(:live_socket_connects, "203.0.113.9", 600)
+
+      for path <- ["/live/websocket", "/embed-live/websocket"] do
+        assert get(conn, path <> "?vsn=2.0.0").status == 403
+      end
+    end
+  end
+
+  describe "LiveView socket transports" do
+    # Long polling takes messages far over the WebSocket size limit.
+    test "offers WebSocket alone", %{conn: conn} do
+      for path <- ["/live/longpoll", "/embed-live/longpoll"] do
+        assert_error_sent 404, fn -> get(conn, path <> "?vsn=2.0.0") end
+      end
+    end
+  end
+
   describe "robots.txt" do
     test "serves robots.txt file", %{conn: conn} do
       conn = get(conn, "/robots.txt")
@@ -133,6 +177,17 @@ defmodule TymeslotWeb.EndpointTest do
       assert cookie.http_only
       assert cookie.same_site == "Lax"
       assert byte_size(cookie.value) > 0
+    end
+
+    # The suite's endpoint URL is http, as on a LAN install reached by address,
+    # where a browser would refuse a Secure cookie.
+    test "is not marked Secure when the configured URL is http", %{conn: conn} do
+      conn = get(conn, ~p"/auth/login")
+
+      assert [set_cookie] =
+               conn |> get_resp_header("set-cookie") |> Enum.filter(&(&1 =~ "_tymeslot_key="))
+
+      refute set_cookie =~ ~r/;\s*secure/i
     end
   end
 end

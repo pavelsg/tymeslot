@@ -1,13 +1,14 @@
 defmodule Tymeslot.Meetings.GroupSchedulingTest do
   @moduledoc false
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :meetings
   @moduletag :integration
 
   import Tymeslot.Factory
 
+  alias Ecto.Changeset
   alias Ecto.UUID
   alias Tymeslot.Meetings.GroupScheduling
   alias Tymeslot.Meetings.MeetingSchema
@@ -133,6 +134,61 @@ defmodule Tymeslot.Meetings.GroupSchedulingTest do
     end
   end
 
+  # A first-booker collision on the `(organizer_user_id, start_time)` index,
+  # staged by leaving a meeting already at the slot out of the conflict
+  # check, as a writer skipping the schedule lock would. That callback runs
+  # once per attempt, so it also counts them.
+  describe "book_seat/3 — a first-booker index collision" do
+    setup ctx do
+      blocker =
+        insert(:meeting,
+          organizer_user_id: ctx.user.id,
+          start_time: ctx.start_time,
+          end_time: DateTime.add(ctx.start_time, 30, :minute),
+          status: :confirmed
+        )
+
+      test_pid = self()
+
+      %{
+        attrs: meeting_attrs(ctx.user, ctx.meeting_type, ctx.start_time),
+        exclude: fn ->
+          send(test_pid, :attempt)
+          blocker.uid
+        end
+      }
+    end
+
+    test "on its own transaction, is retried and then surfaces the changeset", ctx do
+      assert {:error, %Ecto.Changeset{} = changeset} =
+               GroupScheduling.book_seat(ctx.attrs, seat_request("one@example.com"),
+                 exclude_from_conflicts: ctx.exclude
+               )
+
+      assert MeetingSchema.unique_slot_violation?(changeset)
+      assert_received :attempt
+      assert_received :attempt
+      refute_received :attempt
+    end
+
+    test "inside the caller's transaction, which it aborted, is refused as :slot_taken", ctx do
+      opts = [in_outer_transaction: true, exclude_from_conflicts: ctx.exclude]
+
+      assert {:error, :slot_taken} =
+               Repo.transaction(fn ->
+                 {:error, reason} =
+                   GroupScheduling.book_seat(ctx.attrs, seat_request("one@example.com"), opts)
+
+                 Repo.rollback(reason)
+               end)
+
+      assert_received :attempt
+      refute_received :attempt
+
+      assert Repo.aggregate(MeetingSchema, :count) == 1
+    end
+  end
+
   describe "book_seat/2 — joining and filling" do
     test "second booker joins the existing meeting", ctx do
       attrs = meeting_attrs(ctx.user, ctx.meeting_type, ctx.start_time)
@@ -222,7 +278,40 @@ defmodule Tymeslot.Meetings.GroupSchedulingTest do
     end
   end
 
+  describe "group_changeset/2 — status" do
+    test "a group slot can be created awaiting verification", %{
+      user: user,
+      meeting_type: meeting_type,
+      start_time: start_time
+    } do
+      attrs = meeting_attrs(user, meeting_type, start_time)
+
+      held =
+        MeetingSchema.group_changeset(
+          %MeetingSchema{},
+          Map.put(attrs, :status, :awaiting_verification)
+        )
+
+      assert Changeset.get_field(held, :status) == :awaiting_verification
+
+      forced = MeetingSchema.group_changeset(%MeetingSchema{}, Map.put(attrs, :status, :pending))
+      assert Changeset.get_field(forced, :status) == :confirmed
+    end
+  end
+
   describe "book_seat/2 — status is forced to confirmed" do
+    # Only a seat hold (`:hold`) creates a slot awaiting payment; a caller's
+    # status never does.
+    test "a booked first seat confirms the slot whatever status the attrs carry", ctx do
+      attrs = %{
+        meeting_attrs(ctx.user, ctx.meeting_type, ctx.start_time)
+        | status: :awaiting_payment
+      }
+
+      assert {:ok, %{meeting: %MeetingSchema{status: :confirmed}, created_meeting?: true}} =
+               GroupScheduling.book_seat(attrs, seat_request("one@example.com"))
+    end
+
     test "a group meeting is created confirmed even if attrs omit status, preserving the single-row invariant",
          ctx do
       attrs_without_status =
@@ -256,13 +345,12 @@ defmodule Tymeslot.Meetings.GroupSchedulingTest do
 
       assert {:ok, _first} = GroupScheduling.book_seat(attrs, seat_request("twice@example.com"))
 
-      assert {:error, %Ecto.Changeset{} = changeset} =
+      assert {:error, :already_booked} =
                GroupScheduling.book_seat(
                  Map.delete(attrs, :status),
                  seat_request("twice@example.com")
                )
 
-      assert {"already has a spot at this time", _opts} = changeset.errors[:meeting_id]
       assert length(ParticipantQueries.list_live_for_meeting(hd(Repo.all(MeetingSchema)).id)) == 1
     end
 
@@ -271,7 +359,7 @@ defmodule Tymeslot.Meetings.GroupSchedulingTest do
 
       assert {:ok, _first} = GroupScheduling.book_seat(attrs, seat_request("Mixed@Example.com"))
 
-      assert {:error, %Ecto.Changeset{}} =
+      assert {:error, :already_booked} =
                GroupScheduling.book_seat(
                  Map.delete(attrs, :status),
                  seat_request("mixed@example.com")

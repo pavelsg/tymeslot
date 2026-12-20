@@ -6,7 +6,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   alias Swoosh.Email
   alias Tymeslot.Emails.BookingDelivery
   alias Tymeslot.Emails.RecipientLocale
-  alias Tymeslot.Integrations.Calendar.IcsGenerator
+  alias Tymeslot.Meetings.CalendarText.IcsGenerator
 
   alias Tymeslot.Emails.Templates.{
     AppointmentCancellation,
@@ -14,15 +14,18 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     AppointmentReminder,
     AppointmentRescheduled,
     BookingApprovalRequest,
+    BookingEmailVerification,
     BookingRequestOutcome,
     BookingRequestReceived,
     MeetingEndChanged,
     RegistrationClosed,
     RescheduleRequestExpired,
-    SeatUpdateForOrganizer
+    SeatUpdateForOrganizer,
+    VideoLinkReady
   }
 
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
+  alias Tymeslot.Meetings.ParticipantSchema
 
   @doc """
   Sends an appointment confirmation email to the organizer.
@@ -63,6 +66,30 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     BookingDelivery.deliver(meeting, fn meeting ->
       BookingRequestReceived.render(meeting, opts)
     end)
+  end
+
+  @doc """
+  Asks the attendee to confirm their email address before the booking counts.
+
+  `verify_url` carries the signed token and is built by the caller at send
+  time. The email has no calendar file and no cancel, reschedule or manage
+  link: until the address is verified, nothing in it may open the booking.
+  """
+  @spec send_booking_email_verification(Meeting.t(), String.t()) ::
+          {:ok, any()} | {:error, any()}
+  def send_booking_email_verification(%Meeting{} = meeting, verify_url) do
+    BookingDelivery.deliver(meeting, &BookingEmailVerification.render(&1, verify_url))
+  end
+
+  @doc """
+  Asks a group booker to confirm their email address before their seat counts.
+  Same rules as `send_booking_email_verification/2`; the recipient, language
+  and timezone are the seat's.
+  """
+  @spec send_seat_email_verification(Meeting.t(), ParticipantSchema.t(), String.t()) ::
+          {:ok, any()} | {:error, any()}
+  def send_seat_email_verification(%Meeting{} = slot, %ParticipantSchema{} = seat, verify_url) do
+    BookingDelivery.deliver(slot, &BookingEmailVerification.render_seat(&1, seat, verify_url))
   end
 
   @doc """
@@ -180,8 +207,9 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   end
 
   @doc """
-  Tells the organiser about one seat of a group meeting: booked, cancelled by
-  its participant, or moved to another time. See
+  Tells the organiser about one seat of a group meeting: booked, bringing
+  back a slot they were told had been cancelled, cancelled by its
+  participant, or moved to another time. See
   `Tymeslot.Emails.Templates.SeatUpdateForOrganizer`.
   """
   @spec send_seat_update_to_organizer(
@@ -211,43 +239,9 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   end
 
   @doc """
-  Sends appointment confirmations to both organizer and attendee.
-  """
-  @spec send_appointment_confirmations(Tymeslot.Emails.EmailService.appointment_details()) ::
-          {{:ok, any()} | {:error, any()}, {:ok, any()} | {:error, any()}}
-  def send_appointment_confirmations(appointment_details) do
-    case BookingDelivery.prepare(appointment_details) do
-      {:ok, appointment_details, _sender} ->
-        Logger.info("Sending appointment confirmations")
-
-        organizer_result =
-          send_appointment_confirmation_to_organizer(
-            appointment_details.organizer_email,
-            appointment_details
-          )
-
-        attendee_result =
-          send_appointment_confirmation_to_attendee(
-            appointment_details.attendee_email,
-            appointment_details
-          )
-
-        Logger.info("Appointment confirmations sent",
-          organizer_sent: match?({:ok, _}, organizer_result),
-          attendee_sent: match?({:ok, _}, attendee_result)
-        )
-
-        {organizer_result, attendee_result}
-
-      {:error, _reason} = error ->
-        {error, error}
-    end
-  end
-
-  @doc """
   Sends a reschedule notice to a meeting guest, asking again whether they can
-  attend. `appointment_details` must carry `:guest_name`, `:guest_accept_url`
-  and `:guest_decline_url`, plus the reschedule context of
+  attend. `appointment_details` must carry the guest keys named at
+  `send_guest_confirmation/2`, plus the reschedule context of
   `Tymeslot.Emails.AppointmentBuilder.for_reschedule/2`.
   """
   @spec send_guest_reschedule(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
@@ -281,6 +275,33 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   def send_reschedule_email_to_organizer(organizer_email, appointment_details) do
     BookingDelivery.deliver(appointment_details, fn appointment_details ->
       AppointmentRescheduled.render(:organizer, organizer_email, appointment_details)
+    end)
+  end
+
+  @doc """
+  Sends the attendee, or one group participant, the join link of a meeting
+  they were told about before its video room existed, with an updated
+  calendar entry.
+  """
+  @spec send_video_link_to_attendee(
+          String.t(),
+          Tymeslot.Emails.EmailService.appointment_details()
+        ) :: {:ok, any()} | {:error, any()}
+  def send_video_link_to_attendee(attendee_email, appointment_details) do
+    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+      VideoLinkReady.render(:attendee, attendee_email, appointment_details)
+    end)
+  end
+
+  @doc """
+  Sends a guest the join link of a meeting they were invited to before its
+  video room existed, with an updated calendar entry.
+  """
+  @spec send_guest_video_link(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
+          {:ok, any()} | {:error, any()}
+  def send_guest_video_link(guest_email, appointment_details) do
+    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+      VideoLinkReady.render(:guest, guest_email, appointment_details)
     end)
   end
 
@@ -362,48 +383,6 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     BookingDelivery.deliver(appointment_details, fn appointment_details ->
       AppointmentReminder.render(:guest, guest_email, appointment_details)
     end)
-  end
-
-  @doc """
-  Sends appointment reminders to both organizer and attendee.
-  Takes a time_until parameter (e.g., "30 minutes", "1 hour", "24 hours").
-  """
-  @spec send_appointment_reminders(
-          Tymeslot.Emails.EmailService.appointment_details(),
-          String.t()
-        ) ::
-          {{:ok, any()} | {:error, any()}, {:ok, any()} | {:error, any()}}
-  def send_appointment_reminders(appointment_details, time_until) do
-    case BookingDelivery.prepare(appointment_details) do
-      {:ok, appointment_details, _sender} ->
-        Logger.info("Sending appointment reminders",
-          time_until: time_until
-        )
-
-        appointment_details_with_time = Map.put(appointment_details, :time_until, time_until)
-
-        organizer_result =
-          send_appointment_reminder_to_organizer(
-            appointment_details.organizer_email,
-            appointment_details_with_time
-          )
-
-        attendee_result =
-          send_appointment_reminder_to_attendee(
-            appointment_details.attendee_email,
-            appointment_details_with_time
-          )
-
-        Logger.info("Appointment reminders sent",
-          organizer_sent: match?({:ok, _}, organizer_result),
-          attendee_sent: match?({:ok, _}, attendee_result)
-        )
-
-        {organizer_result, attendee_result}
-
-      {:error, _reason} = error ->
-        {error, error}
-    end
   end
 
   @doc """

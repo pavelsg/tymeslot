@@ -6,19 +6,24 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
 
   require Logger
 
+  alias Tymeslot.Auth
   alias Tymeslot.Auth.UserQueries
   alias Tymeslot.CalendarGrid
   alias Tymeslot.CalendarGrid.UndeliveredUpdates
   alias Tymeslot.Emails.BookingDelivery
   alias Tymeslot.Infrastructure.Config
-
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.HealthCheck.IntegrationHealthStateQueries
   alias Tymeslot.Integrations.Shared.IntegrationTypes
+  alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Integrations.Video.RoomCreationError
+  alias Tymeslot.Jobs.DeliveryClaims
+  alias Tymeslot.Meetings.AttendeeNotifications.ExchangeNotes
   alias Tymeslot.Notifications.Email.CalendarEventDetails
   alias Tymeslot.Notifications.Email.DeliveryOutcome
-  alias Tymeslot.Workers.DeliveryClaims
+  alias Tymeslot.Notifications.Email.Handler
+
+  @behaviour Handler
 
   # The user, integration or event is gone, or the condition the email was
   # about has cleared. Unknown error codes and unreadable dates are recorded.
@@ -30,12 +35,7 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
   @event_gone "Event or user not found"
   @no_timing "Cached event has no timing"
 
-  @doc """
-  Whether `reason`, from a discard this module returned, is an expected end
-  of the email job rather than a fault
-  (see `Tymeslot.Infrastructure.ExpectedJobOutcome`).
-  """
-  @spec expected_discard?(term()) :: boolean()
+  @impl Handler
   def expected_discard?(reason),
     do:
       reason in [
@@ -103,7 +103,8 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
     with_user_and_integration(
       {user_id, integration_type, integration_id},
       "reauth notification",
-      &send_reauth_notification/3
+      &send_reauth_notification/3,
+      :as_stored
     )
   end
 
@@ -165,7 +166,7 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
         "user_id" => user_id,
         "integration_id" => integration_id,
         "integration_type" => integration_type,
-        "cutoff_days" => cutoff_days
+        "cutoff_days" => days_unhealthy
       }) do
     with_user_and_integration(
       {user_id, integration_type, integration_id},
@@ -176,7 +177,7 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
                  user,
                  integration,
                  kind,
-                 cutoff_days
+                 days_unhealthy
                ) do
             {:ok, _result} ->
               Logger.info("Integration paused notification sent",
@@ -326,8 +327,8 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
   @spec handle_calendar_invitation(%{String.t() => term()}) ::
           :ok | {:error, term()} | {:discard, String.t()}
   def handle_calendar_invitation(%{"user_id" => user_id} = args) do
-    with {:ok, user} <- active_calendar_user(user_id),
-         {:ok, details} <- CalendarEventDetails.invitation_details(user, args),
+    with {:ok, user} <- Auth.get_user_with_profile(user_id),
+         {:ok, details} <- CalendarEventDetails.invitation_details(user, with_notes(args)),
          {:ok, _email_result} <-
            Config.email_service_module().send_calendar_invitation(args["attendee_email"], details) do
       Logger.info("Calendar invitation sent",
@@ -340,9 +341,6 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
       {:error, :not_found} ->
         Logger.warning("User not found for calendar invitation", user_id: user_id)
         {:discard, @user_gone}
-
-      {:error, :account_pending_deletion} ->
-        {:discard, @deletion_pending}
 
       {:error, :owner_not_found} ->
         {:discard, @user_gone}
@@ -361,6 +359,11 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
     end
   end
 
+  defp with_notes(%{"event_notes" => source, "user_id" => user_id} = args),
+    do: Map.put(args, "event_description", ExchangeNotes.read(source, user_id))
+
+  defp with_notes(args), do: args
+
   # One job carries the whole recipient list, so each recipient is claimed
   # separately (`DeliveryClaims`): a job the Oban lifeline rescues part-way
   # through re-mails nobody it already reached.
@@ -371,13 +374,13 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
         %{"event_uid" => event_uid, "integration_id" => integration_id} = args,
         job_id
       ) do
-    with {:ok, user} <- active_calendar_user(args["user_id"]),
+    with {:ok, user} <- Auth.get_user_with_profile(args["user_id"]),
          {:ok, current_event} <- updated_event(args, integration_id, event_uid),
          changes = CalendarEventDetails.changes(current_event, args),
          false <- nothing_to_announce?(changes, args),
          {:ok, details} <-
            CalendarEventDetails.update_details(user, current_event, changes, args),
-         {:ok, details, _sender} <- BookingDelivery.prepare(details) do
+         {:ok, details, _sender} <- prepare_sender(details) do
       deliver_event_update(
         args["attendee_emails"],
         details,
@@ -385,44 +388,40 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
         job_id
       )
     else
-      {:error, :not_found} ->
-        Logger.warning("Event or user not found for update notification",
-          event_uid: event_uid
-        )
-
-        {:discard, @event_gone}
-
-      {:error, :account_pending_deletion} ->
-        {:discard, @deletion_pending}
-
-      {:error, :owner_not_found} ->
-        {:discard, @user_gone}
-
-      {:error, :no_timing} ->
-        Logger.warning("Cached event has no start or end, cannot describe the update",
-          event_uid: event_uid
-        )
-
-        {:discard, @no_timing}
-
-      true ->
-        Logger.info("No effective changes detected, skipping notification",
-          event_uid: event_uid
-        )
-
-        :ok
-
-      {:error, reason} ->
-        DeliveryOutcome.from_error(reason, "Failed to prepare event update sender")
+      not_sent -> event_update_not_sent(not_sent, event_uid)
     end
   end
 
-  # Snapshot jobs outlive cached events, but never the user's right to send.
-  defp active_calendar_user(user_id) do
-    case UserQueries.get_user(user_id) do
-      {:ok, %{deletion_scheduled_at: %DateTime{}}} -> {:error, :account_pending_deletion}
-      result -> result
-    end
+  # Why an update notification went to nobody: `true` when nothing changed
+  # that a guest would see, otherwise the error of the step that stopped it.
+  defp event_update_not_sent({:error, :not_found}, event_uid) do
+    Logger.warning("Event or user not found for update notification", event_uid: event_uid)
+    {:discard, @event_gone}
+  end
+
+  defp event_update_not_sent({:error, {:sender, :owner_not_found}}, _event_uid),
+    do: {:discard, @user_gone}
+
+  defp event_update_not_sent({:error, :no_timing}, event_uid) do
+    Logger.warning("Cached event has no start or end, cannot describe the update",
+      event_uid: event_uid
+    )
+
+    {:discard, @no_timing}
+  end
+
+  defp event_update_not_sent(true, event_uid) do
+    Logger.info("No effective changes detected, skipping notification", event_uid: event_uid)
+    :ok
+  end
+
+  defp event_update_not_sent({:error, {:sender, reason}}, _event_uid),
+    do: DeliveryOutcome.from_error(reason, "Failed to prepare event update sender")
+
+  # Marks a sender resolution failure apart from the steps before it, which
+  # describe the update, so each is reported as what it is.
+  defp prepare_sender(details) do
+    with {:error, reason} <- BookingDelivery.prepare(details), do: {:error, {:sender, reason}}
   end
 
   # A job that carries the event as the update left it describes that: it
@@ -430,8 +429,10 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
   defp updated_event(%{"event" => %{} = snapshot}, _integration_id, _event_uid),
     do: CalendarEventDetails.snapshot_event(snapshot)
 
-  defp updated_event(_args, integration_id, event_uid),
-    do: CalendarGrid.get_cached_event_with_video(integration_id, event_uid)
+  defp updated_event(args, integration_id, event_uid) do
+    with {:ok, event} <- CalendarGrid.get_cached_event_with_video(integration_id, event_uid),
+         do: {:ok, ExchangeNotes.put(event, args["event_description"])}
+  end
 
   # An empty diff against a recorded baseline is a genuine no-op (an Oban
   # retry of a change already applied lands here) and stays `:ok`. A first
@@ -472,10 +473,21 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
   # A notice's kind arrives as a job-arg string and is parsed here, once; one
   # this build does not know names no integration it can find, so it is gone
   # too.
-  defp with_user_and_integration({user_id, integration_type, integration_id}, label, fun) do
+  #
+  # `read` says what becomes of a row whose credentials no longer decrypt.
+  # `:decrypted` (the default) flags it for reauthentication and discards the
+  # notice. `:as_stored` hands it over as stored, for a notice that reads no
+  # credential: the reconnect notice is the one that row needs, and treating it
+  # as gone would leave its owner, already flagged, never told.
+  defp with_user_and_integration(
+         {user_id, integration_type, integration_id},
+         label,
+         fun,
+         read \\ :decrypted
+       ) do
     with {:ok, kind} <- parse_kind(integration_type),
          {:ok, user} <- UserQueries.get_user(user_id),
-         {:ok, integration} <- fetch_integration(kind, integration_id) do
+         {:ok, integration} <- fetch_integration(kind, integration_id, read) do
       fun.(user, integration, kind)
     else
       {:error, :not_found} ->
@@ -496,7 +508,7 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
     end
   end
 
-  defp fetch_integration(kind, integration_id) do
+  defp fetch_integration(kind, integration_id, read) do
     case IntegrationTypes.queries(kind).get(integration_id) do
       {:ok, _integration} = ok ->
         ok
@@ -504,8 +516,11 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmails do
       {:error, :not_found} = not_found ->
         not_found
 
+      {:error, :requires_reencryption, stored} when read == :as_stored ->
+        {:ok, stored}
+
       {:error, :requires_reencryption, integration} ->
-        IntegrationTypes.domain(kind).handle_reauth_required(integration)
+        ReauthHandling.flag(kind, integration)
         {:error, :not_found}
     end
   end

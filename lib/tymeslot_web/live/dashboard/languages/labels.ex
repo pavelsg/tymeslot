@@ -14,16 +14,10 @@ defmodule TymeslotWeb.Dashboard.Languages.Labels do
   """
   @spec language_name(String.t()) :: String.t()
   def language_name(code) do
-    case Enum.find(Locales.supported(), &(&1.code == code)) do
+    case Enum.find(Locales.supported(:booking), &(&1.code == code)) do
       %{name: name} -> name
       nil -> String.upcase(to_string(code))
     end
-  end
-
-  @doc "The supported languages as `<.select>` options, `{name, code}`, less `except`."
-  @spec language_options([String.t()]) :: [{String.t(), String.t()}]
-  def language_options(except \\ []) do
-    for %{code: code, name: name} <- Locales.supported(), code not in except, do: {name, code}
   end
 
   @doc "The label of a translatable text of `kind`."

@@ -13,7 +13,7 @@ defmodule TymeslotWeb.Live.Themes.MeetingPriceTest do
   fallback currency instead of the one checkout charges fails every test.
   """
 
-  use TymeslotWeb.LiveCase, async: false
+  use TymeslotWeb.LiveCase, async: true
 
   @moduletag :payments
   @moduletag :themes
@@ -24,12 +24,13 @@ defmodule TymeslotWeb.Live.Themes.MeetingPriceTest do
   import Tymeslot.Factory
   import Tymeslot.JourneyFixtureHelpers, only: [seed_organiser: 3]
 
+  alias Tymeslot.AppEnv
   alias Tymeslot.CalendarMock
-  alias Tymeslot.Infrastructure.AvailabilityCache
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.MeetingTypes
-  alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
   alias Tymeslot.TestMocks
+  alias Tymeslot.Themes.Catalog
   alias TymeslotWeb.BookingDriver
 
   @price "[data-testid='meeting-price']"
@@ -38,26 +39,17 @@ defmodule TymeslotWeb.Live.Themes.MeetingPriceTest do
 
   setup tags do
     Mox.set_mox_from_context(tags)
-    RateLimiter.clear_all()
-    AvailabilityCache.clear_all()
 
     # A paid type is offered, and so priced, only while the organiser can
     # take payments (`Tymeslot.MeetingTypes.PaymentAccess`).
-    setup_config(:tymeslot,
+    with_scoped_config(:tymeslot,
       feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
       meeting_payments_enabled: true,
       payment_application_fee_bp: 50
     )
 
-    old_recaptcha = Application.get_env(:tymeslot, :recaptcha, [])
-
-    Application.put_env(
-      :tymeslot,
-      :recaptcha,
-      Keyword.put(old_recaptcha, :booking_enabled, false)
-    )
-
-    on_exit(fn -> Application.put_env(:tymeslot, :recaptcha, old_recaptcha) end)
+    captcha = AppEnv.get_env(:tymeslot, :captcha, [])
+    with_scoped_config(:tymeslot, :captcha, Keyword.put(captcha, :booking_enabled, false))
 
     TestMocks.setup_all_mocks()
 
@@ -230,13 +222,63 @@ defmodule TymeslotWeb.Live.Themes.MeetingPriceTest do
     end
   end
 
+  # A group type charges each seat, so every listing reads its price per
+  # person; only the submit totals the seats (`paid_group_booking_test.exs`).
+  for {key, selector} <- [
+        quill: "[data-testid='meeting-price']",
+        rhythm: "[data-testid='meeting-price']",
+        paper: ".paper-type__price",
+        folio: ".folio-meeting__price"
+      ] do
+    describe "#{key}: a paid group type" do
+      setup do
+        {:ok, theme_id} = Catalog.key_to_id(unquote(key))
+
+        %{user: user, profile: profile} =
+          seed_organiser(theme_id, "group-priced-#{unquote(key)}",
+            types: [
+              [
+                name: "Group Class",
+                duration_minutes: 30,
+                max_participants: 5,
+                payment_required: true,
+                price_cents: 2000
+              ],
+              [name: "Quick Chat", duration_minutes: 30]
+            ]
+          )
+
+        insert(:connect_account,
+          user: user,
+          stripe_account_id: "acct_GROUP_PRICE",
+          default_currency: "eur",
+          charges_enabled: true
+        )
+
+        %{profile: profile}
+      end
+
+      test "a paid group type's price reads per person", %{conn: conn, profile: profile} do
+        {:ok, view, _html} = live(conn, "/#{profile.username}")
+
+        assert has_element?(
+                 view,
+                 "[data-fact='meeting_type'][data-value='group-class'] #{unquote(selector)}",
+                 "€20.00 per person"
+               )
+      end
+    end
+  end
+
   # Stripe Checkout cannot be framed, so an embedded booker waits for the
   # payment in place and reaches the confirmation on the `:paid` broadcast.
   # The referer is the parent page `allowed_embed_domains` admits.
   defp pay_embedded(conn, path, meeting_type) do
-    expect(StripeAdapterMock, :create_checkout_session, fn _params, _opts ->
-      {:ok, %{id: "cs_PRICE", url: "https://checkout.stripe.com/cs_PRICE"}}
-    end)
+    StripeStub.expect(
+      :create_checkout_session,
+      1,
+      StripeStubResponses.checkout_session("cs_PRICE", "https://checkout.stripe.com/cs_PRICE")
+    )
 
     conn = put_req_header(conn, "referer", "https://embedder.test/page")
     {:ok, view, _html} = live(conn, path)

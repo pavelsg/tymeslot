@@ -145,17 +145,14 @@ defmodule Tymeslot.Workers.ExpectedJobOutcomesTest do
      expected: ["booking_payment not found", "Recipient permanently undeliverable"],
      recorded: ["missing host_email", "missing booking_payment_id"]},
     {Workers.SendBookingPaymentRefunded,
-     expected: [
-       "booking_payment not found",
-       "booking payment host not found",
-       "Recipient permanently undeliverable"
-     ],
+     expected: ["booking_payment not found", "Recipient permanently undeliverable"],
      recorded: ["missing booking_payment_id", "missing attendee_email"]},
     {Workers.RenewWebhookChannelsWorker,
      expected: [
        "Integration not found",
        "Credentials require reauthentication",
-       "Booking calendar not found — user action required"
+       "Booking calendar not found — user action required",
+       "Microsoft Graph rejected credentials — reauthentication required"
      ],
      recorded: []},
     {Workers.RefreshOutlookCalendarWorker,
@@ -166,7 +163,12 @@ defmodule Tymeslot.Workers.ExpectedJobOutcomesTest do
      ],
      recorded: ["Integration is not outlook"]},
     {Workers.ReregisterOutlookSubscriptionWorker,
-     expected: ["Integration not found", "Credentials require reauthentication"], recorded: []},
+     expected: [
+       "Integration not found",
+       "Credentials require reauthentication",
+       "Microsoft Graph rejected credentials — reauthentication required"
+     ],
+     recorded: []},
     {Workers.SyncGoogleCalendarWorker,
      expected: [
        "Integration not found",
@@ -209,7 +211,11 @@ defmodule Tymeslot.Workers.ExpectedJobOutcomesTest do
     {Workers.SyncDebugCalendarWorker,
      expected: ["Integration not found", "Credentials require reauthentication"], recorded: []},
     {Workers.SyncIcsCalendarWorker,
-     expected: ["Integration not found", "Credentials require reauthentication"],
+     expected: [
+       "Integration not found",
+       "Credentials require reauthentication",
+       "Calendar feed unavailable; the next scheduled sweep will retry"
+     ],
      recorded: ["Subscription has no feed URL"]},
     {TokenRefreshJob,
      expected: [

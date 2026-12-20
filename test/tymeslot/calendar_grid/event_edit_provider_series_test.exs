@@ -9,15 +9,16 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
   Under `verify_on_exit!` any other request, a `PUT` of the whole occurrence
   included, fails the test.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
   @moduletag :integration
 
   import Mox
+  import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI, as: OutlookAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
@@ -28,21 +29,10 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
 
   setup :verify_on_exit!
 
-  defp swap_env(key, module) do
-    previous = Application.get_env(:tymeslot, key)
-    Application.put_env(:tymeslot, key, module)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:tymeslot, key, previous),
-        else: Application.delete_env(:tymeslot, key)
-    end)
-  end
-
   setup do
-    swap_env(:calendar_module, Operations)
-    swap_env(:google_calendar_api_module, GoogleAPI)
-    swap_env(:outlook_calendar_api_module, OutlookAPI)
+    with_scoped_config(:tymeslot, :calendar_module, Operations)
+    with_scoped_config(:tymeslot, :google_calendar_api_module, GoogleAPI)
+    with_scoped_config(:tymeslot, :outlook_calendar_api_module, OutlookAPI)
 
     %{user: insert(:user)}
   end
@@ -157,9 +147,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(@google_master)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, an_hour_later(),
-                 recurrence_scope: :all
-               )
+               Changes.update_event(user.id, occurrence, an_hour_later(), recurrence_scope: :all)
 
       assert_received {:get, @master_url}
       assert_received {:patch, @master_url <> "?sendUpdates=none", body}
@@ -193,9 +181,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       })
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, a_day_later(),
-                 recurrence_scope: :all
-               )
+               Changes.update_event(user.id, occurrence, a_day_later(), recurrence_scope: :all)
 
       assert_received {:patch, @master_url <> "?sendUpdates=none", body}
 
@@ -214,7 +200,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(@google_master)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :all
                )
 
@@ -244,7 +230,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(@google_master, {:error, 500})
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :all
                )
 
@@ -264,7 +250,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(%{@google_master | "recurrence" => ["RRULE:FREQ=MONTHLY;BYDAY=1MO"]})
 
       assert {:error, %{reason: :rule_pins_occurrences, retry: :not_queued}} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  %{
@@ -299,7 +285,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
         )
 
       assert {:error, %{reason: :unaddressable_occurrence, retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, master_row, %{summary: "Standup"},
+               Changes.update_event(user.id, master_row, %{summary: "Standup"},
                  recurrence_scope: :all
                )
     end
@@ -334,9 +320,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(@outlook_master)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, an_hour_later(),
-                 recurrence_scope: :all
-               )
+               Changes.update_event(user.id, occurrence, an_hour_later(), recurrence_scope: :all)
 
       assert_received {:get, @outlook_url}
       assert_received {:patch, @outlook_url, body}
@@ -376,9 +360,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       )
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, a_day_later(),
-                 recurrence_scope: :all
-               )
+               Changes.update_event(user.id, occurrence, a_day_later(), recurrence_scope: :all)
 
       assert_received {:patch, @outlook_url, body}
 
@@ -397,7 +379,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSeriesTest do
       serve_master(@outlook_master, {:error, 500})
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :all
                )
 

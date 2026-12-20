@@ -6,6 +6,8 @@ defmodule TymeslotWeb.Helpers.ContextErrors do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias TymeslotWeb.Helpers.PaymentsAccessMessage
+
   @doc """
   Converts context error atoms to user-friendly error messages.
   """
@@ -89,8 +91,24 @@ defmodule TymeslotWeb.Helpers.ContextErrors do
     %{price_cents: [dgettext("dashboard_meeting_form", "Enter a valid price")]}
   end
 
+  def format_context_error(:custom_questions_not_allowed) do
+    %{base: [custom_questions_not_allowed_message()]}
+  end
+
+  def format_context_error(:meeting_payments_not_allowed) do
+    %{payment_required: [meeting_payments_not_allowed_message()]}
+  end
+
+  def format_context_error(:meeting_payments_disabled) do
+    %{payment_required: [meeting_payments_disabled_message()]}
+  end
+
   def format_context_error(:group_bookings_not_allowed) do
     %{max_participants: [group_bookings_not_allowed_message()]}
+  end
+
+  def format_context_error(:recurring_bookings_not_allowed) do
+    %{series_mode: [recurring_bookings_not_allowed_message()]}
   end
 
   def format_context_error(:invalid_approval_window) do
@@ -126,11 +144,49 @@ defmodule TymeslotWeb.Helpers.ContextErrors do
   end
 
   @doc """
+  Why a host may not save a meeting type that asks custom booking questions.
+  """
+  @spec custom_questions_not_allowed_message() :: String.t()
+  def custom_questions_not_allowed_message do
+    dgettext(
+      "dashboard_meeting_questions",
+      "Custom booking questions are not available on your current plan."
+    )
+  end
+
+  @doc """
+  Why a host may not make a meeting type paid when their plan leaves
+  payments out.
+  """
+  @spec meeting_payments_not_allowed_message() :: String.t()
+  def meeting_payments_not_allowed_message do
+    dgettext("dashboard_meeting_form", "Meeting payments are not included in your current plan.")
+  end
+
+  @doc """
+  Why a host may not make a meeting type paid when the deployment has
+  meeting payments switched off for everyone.
+  """
+  @spec meeting_payments_disabled_message() :: String.t()
+  def meeting_payments_disabled_message, do: PaymentsAccessMessage.switched_off()
+
+  @doc """
   Why a host may not enable group bookings, or raise a group type's limit.
   """
   @spec group_bookings_not_allowed_message() :: String.t()
   def group_bookings_not_allowed_message do
     dgettext("dashboard_meeting_form", "Group bookings are not included in your current plan.")
+  end
+
+  @doc """
+  Why a host may not switch on a series (recurring bookings).
+  """
+  @spec recurring_bookings_not_allowed_message() :: String.t()
+  def recurring_bookings_not_allowed_message do
+    dgettext(
+      "dashboard_meeting_form",
+      "Recurring bookings are not included in your current plan."
+    )
   end
 
   defp format_generic_error(error) when is_atom(error) do

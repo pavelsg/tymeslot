@@ -3,9 +3,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
   Refunding somebody else's payment.
 
   Ownership is a rule of the payments context: the component looks payments up
-  with `MeetingPayments.get_payment_for_host/2` and refunds them with
-  `MeetingPayments.refund_payment_for_host/4`, which decides ownership under
-  the payment's row lock. These tests pin that the screen goes through those
+  with `BookingPayments.get_payment_for_host/2` and refunds them with
+  `MeetingPayments.refund_now/4` scoped to the host (`host_user_id:`), which
+  decides ownership under the payment's row lock. These tests pin that the screen goes through those
   scoped paths end to end:
 
     * `open_refund_modal` takes an id from the client, so another host's id
@@ -23,12 +23,12 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
   legitimately open: the refund must land on the payment the server chose.
   """
 
-  use TymeslotWeb.ConnCase, async: false
+  use TymeslotWeb.ConnCase, async: true
 
   import Ecto.Query, only: [from: 2]
-  import Mox
   import Phoenix.LiveViewTest
   import Tymeslot.AuthTestHelpers
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   @moduletag :payments
@@ -36,39 +36,19 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Repo
-
-  setup :verify_on_exit!
-  setup :set_mox_from_context
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
 
   setup do
     # Force the Core default checker so the runtime feature flag is honoured
     # regardless of whether the SaaS overlay is configured, then turn payments
     # on: the component does not render at all when the tab is gated away, and
     # a forged event that reaches nothing proves nothing.
-    previous_checker = Application.get_env(:tymeslot, :feature_access_checker)
-    previous_enabled = Application.get_env(:tymeslot, :meeting_payments_enabled)
-
-    Application.put_env(
-      :tymeslot,
-      :feature_access_checker,
-      Tymeslot.Features.DefaultAccessChecker
+    with_scoped_config(:tymeslot,
+      feature_access_checker: Tymeslot.Features.DefaultAccessChecker,
+      meeting_payments_enabled: true
     )
-
-    Application.put_env(:tymeslot, :meeting_payments_enabled, true)
-
-    on_exit(fn ->
-      if previous_checker do
-        Application.put_env(:tymeslot, :feature_access_checker, previous_checker)
-      else
-        Application.delete_env(:tymeslot, :feature_access_checker)
-      end
-
-      Application.put_env(:tymeslot, :meeting_payments_enabled, previous_enabled)
-    end)
-
-    :ok
   end
 
   defp onboarded_user do
@@ -163,9 +143,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       # Stripe is told to refund exactly one charge. Pinning the charge id here
       # is the assertion that matters: if the handler ever read `payment_id`
       # from params, this expectation would see the victim's charge instead.
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == mine.stripe_charge_id
-        {:ok, %{id: "re_full"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == mine.stripe_charge_id
+        StripeStubResponses.refund(request, "re_full")
       end)
 
       view = open_payments(conn, attacker)
@@ -218,12 +198,13 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       assert has_element?(view, "#refund-modal")
 
       # Stripe is stubbed to succeed on purpose. Leaving it unstubbed would make
-      # Mox raise inside the async task, and the refund would fail to land for
+      # the request fail inside the async task, and the refund would fail to land for
       # that reason rather than because it was refused — the test would then
       # pass against an authorization check that had been deleted.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
-        {:ok, %{id: "re_should_not_happen"}}
-      end)
+      StripeStub.stub(
+        :create_refund,
+        StripeStubResponses.refund("re_should_not_happen")
+      )
 
       # The modal now holds a payment the host no longer owns. This is the one
       # state in which the re-check inside the async task is load-bearing: the
@@ -241,6 +222,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
       assert reload(payment).refunded_amount_cents == 0
       assert reload(payment).status == :paid
+      assert StripeStub.requests(:create_refund) == []
     end
 
     test "a submit with no modal open refunds nothing at all", %{conn: conn} do
@@ -249,10 +231,11 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       theirs = paid_payment_for(victim, %{stripe_account_id: "acct_VICTIM"})
 
       # Stubbed to succeed, so the refund is stopped by the handler and not by a
-      # missing mock. See the note in the test above.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
-        {:ok, %{id: "re_should_not_happen"}}
-      end)
+      # missing stub. See the note in the test above.
+      StripeStub.stub(
+        :create_refund,
+        StripeStubResponses.refund("re_should_not_happen")
+      )
 
       view = open_payments(conn, attacker)
 
@@ -267,6 +250,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
       assert reload(theirs).refunded_amount_cents == 0
       assert reload(theirs).status == :paid
+      assert StripeStub.requests(:create_refund) == []
     end
   end
 end

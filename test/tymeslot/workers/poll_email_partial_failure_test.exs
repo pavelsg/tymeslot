@@ -12,6 +12,7 @@ defmodule Tymeslot.Workers.PollEmailPartialFailureTest do
 
   @moduletag :workers
   @moduletag :emails
+  @moduletag sync: :app_env
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
@@ -57,6 +58,7 @@ defmodule Tymeslot.Workers.PollEmailPartialFailureTest do
       job =
         persisted_job(EmailWorker, %{
           "action" => "send_poll_deadline_reminders",
+          "relevant_until" => nil,
           "poll_id" => poll.id
         })
 

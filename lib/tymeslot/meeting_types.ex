@@ -2,10 +2,13 @@ defmodule Tymeslot.MeetingTypes do
   @moduledoc """
   Context for managing meeting types.
   """
+  alias Tymeslot.AccountLimits.AccountTotals
   alias Tymeslot.Availability
   alias Tymeslot.BookingPage.Publication
   alias Tymeslot.Clock
+  alias Tymeslot.ContentTranslations
   alias Tymeslot.Integrations.Calendar.CalendarEntry
+  alias Tymeslot.MeetingPayments.BookingPayments
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.PlannedSessions
   alias Tymeslot.MeetingTypes.BookingCalendar
@@ -23,6 +26,7 @@ defmodule Tymeslot.MeetingTypes do
   alias Tymeslot.MeetingTypes.PublicListing
   alias Tymeslot.MeetingTypes.ReminderValidation
   alias Tymeslot.MeetingTypes.Slugs
+  alias Tymeslot.MeetingTypes.Telemetry
   alias Tymeslot.Repo
   alias Tymeslot.Utils.UriUtils
   alias Tymeslot.Venues
@@ -47,7 +51,7 @@ defmodule Tymeslot.MeetingTypes do
 
   @doc """
   Whether `meeting_type` lets several people book the same slot. Anything
-  that is not a stored meeting type (`nil`, a demo's plain-map type) is not.
+  that is not a stored meeting type (`nil`, a plain map) is not.
   """
   @spec group_type?(MeetingTypeSchema.t() | map() | nil) :: boolean()
   defdelegate group_type?(meeting_type), to: MeetingTypeSchema, as: :group?
@@ -82,11 +86,15 @@ defmodule Tymeslot.MeetingTypes do
   @doc """
   Gets all active meeting types for a user. A pure read: a host may have
   none (the defaults are seeded once, with the profile; see
-  `seed_default_meeting_types/2`).
+  `seed_default_meeting_types/1`).
   """
   @spec get_active_meeting_types(integer()) :: [Ecto.Schema.t()]
   def get_active_meeting_types(user_id),
     do: MeetingTypeQueries.list_active_meeting_types(user_id)
+
+  @doc "The host's types guests can book now: active, not archived, in the host's order."
+  @spec get_bookable_meeting_types(integer()) :: [Ecto.Schema.t()]
+  defdelegate get_bookable_meeting_types(user_id), to: MeetingTypeQueries
 
   @doc """
   The longest booking window, in days, any of the user's active meeting types
@@ -106,9 +114,10 @@ defmodule Tymeslot.MeetingTypes do
   def get_all_meeting_types(user_id), do: MeetingTypeQueries.list_all_meeting_types(user_id)
 
   @doc """
-  Gets the publicly listed meeting types for a user (active and not private).
-  This feeds the public booking overview; private types are excluded and
-  reachable only by their direct link.
+  Gets the publicly listed meeting types for a user (active, neither private
+  nor invitation-only). This feeds the public booking overview; private types
+  are excluded and reachable only by their direct link, and invitation-only
+  types only through a personal invitation link.
 
   A pure read, like the two owner-facing listings above: a host with no
   meeting types shows the booking page's empty state.
@@ -157,19 +166,57 @@ defmodule Tymeslot.MeetingTypes do
   Creates a new meeting type.
 
   `opts` are forwarded to the changeset for payment-validation context, bar
-  `:translations`, a copy's translations
-  (`MeetingTypeQueries.create_meeting_type/2`).
+  `:translations`: a copy carries its source's
+  (`Tymeslot.MeetingTypes.Duplication.translations/1`), pruned to the copy's
+  own texts and checked (`Tymeslot.ContentTranslations.put_copied/2`). The
+  changeset never casts `translations`, which only
+  `Tymeslot.ContentTranslations` writes.
+
+  An owner already holding their total of unarchived meeting types is refused
+  with `{:error, {:total_reached, :meeting_types}}`
+  (`Tymeslot.AccountLimits.AccountTotals`).
   """
   @spec create_meeting_type(map(), keyword()) ::
-          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | :not_found}
-  def create_meeting_type(attrs, opts \\ []) do
+          {:ok, Ecto.Schema.t()}
+          | {:error, Ecto.Changeset.t() | :not_found | AccountTotals.refusal()}
+  def create_meeting_type(attrs, opts \\ []), do: create(attrs, opts, :created)
+
+  defp create(attrs, opts, action) do
+    with :ok <- check_total(attrs, action),
+         {:ok, meeting_type} <- do_create_meeting_type(attrs, opts) do
+      # A new event is created inside the transaction that also plans its
+      # session, which can still roll back: `OneOffEvents.create/1` reports it
+      # once that transaction has committed. A copy stands alone.
+      if action != :created or meeting_type.one_off != true,
+        do: Telemetry.changed(action, meeting_type)
+
+      {:ok, meeting_type}
+    end
+  end
+
+  # Attributes without an owner are left to the changeset to refuse.
+  defp check_total(%{user_id: user_id}, action) when is_integer(user_id) do
+    with {:error, _refusal} = refused <- AccountTotals.check(:meeting_types, user_id) do
+      Telemetry.limit_reached(action)
+      refused
+    end
+  end
+
+  defp check_total(_attrs, _action), do: :ok
+
+  defp do_create_meeting_type(attrs, opts) do
+    {translations, opts} = Keyword.pop(opts, :translations)
+
     result =
       Repo.transaction(fn ->
-        changeset = MeetingTypeSchema.changeset(%MeetingTypeSchema{}, attrs, opts)
+        changeset =
+          %MeetingTypeSchema{}
+          |> MeetingTypeSchema.changeset(attrs, opts)
+          |> ContentTranslations.put_copied(translations)
 
         with {:ok, changeset} <- Slugs.claim_address(changeset),
              {:ok, promotion} <- BookingCalendar.promote(changeset),
-             {:ok, meeting_type} <- MeetingTypeQueries.create_meeting_type(attrs, opts) do
+             {:ok, meeting_type} <- MeetingTypeQueries.insert_meeting_type(changeset) do
           {meeting_type, promotion}
         else
           {:error, reason} -> Repo.rollback(reason)
@@ -192,14 +239,16 @@ defmodule Tymeslot.MeetingTypes do
   includes, or an integration they have since disconnected, refuses it.
   """
   @spec duplicate_meeting_type(MeetingTypeSchema.t()) ::
-          {:ok, MeetingTypeSchema.t()} | {:error, atom() | Ecto.Changeset.t()}
+          {:ok, MeetingTypeSchema.t()}
+          | {:error, atom() | Ecto.Changeset.t() | AccountTotals.refusal()}
   def duplicate_meeting_type(%MeetingTypeSchema{user_id: user_id} = source) do
     attrs = Duplication.copy_attrs(source)
 
     with :ok <- FormValidation.check(user_id, attrs) do
-      create_meeting_type(
+      create(
         attrs,
-        [translations: Duplication.translations(source)] ++ FormMapper.payment_opts(user_id)
+        [translations: Duplication.translations(source)] ++ FormMapper.payment_opts(user_id),
+        :duplicated
       )
     end
   end
@@ -273,25 +322,34 @@ defmodule Tymeslot.MeetingTypes do
   def toggle_meeting_type_status(meeting_type, attrs) do
     with {:ok, updated} <- MeetingTypeQueries.toggle_meeting_type_status(meeting_type, attrs) do
       Publication.maybe_publish(updated.user_id)
+      report_status_change(meeting_type, updated)
       {:ok, updated}
     end
   end
 
+  defp report_status_change(%{is_active: same}, %{is_active: same}), do: :ok
+
+  defp report_status_change(_before, %{is_active: true} = updated),
+    do: Telemetry.changed(:activated, updated)
+
+  defp report_status_change(_before, updated), do: Telemetry.changed(:deactivated, updated)
+
   @doc """
   Deletes a meeting type.
 
-  A fixed-date type's upcoming dates are cancelled first, through the host's
-  own cancel path, which tells everyone booked on them
-  (`Tymeslot.Meetings.PlannedSessions.cancel/2`): deleted with the type, they
-  would stay on the calendar and in people's diaries with nothing left to
-  manage them from. Should a cancellation fail, the type is kept, so the
-  host can try again. `upcoming_sign_ups/1` is what the confirmation shows.
+  A fixed-date type's upcoming dates are cancelled first, through the host's own
+  cancel path, which tells everyone booked on them (`PlannedSessions.cancel/2`):
+  deleted with the type, they would stay on the calendar with nothing left to
+  manage them from. Should a cancellation fail, the type is kept, so the host can
+  try again. `upcoming_sign_ups/1` is what the confirmation shows.
   """
   @spec delete_meeting_type(Ecto.Schema.t()) ::
           {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | term()}
   def delete_meeting_type(meeting_type) do
-    with :ok <- cancel_planned_sessions(meeting_type) do
-      MeetingTypeQueries.delete_meeting_type(meeting_type)
+    with :ok <- cancel_planned_sessions(meeting_type),
+         {:ok, deleted} <- MeetingTypeQueries.delete_meeting_type(meeting_type) do
+      Telemetry.changed(:deleted, deleted)
+      {:ok, deleted}
     end
   end
 
@@ -305,6 +363,14 @@ defmodule Tymeslot.MeetingTypes do
     sessions = PlannedSessions.upcoming(meeting_type)
     {length(sessions), sessions |> Enum.map(&PlannedSessions.participant_count/1) |> Enum.sum()}
   end
+
+  @doc """
+  The paid seats on the upcoming planned dates of `meeting_type` that
+  deleting the type refunds in full (`PlannedSessions.seat_refunds/1`).
+  """
+  @spec upcoming_seat_refunds(map()) :: BookingPayments.outstanding_refunds_summary()
+  def upcoming_seat_refunds(meeting_type),
+    do: meeting_type |> PlannedSessions.upcoming() |> PlannedSessions.seat_refunds()
 
   defp cancel_planned_sessions(meeting_type) do
     meeting_type
@@ -503,7 +569,8 @@ defmodule Tymeslot.MeetingTypes do
   Creates a meeting type from form parameters with validation.
   """
   @spec create_meeting_type_from_form(integer(), map(), map()) ::
-          {:ok, Ecto.Schema.t()} | {:error, atom() | Ecto.Changeset.t()}
+          {:ok, Ecto.Schema.t()}
+          | {:error, atom() | Ecto.Changeset.t() | AccountTotals.refusal()}
   def create_meeting_type_from_form(user_id, form_params, ui_state) do
     payment_opts = FormMapper.payment_opts(user_id)
 
@@ -525,7 +592,13 @@ defmodule Tymeslot.MeetingTypes do
 
     with {:ok, attrs} <-
            FormMapper.build_attrs(form_params, ui_state, payment_opts[:currency]),
-         :ok <- FormValidation.check(user_id, attrs, meeting_type.max_participants || 1) do
+         :ok <-
+           FormValidation.check(
+             user_id,
+             attrs,
+             meeting_type.max_participants || 1,
+             meeting_type.series_mode
+           ) do
       update_meeting_type(meeting_type, attrs, payment_opts)
     end
   end
@@ -542,23 +615,23 @@ defmodule Tymeslot.MeetingTypes do
   def update_meeting_type_checked(meeting_type, attrs) do
     user_id = meeting_type.user_id
 
-    with :ok <- FormValidation.check(user_id, attrs, meeting_type.max_participants || 1) do
+    with :ok <-
+           FormValidation.check(
+             user_id,
+             attrs,
+             meeting_type.max_participants || 1,
+             meeting_type.series_mode
+           ) do
       update_meeting_type(meeting_type, attrs, FormMapper.payment_opts(user_id))
     end
   end
 
   @doc """
   Seeds the default meeting type for a new user, once, as the profile is
-  created (`Tymeslot.Profiles.create_profile/1` and the OAuth sign-up, which
-  passes its transaction's `repo`). A host who later deletes it keeps none:
-  nothing seeds it again.
-
-  A new account has no calendar and no username yet, so the default carries
-  no booking calendar and there is no booking page to publish. A seed that
-  meets types already there (a retried sign-up) inserts nothing.
+  created; see `Tymeslot.MeetingTypes.Defaults.seed_default_meeting_types/1`.
   """
-  @spec seed_default_meeting_types(integer(), Ecto.Repo.t()) :: :ok
-  defdelegate seed_default_meeting_types(user_id, repo \\ Repo), to: Defaults
+  @spec seed_default_meeting_types(integer()) :: :ok
+  defdelegate seed_default_meeting_types(user_id), to: Defaults
 
   @doc """
   Creates the default meeting type, through the changeset, for a host whose
@@ -567,9 +640,10 @@ defmodule Tymeslot.MeetingTypes do
   any of the host's types already using it.
   """
   @spec create_default_meeting_type(integer()) ::
-          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | :not_found}
+          {:ok, Ecto.Schema.t()}
+          | {:error, Ecto.Changeset.t() | :not_found | AccountTotals.refusal()}
   def create_default_meeting_type(user_id) when is_integer(user_id) do
     taken = user_id |> get_all_meeting_types() |> MapSet.new(& &1.name)
-    user_id |> Defaults.default_attrs(taken) |> create_meeting_type()
+    user_id |> Defaults.default_attrs(taken) |> create([], :seeded)
   end
 end

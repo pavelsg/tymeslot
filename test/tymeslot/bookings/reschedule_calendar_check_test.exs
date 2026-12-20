@@ -16,7 +16,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
   and the submit agree on which times the mover may take.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :bookings
   @moduletag :calendar
@@ -24,9 +24,10 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
 
   import Tymeslot.AvailabilityTestHelpers
 
+  alias Tymeslot.Availability.Bookability
+  alias Tymeslot.Availability.Cache
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Bookings.Reschedule
-  alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.TestMocks
 
@@ -35,7 +36,6 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
   setup do
     TestMocks.setup_all_mocks()
     TestMocks.stub_no_calendar_events()
-    AvailabilityCache.clear_all()
 
     %{user: user, profile: profile} = create_always_bookable_profile(timezone: @timezone)
 
@@ -73,7 +73,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
       assert "3:00 PM" in slots(context, meeting.uid)
 
       # The host then blocks it in Google/Outlook/CalDAV.
-      stub_calendar_events([
+      stub_calendar_events(context, [
         external_event(date, ~T[15:00:00], ~T[15:30:00])
       ])
 
@@ -94,7 +94,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
 
       # The booking as Tymeslot wrote it to the host's calendar: same UID,
       # 14:00-14:15, immediately before the slot the invitee wants.
-      stub_calendar_events([own_event(context, uid: meeting.calendar_uid)])
+      stub_calendar_events(context, [own_event(context, uid: meeting.calendar_uid)])
 
       assert "2:15 PM" in slots(context, meeting.uid)
 
@@ -109,7 +109,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
     test "is recognised by the provider's event id too", context do
       %{user: user, meeting: meeting, date: date} = context
 
-      stub_calendar_events([own_event(context, uid: meeting.provider_event_id)])
+      stub_calendar_events(context, [own_event(context, uid: meeting.provider_event_id)])
 
       assert "2:15 PM" in slots(context, meeting.uid)
 
@@ -124,7 +124,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
     test "blocks that same move when it belongs to some other booking", context do
       %{user: user, meeting: meeting, date: date} = context
 
-      stub_calendar_events([own_event(context, uid: "someone-elses-event")])
+      stub_calendar_events(context, [own_event(context, uid: "someone-elses-event")])
 
       refute "2:15 PM" in slots(context, meeting.uid)
 
@@ -132,11 +132,61 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
     end
   end
 
+  # The organiser's "Treat as" choices (`Bookability`) reach the submit's
+  # re-read through `apply_to_busy/3`, which the meeting's `exclude:` filter
+  # then runs over.
+  describe "a free all-day event on a read-only subscription" do
+    setup %{user: user, date: date, meeting: meeting} do
+      feed = insert(:calendar_integration, user: user, provider: "ics_url", is_active: true)
+
+      # Cached free, as a holiday feed marks it. Its uid is neither of the
+      # meeting's identifiers, so the exclusion cannot be what refuses it.
+      holiday =
+        insert(:provider_calendar_event,
+          calendar_integration: feed,
+          uid: "bank-holiday-#{Date.to_iso8601(date)}",
+          provider_event_id: nil,
+          provider: "ics_url",
+          provider_calendar_id: "feed",
+          summary: "Bank holiday",
+          all_day: true,
+          start_date: date,
+          end_date: Date.add(date, 1),
+          start_at: nil,
+          end_at: nil,
+          transparency: "transparent"
+        )
+
+      refute holiday.uid in [meeting.calendar_uid, meeting.provider_event_id, meeting.uid]
+
+      %{feed: feed, holiday: holiday}
+    end
+
+    test "lets the move through", context do
+      %{user: user, meeting: meeting, date: date} = context
+
+      assert {:ok, moved} = reschedule(meeting, date, "3:00 PM", user.id)
+      assert moved.start_time == DateTime.new!(date, ~T[15:00:00], @timezone)
+    end
+
+    test "refuses a move onto it once Treat as Busy closes the day, and the meeting keeps its time",
+         context do
+      %{user: user, meeting: meeting, date: date, feed: feed, holiday: holiday} = context
+
+      :ok = Bookability.set(user.id, feed.id, holiday.uid, true)
+
+      assert {:error, :slot_taken} = reschedule(meeting, date, "3:00 PM", user.id)
+
+      assert {:ok, unchanged} = MeetingQueries.get_meeting(meeting.id)
+      assert DateTime.compare(unchanged.start_time, meeting.start_time) == :eq
+    end
+  end
+
   describe "a calendar the host's providers could not fully read" do
     test "refuses the move rather than proving nothing", context do
       %{user: user, meeting: meeting, date: date} = context
 
-      stub_calendar_result({:error, :some_calendars_unavailable})
+      stub_calendar_result(context, {:error, :some_calendars_unavailable})
 
       # Refused as unverifiable rather than as taken: every other time would
       # be refused the same way, so the invitee is told to try again later.
@@ -145,18 +195,6 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
 
       assert {:ok, unchanged} = MeetingQueries.get_meeting(meeting.id)
       assert DateTime.compare(unchanged.start_time, meeting.start_time) == :eq
-    end
-
-    # A provider that is merely unreachable is a different case: the busy set
-    # was already checked when the grid was drawn, and an outage at Google must
-    # not take rescheduling down with it.
-    test "still moves the booking when the fetch fails at transport level", context do
-      %{user: user, meeting: meeting, date: date} = context
-
-      stub_calendar_result({:error, :econnrefused})
-
-      assert {:ok, moved} = reschedule(meeting, date, "3:00 PM", user.id)
-      assert moved.start_time == DateTime.new!(date, ~T[15:00:00], @timezone)
     end
   end
 
@@ -174,7 +212,7 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
   end
 
   defp slots(%{profile: profile, meeting_type: meeting_type, date: date}, reschedule_uid) do
-    AvailabilityCache.clear_all()
+    Cache.invalidate_for_user(profile.user_id)
 
     {:ok, slots} =
       Offer.slots_for_date(
@@ -208,10 +246,10 @@ defmodule Tymeslot.Bookings.RescheduleCalendarCheckTest do
     )
   end
 
-  defp stub_calendar_events(events), do: stub_calendar_result({:ok, events})
+  defp stub_calendar_events(context, events), do: stub_calendar_result(context, {:ok, events})
 
-  defp stub_calendar_result(result) do
+  defp stub_calendar_result(context, result) do
     TestMocks.setup_calendar_mocks(result: result)
-    AvailabilityCache.clear_all()
+    Cache.invalidate_for_user(context.profile.user_id)
   end
 end

@@ -4,7 +4,7 @@ defmodule Tymeslot.Integrations.Calendar.SubscriptionBlockingTest do
   was added from asked for it to be shown only.
   """
 
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
   use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :calendar
@@ -36,7 +36,9 @@ defmodule Tymeslot.Integrations.Calendar.SubscriptionBlockingTest do
         extra
       )
 
-    {:ok, integration} = Creation.create_subscription_with_validation(user.id, params, [])
+    {:ok, integration} =
+      Creation.create_subscription_with_validation(user.id, params, recent_auth(user))
+
     [entry] = integration.calendar_list
     entry
   end

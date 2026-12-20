@@ -1,14 +1,15 @@
 defmodule Tymeslot.Workers.CalendarEventWorkerTimeoutTest do
-  # async: false because the test lowers the global calendar timeout.
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :workers
 
   use Oban.Testing, repo: Tymeslot.Repo
   import Mox
+  import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
 
   alias ExUnit.CaptureLog
+  alias Tymeslot.Integrations.Calendar.WriteDeadline
   alias Tymeslot.Workers.CalendarEventWorker
 
   setup :verify_on_exit!
@@ -25,25 +26,21 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTimeoutTest do
         Process.sleep(:infinity)
       end)
 
-      Application.put_env(:tymeslot, :calendar_timeout_ms, 50)
+      with_scoped_config(:tymeslot, :calendar_timeout_ms, 50)
 
-      try do
-        assert {:snooze, 300} =
-                 perform_job(CalendarEventWorker, %{
-                   "action" => "create",
-                   "meeting_id" => meeting.id
-                 })
-      after
-        Application.delete_env(:tymeslot, :calendar_timeout_ms)
-      end
+      assert {:snooze, 300} =
+               perform_job(CalendarEventWorker, %{
+                 "action" => "create",
+                 "meeting_id" => meeting.id
+               })
     end
   end
 
-  # `MeetingProvisioning.booking_online_meeting/1` counts on a run recording
-  # nothing once `attempt_timeout_ms/0` has passed: a create still running
-  # after it could record an event carrying a Teams meeting after the Teams
+  # `MeetingProvisioning.booking_event_video_fields/1` counts on a run
+  # recording nothing once `WriteDeadline.ms/0` has passed: a create still
+  # running after it could record an event carrying a room after the video
   # job has made one of its own.
-  describe "attempt_timeout_ms/0 bounds a run" do
+  describe "WriteDeadline.ms/0 bounds a run" do
     test "a run's calendar work is stopped at the deadline, not left running" do
       meeting = insert(:meeting)
       test_pid = self()
@@ -53,19 +50,18 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTimeoutTest do
         Process.sleep(:infinity)
       end)
 
-      Application.put_env(:tymeslot, :calendar_timeout_ms, 50)
+      # The stub never returns, so the deadline decides however long it is;
+      # it only has to outlast loading the meeting and reaching the stub, on
+      # a loaded machine too.
+      with_scoped_config(:tymeslot, :calendar_timeout_ms, 1_000)
 
-      try do
-        assert CalendarEventWorker.attempt_timeout_ms() == 50
+      assert WriteDeadline.ms() == 1_000
 
-        assert {:snooze, _seconds} =
-                 perform_job(CalendarEventWorker, %{
-                   "action" => "create",
-                   "meeting_id" => meeting.id
-                 })
-      after
-        Application.delete_env(:tymeslot, :calendar_timeout_ms)
-      end
+      assert {:snooze, _seconds} =
+               perform_job(CalendarEventWorker, %{
+                 "action" => "create",
+                 "meeting_id" => meeting.id
+               })
 
       assert_received {:calendar_call, call_pid}
       refute Process.alive?(call_pid)

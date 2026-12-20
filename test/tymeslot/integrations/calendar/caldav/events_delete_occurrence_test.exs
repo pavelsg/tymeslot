@@ -8,7 +8,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.EventsDeleteOccurrenceTest do
   slot goes. The rewrite has to land on the copy the server holds, never on a
   stale one, or it would revert whatever changed there in the meantime.
   """
-  use Tymeslot.DataCase, async: false
+  use Tymeslot.DataCase, async: true
 
   @moduletag :calendar
   @moduletag :integrations
@@ -18,11 +18,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.EventsDeleteOccurrenceTest do
   alias Tymeslot.Integrations.Calendar.CalDAV.Client
   alias Tymeslot.Integrations.Calendar.CalDAV.Events
   alias Tymeslot.Integrations.Calendar.CalDAV.Provider, as: CalDAVProvider
-  alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
   alias Tymeslot.Integrations.Calendar.ICalBuilder.LineFolder
   alias Tymeslot.Integrations.Calendar.Providers.CaldavCommon
   alias Tymeslot.Integrations.Calendar.Providers.ProviderAdapter
-  alias Tymeslot.Integrations.Calendar.Runtime.Operations
 
   setup :verify_on_exit!
 
@@ -197,6 +195,21 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.EventsDeleteOccurrenceTest do
       assert {:ok, %{document: nil}} = delete_occurrence(occurrence(only_override))
       assert_received {:delete, @url}
     end
+
+    # A resource moved to another calendar leaves the same 404 behind.
+    test "a resource that is not there is deleted, or :not_found when asked to say" do
+      stub(Tymeslot.HTTPClientMock, :delete, fn _url, _headers, _opts ->
+        {:ok, %Req.Response{status: 404, body: ""}}
+      end)
+
+      occurrence = occurrence(%{document: calendar(@override), key: "20260112T100000"})
+      assert {:ok, %{document: nil}} = delete_occurrence(occurrence)
+
+      assert Events.delete_occurrence(@client, "/cal/", occurrence,
+               skip_breaker: true,
+               missing: :error
+             ) == {:error, :not_found}
+    end
   end
 
   describe "deleting an occurrence through the provider" do
@@ -230,55 +243,6 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.EventsDeleteOccurrenceTest do
                )
 
       assert @new_exdate in lines(document)
-    end
-  end
-
-  describe "deleting an occurrence through the calendar context" do
-    setup do
-      previous_module = Application.get_env(:tymeslot, :calendar_module)
-      Application.put_env(:tymeslot, :calendar_module, Operations)
-
-      on_exit(fn ->
-        if previous_module do
-          Application.put_env(:tymeslot, :calendar_module, previous_module)
-        else
-          Application.delete_env(:tymeslot, :calendar_module)
-        end
-      end)
-
-      user = insert(:user)
-
-      integration =
-        insert(:calendar_integration,
-          user: user,
-          provider: "caldav",
-          base_url: "https://caldav.example.com",
-          calendar_paths: ["/cal/"]
-        )
-
-      %{user: user, integration: integration}
-    end
-
-    test "delete_event_and_reconcile/4 answers with the series' new document", %{
-      user: user,
-      integration: integration
-    } do
-      expect_put(self(), &ok_response/0)
-
-      assert {:ok, result} =
-               CalendarEvents.delete_event_and_reconcile(
-                 "weekly-sync@example.com",
-                 @href,
-                 {integration.id, user.id},
-                 occurrence: occurrence(),
-                 provider_event_id: @href
-               )
-
-      assert_received {:put, @url, body, "\"etag-1\""}
-      assert result.document == body
-      assert @new_exdate in lines(result.document)
-      assert result.uid == "weekly-sync@example.com"
-      assert result.integration_id == integration.id
     end
   end
 end

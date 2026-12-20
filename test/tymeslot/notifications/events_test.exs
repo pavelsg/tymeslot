@@ -2,6 +2,7 @@ defmodule Tymeslot.Notifications.EventsTest do
   use Tymeslot.DataCase, async: false
 
   @moduletag :notifications
+  @moduletag sync: [:telemetry, :app_env]
 
   use Oban.Testing, repo: Tymeslot.Repo
 
@@ -14,6 +15,7 @@ defmodule Tymeslot.Notifications.EventsTest do
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Notifications.Events
+  alias Tymeslot.Notifications.Events.Seats
   alias Tymeslot.Workers.{SlackWorker, TelegramWorker}
 
   @doc false
@@ -73,12 +75,6 @@ defmodule Tymeslot.Notifications.EventsTest do
         telegram_notifications_allowed: true,
         environment: :test
       )
-
-      # Allow Orchestrator's immediate email side-effects to no-op so we can
-      # focus on the dispatch wiring rather than the email pipeline.
-      stub(Tymeslot.EmailServiceMock, :send_appointment_confirmations, fn _details ->
-        {:ok, %{}}
-      end)
 
       user = insert(:user)
 
@@ -402,7 +398,7 @@ defmodule Tymeslot.Notifications.EventsTest do
       meeting: meeting
     } do
       assert {{:ok, :not_sendable}, [_fan_out]} =
-               Events.seat_booked_deferred(meeting, %{id: 1})
+               Seats.seat_booked_deferred(meeting, %{id: 1})
     end
 
     test "seat_booked_deferred/3 refuses a seat when the database fails its confirmation", %{
@@ -411,7 +407,7 @@ defmodule Tymeslot.Notifications.EventsTest do
       Application.put_env(:tymeslot, :email_worker_module, DatabaseDownWorker)
 
       assert {{:error, {:notifications_failed, %DBConnection.ConnectionError{}}}, _pending} =
-               Events.seat_booked_deferred(meeting, %{id: 1})
+               Seats.seat_booked_deferred(meeting, %{id: 1})
     end
 
     test "meeting_cancelled/1 still dispatches Telegram and reports the failure", %{
