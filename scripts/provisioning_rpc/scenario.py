@@ -166,6 +166,16 @@ def redacted(*chunks: bytes) -> None:
 
 
 @dataclass(frozen=True)
+class Observation:
+    """Side-effect counters captured outside fixture and browser writes."""
+
+    database: dict[str, int]
+    jobs: int
+    providers: dict[str, Any]
+    uploads: bytes
+
+
+@dataclass(frozen=True)
 class Release:
     """Names and helper commands for the private Docker round trip."""
 
@@ -241,12 +251,36 @@ with urllib.request.urlopen(url + 'stats', timeout=5) as response:
                 f"(exit {result.returncode}, {report_diagnostics(result.stdout, declaration['project_id'], mode)})")
         return parse_report(result.stdout)
 
-    def observe(self) -> tuple[bytes, dict[str, Any], bytes]:
-        """Snapshot committed DML count, provider calls, and all uploaded bytes."""
-        writes = self.sql("SELECT count(*) FROM rpc_fixture_writes")
-        files = command(self.app_exec("sh", "-c", "find /app/data/uploads -type f -exec sha256sum {} + | sort"),
-                        "failed to observe uploads")
-        return writes, self.stats(), files
+    def observe(self) -> Observation:
+        """Snapshot committed DML, non-cron enqueues, provider calls, and uploads."""
+        database, jobs = json.loads(self.sql("""
+WITH totals AS (
+  SELECT table_name, operation, count(*) AS writes
+  FROM rpc_fixture_writes GROUP BY table_name, operation
+)
+SELECT json_build_array(
+  coalesce(json_object_agg(table_name || ' ' || operation, writes)
+           FILTER (WHERE (table_name, operation) <> ('oban_jobs', 'INSERT')), '{}'),
+  coalesce(sum(writes) FILTER (WHERE (table_name, operation) = ('oban_jobs', 'INSERT')), 0)
+) FROM totals;
+"""))
+        # Include change times and inodes so a same-byte rewrite or a
+        # temporary file created and removed in this tree is observable.
+        files = command(self.app_exec("sh", "-ec", """
+find /app/data/uploads -type f -exec sha256sum {} +
+find /app/data/uploads -exec stat --format='%n %i %s %y %z' {} +
+"""), "failed to observe uploads")
+        return Observation(database, jobs, self.stats(), b"\n".join(sorted(files.splitlines())))
+
+    def assert_no_effects(self, before: Observation, label: str) -> None:
+        """Identify the observed effect without printing SQL, paths, or provider data."""
+        after = self.observe()
+        writes = sorted(key for key, value in after.database.items() if value != before.database.get(key))
+        require(after.database == before.database, f"{label}: database writes " + ", ".join(writes))
+        require(after.jobs == before.jobs, f"{label}: non-cron jobs were enqueued")
+        changed = sorted(key for key, value in after.providers.items() if value != before.providers[key])
+        require(not changed, f"{label}: provider traffic " + ", ".join(changed))
+        require(after.uploads == before.uploads, f"{label}: uploads changed")
 
 
 def provision_expr(path: str, mode: str) -> str:
@@ -275,7 +309,9 @@ CREATE TABLE rpc_fixture_writes (table_name text NOT NULL, operation text NOT NU
 CREATE FUNCTION observe_rpc_fixture_write() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_TABLE_NAME = 'oban_jobs' THEN
-    IF TG_OP = 'DELETE' THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.meta @> '{"cron": true}'::jsonb THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
       IF OLD.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL; END IF;
     ELSIF NEW.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL;
     END IF;
@@ -286,15 +322,19 @@ END $$;
 DO $$
 DECLARE fixture_table text;
 BEGIN
-  FOREACH fixture_table IN ARRAY ARRAY[
-    'users', 'profiles', 'availability_schedules', 'weekly_availability', 'meeting_types',
-    'provisioning_account_claims', 'theme_customizations', 'user_sending_identities',
-    'calendar_integrations', 'oban_jobs'
-  ] LOOP
+  FOR fixture_table IN
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+      -- Oban renews its leadership lease on a timer even with queues paused.
+      AND tablename NOT IN ('rpc_fixture_writes', 'oban_jobs', 'oban_peers')
+  LOOP
     EXECUTE format('CREATE TRIGGER provisioning_fixture_dml AFTER INSERT OR UPDATE OR DELETE ON %I
                     FOR EACH ROW EXECUTE FUNCTION observe_rpc_fixture_write()', fixture_table);
   END LOOP;
 END $$;
+-- Record every non-cron enqueue and keep watching SMTP change notices for
+-- unexpected edits or deletes, separately from Oban's own housekeeping.
+CREATE TRIGGER provisioning_fixture_jobs AFTER INSERT OR UPDATE OR DELETE ON oban_jobs
+  FOR EACH ROW EXECUTE FUNCTION observe_rpc_fixture_write();
 """)
 
 
@@ -390,7 +430,7 @@ def creation_and_noop(release: Release) -> None:
             "SMTP check did not defer verification")
     require(resource(preview, "calendars.work") == {"status": "would_create", "verification": "deferred"},
             "DAV check did not defer verification")
-    require(release.observe() == before, "check changed rows, provider traffic, or uploads")
+    release.assert_no_effects(before, "initial check")
 
     report = release.apply(declaration, assets=assets)
     require(report["accounts"][OWNER]["booking"]["page_published"] is True, "account page did not publish")
@@ -426,6 +466,11 @@ def creation_and_noop(release: Release) -> None:
     redacted(json.dumps(first).encode())
 
     after = release.observe()
+    require(after.database != before.database, "initial apply did not exercise the database probe")
+    require(after.jobs > before.jobs, "initial apply did not exercise the enqueue probe")
+    require(after.providers["dav_requests"] > before.providers["dav_requests"],
+            "initial apply did not exercise the DAV request probe")
+    require(after.uploads != before.uploads, "initial apply did not exercise the upload probe")
     after_reapply = release.apply(declaration, expected="unchanged", assets=assets)
     expected_accounts = {
         email: {"booking": {"page_published": True},
@@ -444,7 +489,20 @@ def creation_and_noop(release: Release) -> None:
             provider.pop("password", None)
     release.apply(omitted, "check", "unchanged", assets)
     release.apply(omitted, "apply", "unchanged", assets)
-    require(release.observe() == after and state(release) == first, "unchanged apply performed work")
+    release.assert_no_effects(after, "unchanged apply")
+    require(state(release) == first, "unchanged apply changed stored account state")
+
+    changes = manifest(OWNER, {
+        "branding": paper(logo=OTHER_LOGO, color="paper_rose"),
+        "smtp": {"from_name": "Proposed sender"},
+        "calendars": {"work": {"password": BAD_DAV_PASSWORD}},
+    })
+    preview = release.apply(changes, "check", assets={"logo.png": OTHER_LOGO})
+    require(resource(preview, "branding") == {"status": "would_update"}, "check missed a logo replacement")
+    for key in ("smtp", "calendars.work"):
+        require(resource(preview, key) == {"status": "would_update", "verification": "deferred"},
+                f"check did not defer verification of changed {key} settings")
+    release.assert_no_effects(after, "check of existing resources with changes")
 
 
 def assert_login(release: Release, expected_admin: bool) -> None:
@@ -526,7 +584,7 @@ def local_refusals(release: Release) -> None:
         result = release.apply(item, mode, "refused", assets={"logo.png": LOGO})
         expect_error(result, "manifest", "unsupported_theme_option", None)
         require(result["accounts"] == {}, "invalid project settings reached account planning")
-        require(release.observe() == before, "invalid project settings triggered writes, probes, or uploads")
+        release.assert_no_effects(before, "invalid project settings")
 
     item = manifest("another@example.net", account(USERNAME))
     expect_error(release.apply(item, expected="refused"), "profile", "username_conflict", "another@example.net")
@@ -559,7 +617,7 @@ def local_refusals(release: Release) -> None:
         require(decision(outcome.returncode, outcome.stdout, PROJECT, "apply") == "refused",
                 "apply ran inside an enclosing transaction")
         expect_error(parse_report(outcome.stdout), "manifest", "dependency_failed", None)
-    require(release.observe() == before, "handled refusals performed work")
+    release.assert_no_effects(before, "handled refusals")
 
 
 def username_quota_refusal(release: Release) -> None:
@@ -586,7 +644,7 @@ def username_quota_refusal(release: Release) -> None:
         require(resource(report, "account", other)["status"] == "blocked",
                 "exhausted username quota did not block the rest of the manifest")
         release.apply(manifest(owner, {"profile": {"username": "studio-inherit"}}), mode, "unchanged")
-        require(release.observe() == before, "username quota scenarios performed work")
+        release.assert_no_effects(before, "username quota refusal")
 
 
 def claims_race(release: Release) -> None:
@@ -648,11 +706,11 @@ WHERE managed_key = 'work' AND user_id = (SELECT id FROM users WHERE email = 'pa
     for mode in ("check", "apply"):
         report = release.apply(item, mode, "refused")
         expect_error(report, "calendars.work", "calendar_reauth_required", email)
-        require(release.observe() == before, "flagged calendar performed writes or contacted the provider")
+        release.assert_no_effects(before, "flagged calendar refusal")
 
     pause = manifest(email, {"calendars": {"work": {"enabled": False}}})
     release.apply(pause)
-    require(release.stats() == before[1], "pausing a flagged calendar contacted the provider")
+    require(release.stats() == before.providers, "pausing a flagged calendar contacted the provider")
     require(release.sql("""
 SELECT needs_reauth AND NOT is_active FROM calendar_integrations
 WHERE managed_key = 'work' AND user_id = (SELECT id FROM users WHERE email = 'partial@example.net')
@@ -781,6 +839,7 @@ def browser_and_brand_isolation(release: Release) -> None:
     logos = state(release)["logos"]
     require(logos["separate-owner"]["settings"]["color_scheme"] == "paper_forest" and
             len({row["path"] for row in logos.values()}) == 4, "branding was not isolated to each owner")
+    before_browser = release.stats()["dav_methods"].get("REPORT", 0)
     for username in (USERNAME, "studio-inherit", "studio-override", "separate-owner"):
         logo = "/uploads/" + logos[username]["path"]
         with urllib.request.urlopen(f"{release.base_url}/{username}", timeout=10) as response:
@@ -793,6 +852,8 @@ def browser_and_brand_isolation(release: Release) -> None:
         accents = {"studio-override": "#be123c", "separate-owner": "#047857"}
         browser("allowed", username, logo, accent=accents.get(username, "#075985"))
     if os.environ.get("RPC_BROWSER") == "1":
+        require(release.stats()["dav_methods"].get("REPORT", 0) > before_browser,
+                "connected booking popups did not exercise the DAV request probe")
         reconcile_dashboard_palette(release, "/uploads/" + logos[USERNAME]["path"])
     browser("denied", USERNAME)
     release.apply(manifest(OWNER, {"profile": {"allowed_embed_domains": []}}))
@@ -813,10 +874,7 @@ def reconcile_dashboard_palette(release: Release, logo: str) -> None:
     before = release.observe()
     require(resource(release.apply(item, "check"), "branding")["status"] == "would_update",
             "check did not predict replacing the dashboard palette")
-    after = release.observe()
-    require(after[0] == before[0], "palette check coincided with database writes")
-    require(after[1] == before[1], "palette check coincided with provider traffic")
-    require(after[2] == before[2], "palette check coincided with upload changes")
+    release.assert_no_effects(before, "palette check")
     require(resource(release.apply(item), "branding")["status"] == "updated", "apply did not replace the palette")
     saved = state(release)["logos"][USERNAME]
     require("custom_palette_seed" not in saved["settings"] and saved["settings"]["color_scheme"] == "paper_ocean",
@@ -826,8 +884,8 @@ def reconcile_dashboard_palette(release: Release, logo: str) -> None:
     before = release.observe()
     release.apply(item, "check", "unchanged")
     release.apply(item, "apply", "unchanged")
-    require(release.observe() == before and state(release)["logos"][USERNAME] == saved,
-            "repeated palette reconciliation performed work")
+    release.assert_no_effects(before, "repeated palette reconciliation")
+    require(state(release)["logos"][USERNAME] == saved, "repeated palette reconciliation changed the saved brand")
     browser("allowed", USERNAME, logo, accent="#075985")
 
 

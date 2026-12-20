@@ -33,7 +33,7 @@ class State:
         self.smtp_auth = 0
         self.smtp_messages = []
         self.smtp_accepted = 0
-        self.dav_requests = 0
+        self.dav_methods = {}
 
     def snapshot(self):
         """Returns counters without including submitted credentials or bodies."""
@@ -43,7 +43,8 @@ class State:
                 "smtp_auth": self.smtp_auth,
                 "smtp_messages": self.smtp_messages.copy(),
                 "smtp_accepted": self.smtp_accepted,
-                "dav_requests": self.dav_requests,
+                "dav_requests": sum(self.dav_methods.values()),
+                "dav_methods": self.dav_methods.copy(),
             }
 
     def apply(self, options):
@@ -191,6 +192,18 @@ class SocketServer(socketserver.ThreadingTCPServer):
 class HttpFixture(BaseHTTPRequestHandler):
     """Serves CalDAV collections over TLS and loopback-only test controls."""
 
+    def parse_request(self):
+        """Count every DAV HTTP method, including unimplemented ones, before replying."""
+        parsed = super().parse_request()
+        if parsed and not self.server.control:
+            with self.server.state.changed:
+                methods = self.server.state.dav_methods
+                # The diagnostics expose method counters only. An unknown
+                # method can be arbitrary client input, so do not store it.
+                method = self.command if self.command in {"PROPFIND", "REPORT"} else "other"
+                methods[method] = methods.get(method, 0) + 1
+        return parsed
+
     def log_message(self, _format, *_args):
         """Suppresses request logging, including auth-failure controls."""
 
@@ -223,19 +236,25 @@ class HttpFixture(BaseHTTPRequestHandler):
 
     def do_PROPFIND(self):
         """Checks DAV auth and answers native discovery requests."""
+        self.dav_reply(self.dav_responses)
+
+    def do_REPORT(self):
+        """Answer calendar queries with an empty set of events."""
+        self.dav_reply(lambda: "")
+
+    def dav_reply(self, build_responses):
+        """Authenticate and consume a DAV request before sending a multistatus."""
         if self.server.control:
             return self.send(b"", 405)
         state = self.server.state
         with state.changed:
-            state.dav_requests += 1
             password = state.dav_password
             failure = state.dav_status
         auth = base64.b64encode(f"{DAV_LOGIN}:{password}".encode()).decode()
         if self.headers.get("Authorization") != f"Basic {auth}":
             return self.send(PROVIDER_CANARY, failure, "text/plain")
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        responses = self.dav_responses()
-        xml = f'<multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{responses}</multistatus>'
+        xml = f'<multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{build_responses()}</multistatus>'
         self.send(xml.encode(), 207, "application/xml")
 
     def dav_responses(self):

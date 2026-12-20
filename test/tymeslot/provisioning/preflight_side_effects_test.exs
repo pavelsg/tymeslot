@@ -1,7 +1,7 @@
 defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
   @moduledoc """
-  Exercises the file boundary against PostgreSQL with tripwires for outbound
-  traffic. A late invalid account must not let an earlier one start provisioning.
+  Exercises preflight and full check-mode reconciliation against PostgreSQL
+  with tripwires for outbound traffic, uploads and jobs.
   """
   use Tymeslot.DataCase, async: false
 
@@ -71,8 +71,31 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
 
     for check <- [true, false] do
       assert {:ok, %Manifest{project_id: "aihelp", accounts: %{@owner => _account}}} =
-               run_read_only(path, check, context)
+               run_read_only(fn -> Provisioning.preflight_file(path, check: check) end, context)
     end
+  end
+
+  @tag :tmp_dir
+  test "full check reconciliation defers providers without touching durable state", context do
+    path = stage(context.tmp_dir, declaration(context.hash))
+
+    assert {:ok, %Report{} = report} =
+             run_read_only(
+               fn -> Provisioning.reconcile_calendars_file(path, check: true) end,
+               context
+             )
+
+    result = report |> Report.encode() |> Jason.decode!()
+    assert result["ok"] and result["changed"]
+    refute result["changes_may_have_occurred"]
+
+    assert result["accounts"][@owner]["resources"] == %{
+             "account" => %{"status" => "would_create"},
+             "profile" => %{"status" => "would_create"},
+             "branding" => %{"status" => "would_create"},
+             "smtp" => %{"status" => "would_create", "verification" => "deferred"},
+             "calendars.work" => %{"status" => "would_create", "verification" => "deferred"}
+           }
   end
 
   @tag :tmp_dir
@@ -86,7 +109,12 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
     path = stage(context.tmp_dir, manifest)
 
     for {check, mode} <- [{true, "check"}, {false, "apply"}] do
-      assert {:error, %Report{} = report} = run_read_only(path, check, context)
+      assert {:error, %Report{} = report} =
+               run_read_only(
+                 fn -> Provisioning.preflight_file(path, check: check) end,
+                 context
+               )
+
       encoded = Report.encode(report)
       refute String.contains?(encoded, [context.hash, @dav_secret, @smtp_secret])
 
@@ -116,7 +144,7 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
     end
   end
 
-  defp run_read_only(path, check, context) do
+  defp run_read_only(reconcile, context) do
     before_files = snapshot(context.tmp_dir)
     before_uploads = snapshot(context.uploads)
     before_jobs = Repo.aggregate(Oban.Job, :count)
@@ -133,9 +161,7 @@ defmodule Tymeslot.Provisioning.PreflightSideEffectsTest do
 
     result =
       try do
-        LogCapture.with_capture([logger_level: :debug], fn ->
-          Provisioning.preflight_file(path, check: check)
-        end)
+        LogCapture.with_capture([logger_level: :debug], reconcile)
       after
         :telemetry.detach(ref)
       end

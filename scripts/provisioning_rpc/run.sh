@@ -119,6 +119,9 @@ if ! docker exec --user app "$app" bin/tymeslot rpc '
   Code.compile_file("/rpc-fixture-destination.exs")
   Application.put_env(:tymeslot, :custom_sender_destination_module, TymeslotRpcFixtureDestination)
   Application.put_env(:tymeslot, :custom_sender_cacertfile, "/usr/local/share/ca-certificates/rpc-fixture.crt")
+  # Booking popups prefetch availability at connected mount. Let the browser
+  # wait on that mount before the next RPC takes its provider baseline.
+  Application.put_env(:tymeslot, :async_availability_fetch, false)
   Oban.pause_all_queues()
 ' >"$stage/bootstrap.stdout" 2>"$stage/bootstrap.stderr"; then
   echo 'Disposable Tymeslot release failed to install test fixtures.' >&2

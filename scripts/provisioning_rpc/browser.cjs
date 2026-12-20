@@ -9,6 +9,8 @@ const fixtureOrigins = ['https://allowed.example.net', 'https://denied.example.n
 async function checkBrand(document, release, username, theme, expectedLogo, primary) {
   const root = document.locator(`html.scheduling-app.${theme}-theme`);
   await root.waitFor({ state: 'attached', timeout });
+  // The disposable release finishes its availability read before joining.
+  await root.locator('[data-phx-main].phx-connected').waitFor({ timeout });
   const pageUrl = new URL(await root.evaluate(() => window.location.href));
   assert.equal(pageUrl.origin, release.origin);
   assert.equal(pageUrl.pathname, `/${username}`);
