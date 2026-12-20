@@ -15,25 +15,22 @@ defmodule Tymeslot.EmailSending do
   sends one notice, not two.
   """
 
-  use Gettext, backend: TymeslotWeb.Gettext
-
   @behaviour Tymeslot.Security.EncryptedStorage
 
   require Logger
 
   alias Ecto.Changeset
-  alias Swoosh.Email
   alias Tymeslot.AppEnv
   alias Tymeslot.Auth
   alias Tymeslot.Auth.UserQueries
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Clock
-  alias Tymeslot.Emails.EmailScheduler
 
   alias Tymeslot.EmailSending.{
-    Connections,
     CredentialPurge,
     DeliveryStatus,
+    IdentityLifecycle,
+    ProvisioningWrites,
     Sender,
     SendingIdentityQueries,
     SendingIdentitySchema,
@@ -41,18 +38,10 @@ defmodule Tymeslot.EmailSending do
     Transport
   }
 
-  alias Tymeslot.Features
-  alias Tymeslot.Repo
-  alias Tymeslot.Security.RateLimiter
-
   @type result :: {:ok, Settings.t()} | {:error, term()}
   @max_id 9_223_372_036_854_775_807
   @max_revision 2_147_483_646
   @public_form_fields [:host, :port, :security, :from_address, :from_name]
-  # Edits the owner is not emailed about: the display name cannot redirect
-  # mail or credentials anywhere. Every other field notifies, including any
-  # added to the schema later, so a new field cannot change silently.
-  @silent_fields [:from_name]
 
   @doc """
   Whether the instance lets users send from their own email server at all:
@@ -70,21 +59,10 @@ defmodule Tymeslot.EmailSending do
   (`disable_settings/2`) or delete it (`delete_settings/2`).
   """
   @spec available?(term()) :: boolean()
-  def available?(user_id) when is_integer(user_id) and user_id > 0, do: access(user_id) == :ok
-  def available?(_user_id), do: false
+  def available?(user_id) when is_integer(user_id) and user_id > 0,
+    do: IdentityLifecycle.access(user_id) == :ok
 
-  # Tells a refusal (the instance or the owner's plan does not allow it)
-  # from a checker that could not answer, which says nothing about the plan.
-  defp access(user_id) do
-    with true <- deployment_enabled?(),
-         :ok <- Features.check_access(user_id, :custom_sender) do
-      :ok
-    else
-      false -> :refused
-      {:error, :feature_access_checker_failed} = error -> error
-      {:error, _refusal} -> :refused
-    end
-  end
+  def available?(_user_id), do: false
 
   @doc """
   Resolves a scheduling resource's authoritative owner to a credential-free sender.
@@ -146,8 +124,8 @@ defmodule Tymeslot.EmailSending do
          %SendingIdentitySchema{} = settings <-
            SendingIdentityQueries.get_for_user(sender.owner_id),
          true <- current_sender?(settings, sender),
-         :ok <- tested?(settings) do
-      transport_credentials(settings)
+         :ok <- IdentityLifecycle.tested(settings) do
+      IdentityLifecycle.transport_credentials(settings)
     else
       nil -> {:error, :settings_changed}
       false -> {:error, :settings_changed}
@@ -175,8 +153,8 @@ defmodule Tymeslot.EmailSending do
     with true <- deployment_enabled?(),
          %SendingIdentitySchema{enabled: true} = settings <-
            SendingIdentityQueries.get_for_user(owner_id),
-         :ok <- access(owner_id),
-         :ok <- tested?(settings) do
+         :ok <- IdentityLifecycle.access(owner_id),
+         :ok <- IdentityLifecycle.tested(settings) do
       {:ok, Sender.from_settings(settings)}
     else
       {:error, _reason} = error -> error
@@ -274,17 +252,15 @@ defmodule Tymeslot.EmailSending do
   def test_and_save_settings(user, attrs, expected_version, opts \\ [])
 
   def test_and_save_settings(user, attrs, expected_version, opts) when is_map(attrs) do
-    with {:ok, user_id} <- verified_owner_id(user),
-         :ok <- require_available(user_id),
-         {:ok, user} <- current_verified_owner(user_id),
-         :ok <- require_acknowledged(user),
+    with {:ok, %UserSchema{id: user_id} = user} <- acknowledged_verified_owner(user),
          :ok <- valid_version(expected_version),
-         {:ok, settings} <- load_revision(user_id, expected_version),
+         {:ok, settings} <- IdentityLifecycle.load_revision(user_id, expected_version),
          changeset = SendingIdentitySchema.changeset(settings, attrs),
          :ok <- admit_save(settings, changeset, user_id, opts),
          {:ok, candidate} <- Changeset.apply_action(changeset, :validate),
-         {:ok, _receipt} <- test_candidate(user, candidate),
-         {:ok, saved} <- save_tested(user_id, settings, changeset) do
+         {:ok, _receipt} <-
+           IdentityLifecycle.test_candidate(user, candidate, &Transport.deliver/2),
+         {:ok, saved} <- IdentityLifecycle.save_tested(user_id, settings, changeset) do
       {:ok, Settings.from_schema(saved)}
     else
       {:error, %Changeset{} = invalid} -> {:error, redact_form(invalid)}
@@ -293,6 +269,32 @@ defmodule Tymeslot.EmailSending do
   end
 
   def test_and_save_settings(_user, _attrs, _revision, _opts), do: {:error, :invalid_settings}
+
+  @doc """
+  Tests and saves the owner's SMTP candidate under the trusted release RPC.
+
+  The caller supplies the project ownership guard. The owner need not sign in
+  or acknowledge setup in the dashboard for the operator to provision SMTP.
+  The caller receives credential-free settings or a sanitized error code.
+  """
+  @spec provision_test_and_save(
+          pos_integer(),
+          map(),
+          :new | Settings.version(),
+          ProvisioningWrites.owner_guard()
+        ) ::
+          ProvisioningWrites.result()
+  def provision_test_and_save(user_id, attrs, expected_version, owner_guard)
+      when is_integer(user_id) and user_id > 0 and user_id <= @max_id and is_map(attrs) and
+             is_function(owner_guard, 1) do
+    case valid_version(expected_version) do
+      :ok -> ProvisioningWrites.test_and_save(user_id, attrs, expected_version, owner_guard)
+      {:error, :invalid_version} -> {:error, :invalid_manifest}
+    end
+  end
+
+  def provision_test_and_save(_user_id, _attrs, _version, _owner_guard),
+    do: {:error, :invalid_manifest}
 
   @doc """
   Enables only the owner's current tested revision. Testing needs the owner's
@@ -307,10 +309,11 @@ defmodule Tymeslot.EmailSending do
          {:ok, _current_user} <- current_verified_owner(user_id),
          :ok <- valid_version(expected_version),
          {:ok, settings} <- load_existing_revision(user_id, expected_version),
-         :ok <- require_recent_auth(lifecycle_change(settings, true), user_id, opts),
-         :ok <- tested?(settings),
-         {:ok, _credentials} <- transport_credentials(settings),
-         {:ok, saved} <- set_enabled(settings, true) do
+         :ok <-
+           require_recent_auth(IdentityLifecycle.lifecycle_change(settings, true), user_id, opts),
+         :ok <- IdentityLifecycle.tested(settings),
+         {:ok, _credentials} <- IdentityLifecycle.transport_credentials(settings),
+         {:ok, saved} <- IdentityLifecycle.set_enabled(settings, true) do
       {:ok, Settings.from_schema(saved)}
     else
       {:error, %Changeset{} = invalid} -> {:error, redact_form(invalid)}
@@ -324,7 +327,7 @@ defmodule Tymeslot.EmailSending do
     with {:ok, user_id} <- owner_id(user),
          :ok <- valid_version(expected_version),
          {:ok, settings} <- load_existing_revision(user_id, expected_version),
-         {:ok, saved} <- set_enabled(settings, false) do
+         {:ok, saved} <- IdentityLifecycle.set_enabled(settings, false) do
       {:ok, Settings.from_schema(saved)}
     else
       {:error, %Changeset{} = invalid} -> {:error, redact_form(invalid)}
@@ -332,12 +335,36 @@ defmodule Tymeslot.EmailSending do
     end
   end
 
+  @doc """
+  Applies an activation change to the owner's tested revision under the
+  trusted release RPC. Disabling works with the feature off or an unverified
+  account and keeps the existing configuration.
+  """
+  @spec provision_set_enabled(
+          pos_integer(),
+          Settings.version(),
+          boolean(),
+          ProvisioningWrites.owner_guard()
+        ) ::
+          ProvisioningWrites.result()
+  def provision_set_enabled(user_id, {id, revision} = expected_version, enabled, owner_guard)
+      when is_integer(user_id) and user_id > 0 and user_id <= @max_id and is_integer(id) and
+             is_integer(revision) and is_boolean(enabled) and is_function(owner_guard, 1) do
+    case valid_version(expected_version) do
+      :ok -> ProvisioningWrites.set_enabled(user_id, expected_version, enabled, owner_guard)
+      {:error, :invalid_version} -> {:error, :invalid_manifest}
+    end
+  end
+
+  def provision_set_enabled(_user_id, _version, _enabled, _owner_guard),
+    do: {:error, :invalid_manifest}
+
   @doc "Deletes the owner's current configuration, including encrypted credentials."
   @spec delete_settings(UserSchema.t(), Settings.version()) :: :ok | {:error, term()}
   def delete_settings(user, expected_version) do
     with {:ok, user_id} <- owner_id(user),
          :ok <- valid_version(expected_version) do
-      delete_version(user_id, expected_version)
+      IdentityLifecycle.delete_version(user_id, expected_version)
     end
   end
 
@@ -417,6 +444,15 @@ defmodule Tymeslot.EmailSending do
     if available?(user_id), do: :ok, else: {:error, :feature_disabled}
   end
 
+  defp acknowledged_verified_owner(user) do
+    with {:ok, user_id} <- verified_owner_id(user),
+         :ok <- require_available(user_id),
+         {:ok, current} <- current_verified_owner(user_id),
+         :ok <- require_acknowledged(current) do
+      {:ok, current}
+    end
+  end
+
   # `user` is the freshly loaded account, so the stored acknowledgement decides.
   defp require_acknowledged(user) do
     if acknowledged_owner?(user), do: :ok, else: {:error, :not_acknowledged}
@@ -434,196 +470,20 @@ defmodule Tymeslot.EmailSending do
 
   defp valid_version(_version), do: {:error, :invalid_version}
 
-  defp delete_version(user_id, {id, revision}) do
-    with_change_notice(user_id, "deleted", fn ->
-      SendingIdentityQueries.delete(user_id, id, revision)
-    end)
-  end
-
-  defp delete_version(_user_id, :new), do: {:error, :not_found}
-
-  defp charge_test(user_id) do
-    case RateLimiter.consume(:custom_sender_test, user_id, 1) do
-      :ok -> :ok
-      {:error, {:rate_limited, _remaining}} -> {:error, :rate_limited}
-    end
-  end
-
-  defp load_revision(user_id, expected_version) do
-    case {SendingIdentityQueries.get_for_user(user_id), expected_version} do
-      {nil, :new} ->
-        {:ok, %SendingIdentitySchema{user_id: user_id}}
-
-      {%SendingIdentitySchema{id: id, revision: revision} = settings, {id, revision}} ->
-        {:ok, settings}
-
-      _missing_or_changed ->
-        {:error, :stale}
-    end
-  end
-
   defp load_existing_revision(_user_id, :new), do: {:error, :not_found}
-  defp load_existing_revision(user_id, version), do: load_revision(user_id, version)
 
-  # Resolve credentials before charging the test budget, then reserve capacity
-  # before opening a socket. The user is the fresh verified account, so only
-  # its current email can be selected as the test recipient.
-  @spec test_candidate(UserSchema.t(), SendingIdentitySchema.t()) ::
-          {:ok, term()} | {:error, term()}
-  defp test_candidate(%UserSchema{id: user_id} = user, %SendingIdentitySchema{} = candidate) do
-    with {:ok, transport} <- transport_credentials(candidate),
-         :ok <- charge_test(user_id) do
-      Connections.with_owner(user_id, fn ->
-        Transport.deliver(test_email(user, candidate), transport)
-      end)
-    end
-  end
-
-  defp transport_credentials(candidate) do
-    with {:ok, username} <- credential(candidate, :username),
-         {:ok, password} <- credential(candidate, :password) do
-      {:ok,
-       %{
-         host: candidate.host,
-         port: candidate.port,
-         security: candidate.security,
-         username: username,
-         password: password
-       }}
-    end
-  end
-
-  # A submitted credential wins. A blank one falls back to the stored value,
-  # which the changeset has already cleared when the server changed.
-  defp credential(candidate, field) do
-    case Map.fetch!(candidate, field) do
-      value when is_binary(value) and value != "" -> {:ok, value}
-      _blank -> stored_credential(candidate, field)
-    end
-  end
-
-  defp stored_credential(candidate, field) do
-    case SendingIdentitySchema.decrypt_credential(candidate, field) do
-      {:ok, plaintext} when is_binary(plaintext) and plaintext != "" -> {:ok, plaintext}
-      _unavailable -> {:error, :credentials_unavailable}
-    end
-  end
-
-  defp test_email(user, candidate) do
-    Email.new()
-    |> Email.from({candidate.from_name, candidate.from_address})
-    |> Email.to(user.email)
-    |> Email.subject(dgettext("emails_account", "SMTP sending test"))
-    |> Email.text_body(dgettext("emails_account", "Your SMTP server accepted this test message."))
-  end
-
-  defp persist_tested(settings, changeset) do
-    revision = if is_nil(settings.id), do: 1, else: settings.revision + 1
-
-    changeset =
-      changeset
-      |> SendingIdentitySchema.encrypt_credentials()
-      |> Changeset.change(
-        tested_revision: revision,
-        tested_at: Clock.utc_now()
-      )
-      # A booking send can report failure while this network test is running.
-      # Force both clears even when they were nil in the pre-test snapshot.
-      |> Changeset.force_change(:last_error, nil)
-      |> Changeset.force_change(:last_failed_at, nil)
-      |> Changeset.force_change(:failing_notice_owed, false)
-
-    if is_nil(settings.id),
-      do: SendingIdentityQueries.insert(changeset),
-      else: SendingIdentityQueries.update(changeset)
-  end
-
-  # A save leaves activation as it was, so a switched-off sender is still
-  # off afterwards: its notice waits for the activation that usually follows.
-  defp save_tested(user_id, settings, changeset) do
-    with_change_notice(
-      user_id,
-      saved_change(settings, changeset),
-      fn -> persist_tested(settings, changeset) end,
-      awaiting_activation: not settings.enabled
-    )
-  end
-
-  defp tested?(%SendingIdentitySchema{
-         revision: revision,
-         tested_revision: revision,
-         tested_at: %DateTime{}
-       }),
-       do: :ok
-
-  defp tested?(_settings), do: {:error, :not_tested}
-
-  defp set_enabled(settings, enabled) do
-    with_change_notice(settings.user_id, lifecycle_change(settings, enabled), fn ->
-      settings |> Changeset.change(enabled: enabled) |> update_lifecycle()
-    end)
-  end
+  defp load_existing_revision(user_id, version),
+    do: IdentityLifecycle.load_revision(user_id, version)
 
   # A change the owner is emailed about could send their mail or credentials
   # elsewhere; nil (a display-name edit, or none) cannot.
   defp admit_save(settings, changeset, user_id, opts),
-    do: require_recent_auth(saved_change(settings, changeset), user_id, opts)
+    do: require_recent_auth(IdentityLifecycle.saved_change(settings, changeset), user_id, opts)
 
   defp require_recent_auth(nil, _user_id, _opts), do: :ok
 
   defp require_recent_auth(_change, user_id, opts),
     do: Auth.require_recent_authentication(user_id, opts[:session_token])
-
-  # Re-enabling an enabled identity, or disabling a disabled one, changes nothing.
-  defp lifecycle_change(%SendingIdentitySchema{enabled: enabled}, enabled), do: nil
-  defp lifecycle_change(_settings, true), do: "enabled"
-  defp lifecycle_change(_settings, false), do: "disabled"
-
-  # Which change a tested save makes, for the owner's notice: nil for a
-  # display-name-only edit, or a save that changes nothing.
-  defp saved_change(%SendingIdentitySchema{id: nil}, _changeset), do: "added"
-
-  defp saved_change(_settings, changeset) do
-    notified = SendingIdentitySchema.fields() -- @silent_fields
-    if Enum.any?(notified, &Changeset.changed?(changeset, &1)), do: "updated"
-  end
-
-  # Runs `write` and schedules the owner's change notice in one transaction,
-  # so a change never commits without its email. `nil` is no notice. `opts`
-  # go to the scheduler. Returns what `write` returned: `{:ok, result}`, a
-  # bare `:ok`, or its error.
-  defp with_change_notice(user_id, change, write, opts \\ [])
-
-  defp with_change_notice(_user_id, nil, write, _opts), do: write.()
-
-  defp with_change_notice(user_id, change, write, opts) do
-    transaction =
-      Repo.transaction(fn ->
-        with {:ok, written} <- written(write.()),
-             :ok <- EmailScheduler.schedule_custom_sender_changed(user_id, change, opts) do
-          written
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
-
-    if transaction == {:ok, :ok}, do: :ok, else: transaction
-  end
-
-  defp written(:ok), do: {:ok, :ok}
-  defp written(result), do: result
-
-  # Activation changes invalidate older forms but do not change the tested
-  # SMTP payload. Carry its test evidence to the new lifecycle revision.
-  defp update_lifecycle(changeset) do
-    if changeset.data.tested_revision == changeset.data.revision do
-      changeset
-      |> Changeset.change(tested_revision: changeset.data.revision + 1)
-      |> SendingIdentityQueries.update()
-    else
-      SendingIdentityQueries.update(changeset)
-    end
-  end
 
   # Validation must run against the real row so blank credentials retain their
   # existing meaning. Only the outward presentation copy loses secret fields.

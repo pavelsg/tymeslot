@@ -94,7 +94,7 @@ defmodule Tymeslot.Emails.Delivery do
             sender
             |> Breakers.call(
               fn ->
-                result = Transport.deliver_classified(email, credentials)
+                result = custom_sender_result(Transport.deliver_classified(email, credentials))
                 EmailSending.record_delivery_outcome(sender, result)
                 user_delivery_result(result, email)
               end,
@@ -113,6 +113,11 @@ defmodule Tymeslot.Emails.Delivery do
   defp deliver_selected(email, nil, opts), do: deliver_platform(email, opts)
   defp deliver_selected(email, %Sender{kind: :platform}, opts), do: deliver_platform(email, opts)
   defp deliver_selected(_email, _invalid_sender, _opts), do: {:error, :invalid_sender}
+
+  # Preserve the booking queue's existing handling of an interrupted relay
+  # connection. Release provisioning reports its uncertainty to the operator.
+  defp custom_sender_result({:error, :ambiguous_disconnect}), do: {:error, :delivery_failed}
+  defp custom_sender_result(result), do: result
 
   defp check_sender_identity(%Swoosh.Email{from: from}, sender) do
     # Header cleanup canonicalizes whitespace in an otherwise valid saved name.

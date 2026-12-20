@@ -4,10 +4,9 @@ defmodule Tymeslot.Provisioning.Integrations do
   Connection tests, discovery and test budgets belong to the apply path.
   """
 
-  alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailSending
-  alias Tymeslot.EmailSending.{SendingIdentityQueries, SendingIdentitySchema, Settings}
+  alias Tymeslot.EmailSending.ProvisioningCandidate
 
   alias Tymeslot.Integrations.Calendar.{
     CalendarIntegrationQueries,
@@ -25,51 +24,22 @@ defmodule Tymeslot.Provisioning.Integrations do
   @max_native_input_bytes 1_000_000
 
   @doc """
-  Checks the supplied SMTP fields, retained credentials and deployment setting.
+  Prepares the SMTP plan using the supplied fields, retained credentials
+  and deployment setting. This does not test the relay.
   Apply must also check owner access, since a configured feature checker can
   have side effects and a new owner has no ID during preflight.
   """
-  @spec smtp(UserSchema.t() | nil, map()) :: :ok | {:error, atom()}
-  def smtp(_user, %{"enabled" => false} = attrs) when map_size(attrs) == 1, do: :ok
+  @spec smtp(UserSchema.t() | nil, map()) ::
+          {:ok, ProvisioningCandidate.t()} | {:error, atom()}
+  def smtp(user, %{"enabled" => false} = attrs) when map_size(attrs) == 1 do
+    ProvisioningCandidate.prepare(user && user.id, attrs)
+  end
 
   def smtp(user, attrs) do
     cond do
       not EmailSending.deployment_enabled?() -> {:error, :smtp_feature_disabled}
       user && is_nil(user.verified_at) -> {:error, :smtp_test_failed}
-      true -> smtp_candidate(user, attrs)
-    end
-  end
-
-  defp smtp_candidate(user, attrs) do
-    saved = user && SendingIdentityQueries.get_for_user(user.id)
-    settings = saved || %SendingIdentitySchema{}
-    params = Settings.with_security_port(attrs)
-    candidate = SendingIdentitySchema.changeset(settings, params)
-
-    if candidate.valid? and supplied_credentials_valid?(attrs) and
-         readable?(candidate, :username) and readable?(candidate, :password),
-       do: :ok,
-       else: {:error, :invalid_manifest}
-  end
-
-  # Blank edits retain credentials in the dashboard form. In an operator
-  # declaration only omission requests retention of a stored secret.
-  defp supplied_credentials_valid?(attrs) do
-    Enum.all?(Map.take(attrs, ["username", "password"]), fn {_key, value} ->
-      is_binary(value) and String.trim(value) != ""
-    end)
-  end
-
-  defp readable?(changeset, field) do
-    case Changeset.get_change(changeset, field) do
-      nil ->
-        match?(
-          {:ok, value} when is_binary(value) and value != "",
-          SendingIdentitySchema.decrypt_credential(changeset.data, field)
-        )
-
-      _supplied ->
-        true
+      true -> ProvisioningCandidate.prepare(user && user.id, attrs)
     end
   end
 

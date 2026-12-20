@@ -10,6 +10,7 @@ defmodule Tymeslot.Provisioning do
     Preflight,
     PreflightQueries,
     Report,
+    SmtpLifecycle,
     StagedFiles
   }
 
@@ -53,6 +54,15 @@ defmodule Tymeslot.Provisioning do
 
   def reconcile_branding_file(_path, _options), do: {:error, :invalid_options}
 
+  @doc "Reconciles identity, booking branding and per-user SMTP after project preflight."
+  @spec reconcile_smtp_file(term(), term()) ::
+          {:ok, Report.t()} | {:error, Report.t() | :invalid_options}
+  def reconcile_smtp_file(path, check: check) when is_boolean(check) do
+    reconcile_file(path, check, :smtp)
+  end
+
+  def reconcile_smtp_file(_path, _options), do: {:error, :invalid_options}
+
   defp reconcile_file(path, check, phase) do
     with {:ok, manifest, mode} <- read_manifest(path, check),
          :ok <- allow_invocation(manifest, mode, phase),
@@ -68,7 +78,7 @@ defmodule Tymeslot.Provisioning do
     end
   end
 
-  defp allow_invocation(manifest, :apply, :branding) do
+  defp allow_invocation(manifest, :apply, phase) when phase in [:branding, :smtp] do
     if PreflightQueries.in_transaction?(),
       do: {:error, Report.manifest_error(manifest.project_id, :apply, :dependency_failed)},
       else: :ok
@@ -80,13 +90,26 @@ defmodule Tymeslot.Provisioning do
     {result, user_id} =
       AccountLifecycle.reconcile_with_owner(project, email, declaration, snapshot, mode)
 
-    if phase == :branding and snapshot.brand do
-      outcome = BrandingLifecycle.reconcile(project, email, user_id, snapshot.brand, path, mode)
-      put_in(result.resources["branding"], outcome)
-    else
-      result
-    end
+    result
+    |> reconcile_branding({project, email, user_id}, snapshot.brand, mode, phase, path)
+    |> reconcile_smtp({project, email, user_id}, snapshot.smtp, mode, phase)
   end
+
+  defp reconcile_branding(result, {project, email, user_id}, plan, mode, phase, path)
+       when is_map(plan) and phase in [:branding, :smtp] do
+    outcome = BrandingLifecycle.reconcile(project, email, user_id, plan, path, mode)
+    put_in(result.resources["branding"], outcome)
+  end
+
+  defp reconcile_branding(result, _owner, _plan, _mode, _phase, _path), do: result
+
+  defp reconcile_smtp(result, {project, email, user_id}, plan, mode, :smtp)
+       when is_map(plan) do
+    outcome = SmtpLifecycle.reconcile(project, email, user_id, plan, mode)
+    put_in(result.resources["smtp"], outcome)
+  end
+
+  defp reconcile_smtp(result, _owner, _plan, _mode, _phase), do: result
 
   defp read_manifest(path, check) do
     mode = if check, do: :check, else: :apply

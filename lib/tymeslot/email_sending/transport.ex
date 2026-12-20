@@ -27,24 +27,26 @@ defmodule Tymeslot.EmailSending.Transport do
           | :delivery_failed
           | :timeout
 
-  @type classified_error :: Destination.error() | SMTPResult.failure()
+  @type classified_error :: Destination.error() | SMTPResult.failure() | :ambiguous_disconnect
 
   @doc "Sends an email using a validated, currently enabled user SMTP boundary."
   @spec deliver(Email.t(), map()) :: {:ok, term()} | {:error, error()}
   def deliver(email, candidate) do
     case deliver_classified(email, candidate) do
       {:error, reason} when reason in [:session_timeout, :ambiguous_timeout] -> {:error, :timeout}
+      {:error, :ambiguous_disconnect} -> {:error, :delivery_failed}
       {:error, :recipient_rejected} -> {:error, :delivery_failed}
       result -> result
     end
   end
 
   @doc """
-  Sends with safe failure categories for the booking delivery pipeline.
+  Sends with safe failure categories for callers that track possible delivery.
 
   The caller applies its ambiguity policy after this function returns. A
   deadline before connection/TLS/AUTH completes is certainly unsent; after
-  session opening the transaction may have reached the relay. No raw SMTP
+  session opening the transaction may have reached the relay. A disconnect
+  inside that transaction can also conceal a successful DATA reply. No raw SMTP
   error, receipt, credential, or task exception escapes this boundary.
   """
   @spec deliver_classified(Email.t(), map()) :: {:ok, :accepted} | {:error, classified_error()}
@@ -184,6 +186,12 @@ defmodule Tymeslot.EmailSending.Transport do
   defp pin_address_family(config, _address), do: config
 
   defp safe_result({:ok, _receipt}), do: {:ok, :accepted}
+
+  # gen_smtp identifies a disconnect during the envelope or DATA transaction
+  # but does not expose the last command, so the final acceptance is unknown.
+  defp safe_result({:error, {:send, {:network_failure, _host, {:error, reason}}}})
+       when reason in [:closed, :econnreset],
+       do: {:error, :ambiguous_disconnect}
 
   defp safe_result({:error, reason}), do: {:error, SMTPResult.classify(reason)}
 end

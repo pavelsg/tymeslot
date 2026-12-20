@@ -134,6 +134,19 @@ defmodule Tymeslot.EmailSending.TransportTest do
     assert {:error, :timeout} = Transport.deliver(email(), candidate(587, :starttls))
   end
 
+  test "classifies a disconnect after DATA while retaining the legacy failure", %{
+    certificates: certificates
+  } do
+    relay = FakeSmtpRelay.start(implicit_tls: certificates, after_data: :close)
+    use_relay(relay, certificates)
+
+    assert {:error, :ambiguous_disconnect} = Transport.deliver_classified(email(), candidate())
+    assert_receive {:smtp_relay, {:message, _body}}
+
+    assert {:error, :delivery_failed} = Transport.deliver(email(), candidate())
+    assert_receive {:smtp_relay, {:message, _body}}
+  end
+
   test "validates credentials, From headers and security modes at its own boundary" do
     for changes <- [
           %{password: ""},

@@ -4,6 +4,8 @@ defmodule Tymeslot.Provisioning.Preflight do
   apply. Neither mode writes. Failure on any account refuses the invocation.
   """
 
+  alias Tymeslot.EmailSending.ProvisioningCandidate
+
   alias Tymeslot.Provisioning.{
     Branding,
     ClaimQueries,
@@ -15,6 +17,15 @@ defmodule Tymeslot.Provisioning.Preflight do
     StagedFiles
   }
 
+  @type snapshot :: %{
+          required(:brand) => map() | nil,
+          required(:smtp) => ProvisioningCandidate.t() | nil,
+          required(:user) => Tymeslot.Auth.UserSchema.t() | nil,
+          required(:claims) => [Tymeslot.Provisioning.ClaimSchema.t()],
+          required(:resources) => [String.t()],
+          required(:page_published) => boolean() | nil
+        }
+
   @doc "Validates declared files and accounts, collecting safe resource failures."
   @spec validate(Manifest.t(), Path.t(), :check | :apply) ::
           {:ok, Manifest.t()} | {:error, Report.t()}
@@ -24,8 +35,7 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   @doc "Validates the whole project and captures account state for lifecycle reconciliation."
   @spec prepare(Manifest.t(), Path.t(), Report.mode()) ::
-          {:ok, %{String.t() => Tymeslot.Provisioning.AccountLifecycle.snapshot()}}
-          | {:error, Report.t()}
+          {:ok, %{String.t() => snapshot()}} | {:error, Report.t()}
   def prepare(%Manifest{} = manifest, path, mode) do
     logos = check_logos(manifest, path)
     emails = Map.keys(manifest.accounts)
@@ -59,7 +69,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     brand = Branding.effective(manifest.branding, declaration["branding"], profile)
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
 
-    {brand_plan, results} =
+    {brand_plan, smtp_plan, results} =
       checks(declaration, user, profile, brand, logos, usernames, ownership)
 
     booking = user && not is_nil(profile && profile.booking_page_published_at)
@@ -67,6 +77,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     %{
       user: user,
       brand: brand_plan,
+      smtp: smtp_plan,
       claims: claims,
       resources: Map.keys(results),
       page_published: booking,
@@ -127,12 +138,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     }
 
     {brand_plan, resources} = check_brand(resources, brand, profile, logos)
-
-    resources =
-      case Map.fetch(declaration, "smtp") do
-        {:ok, attrs} -> Map.put(resources, "smtp", Integrations.smtp(user, attrs))
-        :error -> resources
-      end
+    {smtp_plan, resources} = check_smtp(resources, user, declaration["smtp"])
 
     calendars = Map.get(declaration, "calendars", %{})
     resources = Enum.reduce(Map.keys(calendars), resources, &Map.put(&2, "calendars." <> &1, :ok))
@@ -142,7 +148,16 @@ defmodule Tymeslot.Provisioning.Preflight do
         Map.put(acc, name, {:error, code})
       end)
 
-    {brand_plan, results}
+    {brand_plan, smtp_plan, results}
+  end
+
+  defp check_smtp(resources, _user, nil), do: {nil, resources}
+
+  defp check_smtp(resources, user, attrs) do
+    case Integrations.smtp(user, attrs) do
+      {:ok, plan} -> {plan, Map.put(resources, "smtp", :ok)}
+      {:error, code} -> {nil, Map.put(resources, "smtp", {:error, code})}
+    end
   end
 
   defp check_brand(resources, nil, _profile, _logos), do: {nil, resources}

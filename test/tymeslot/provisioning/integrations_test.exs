@@ -54,8 +54,8 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
   end
 
   test "a hypothetical SMTP identity must be complete and use a permitted public endpoint" do
-    assert :ok = Integrations.smtp(nil, @smtp)
-    assert :ok = Integrations.smtp(nil, Map.put(@smtp, "security", "implicit_tls"))
+    assert {:ok, _plan} = Integrations.smtp(nil, @smtp)
+    assert {:ok, _plan} = Integrations.smtp(nil, Map.put(@smtp, "security", "implicit_tls"))
 
     for field <- Map.keys(@smtp) do
       assert {:error, :invalid_manifest} = Integrations.smtp(nil, Map.delete(@smtp, field))
@@ -72,7 +72,7 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
           %{"password" => "rotated"},
           %{"username" => "replacement"}
         ] do
-      assert :ok = Integrations.smtp(owner, edit)
+      assert {:ok, _plan} = Integrations.smtp(owner, edit)
     end
 
     assert {:error, :invalid_manifest} = Integrations.smtp(owner, %{"username" => ""})
@@ -90,7 +90,7 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
       assert {:error, :invalid_manifest} =
                Integrations.smtp(owner, Map.put(edit, "password", "new"))
 
-      assert :ok = Integrations.smtp(owner, Map.merge(edit, secrets))
+      assert {:ok, _plan} = Integrations.smtp(owner, Map.merge(edit, secrets))
     end
 
     assert SendingIdentityQueries.get_for_user(owner.id) == saved
@@ -100,18 +100,18 @@ defmodule Tymeslot.Provisioning.IntegrationsTest do
     saved = saved_smtp_settings(owner, @smtp)
     saved = saved |> change(password_encrypted: :crypto.strong_rand_bytes(64)) |> Repo.update!()
     assert {:error, :invalid_manifest} = Integrations.smtp(owner, %{"enabled" => true})
-    assert :ok = Integrations.smtp(owner, %{"password" => "replacement"})
-    assert :ok = Integrations.smtp(owner, %{"enabled" => false})
+    assert {:ok, _plan} = Integrations.smtp(owner, %{"password" => "replacement"})
+    assert {:ok, _plan} = Integrations.smtp(owner, %{"enabled" => false})
     assert SendingIdentityQueries.get_for_user(owner.id) == saved
   end
 
   test "verification and deployment checks follow the disable-only exception" do
     unverified = insert(:user, verified_at: nil)
     assert {:error, :smtp_test_failed} = Integrations.smtp(unverified, @smtp)
-    assert :ok = Integrations.smtp(unverified, %{"enabled" => false})
+    assert {:ok, _plan} = Integrations.smtp(unverified, %{"enabled" => false})
     with_config(:tymeslot, custom_sender_enabled: false)
     assert {:error, :smtp_feature_disabled} = Integrations.smtp(nil, @smtp)
-    assert :ok = Integrations.smtp(nil, %{"enabled" => false})
+    assert {:ok, _plan} = Integrations.smtp(nil, %{"enabled" => false})
 
     assert {:error, :smtp_feature_disabled} =
              Integrations.smtp(nil, Map.put(@smtp, "enabled", false))

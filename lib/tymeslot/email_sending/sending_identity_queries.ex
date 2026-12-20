@@ -22,10 +22,14 @@ defmodule Tymeslot.EmailSending.SendingIdentityQueries do
   @spec get_for_user(pos_integer()) :: SendingIdentitySchema.t() | nil
   def get_for_user(user_id), do: Repo.get_by(SendingIdentitySchema, user_id: user_id)
 
+  @doc "Whether the caller already owns a transaction and must defer SMTP tests."
+  @spec in_transaction?() :: boolean()
+  def in_transaction?, do: Repo.in_transaction?()
+
   @doc "Inserts a new tested configuration, translating a concurrent create to stale."
   @spec insert(Changeset.t()) :: {:ok, SendingIdentitySchema.t()} | {:error, term()}
   def insert(changeset) do
-    case Repo.insert(changeset) do
+    case Repo.insert(changeset, log: false) do
       {:error, %Changeset{errors: errors} = invalid} ->
         if Keyword.has_key?(errors, :user_id), do: {:error, :stale}, else: {:error, invalid}
 
@@ -39,7 +43,7 @@ defmodule Tymeslot.EmailSending.SendingIdentityQueries do
   def update(changeset) do
     changeset
     |> Changeset.optimistic_lock(:revision)
-    |> Repo.update(stale_error_field: :revision)
+    |> Repo.update(stale_error_field: :revision, log: false)
     |> stale_result()
   end
 

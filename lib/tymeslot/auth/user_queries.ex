@@ -35,7 +35,20 @@ defmodule Tymeslot.Auth.UserQueries do
   """
   @spec get_user_for_update(integer()) :: {:ok, UserSchema.t()} | {:error, :not_found}
   def get_user_for_update(id) do
-    case Repo.one(from(u in UserSchema, where: u.id == ^id, lock: "FOR UPDATE")) do
+    get_locked_user(lock(from(u in UserSchema, where: u.id == ^id), "FOR UPDATE"))
+  end
+
+  @doc """
+  Locks the user against concurrent edits while allowing foreign-key checks.
+  Call inside a transaction when updating the user's associated records.
+  """
+  @spec get_user_for_no_key_update(integer()) :: {:ok, UserSchema.t()} | {:error, :not_found}
+  def get_user_for_no_key_update(id) do
+    get_locked_user(lock(from(u in UserSchema, where: u.id == ^id), "FOR NO KEY UPDATE"))
+  end
+
+  defp get_locked_user(query) do
+    case Repo.one(query) do
       nil -> {:error, :not_found}
       user -> {:ok, user}
     end
