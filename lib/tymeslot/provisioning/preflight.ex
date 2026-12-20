@@ -37,8 +37,8 @@ defmodule Tymeslot.Provisioning.Preflight do
   end
 
   @doc """
-  Validates independently declared project settings before resolving account
-  overrides, then captures account state for lifecycle reconciliation.
+  Checks project settings independently of account overrides and captures
+  the account state and resource plans used by lifecycle reconciliation.
   """
   @spec prepare(Manifest.t(), Path.t(), Report.mode()) ::
           {:ok, %{String.t() => snapshot()}} | {:error, Report.t()}

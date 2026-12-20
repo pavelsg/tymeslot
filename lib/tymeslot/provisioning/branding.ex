@@ -48,17 +48,15 @@ defmodule Tymeslot.Provisioning.Branding do
   end
 
   @doc """
-  Validates a named project theme against its native defaults before reading
-  account state. An unnamed theme's settings are validated per profile while
-  preparing its plan. Conflicting palette choices are invalid for any theme.
+  Checks project settings that can be validated without account state.
+  Omitted settings take their values from each profile's applicable theme
+  customization and are checked while preparing the branding plan.
   """
   @spec valid_project_theme?(map() | nil) :: boolean()
   def valid_project_theme?(%{"theme" => %{"name" => name} = theme}) do
-    settings = Map.get(theme, "settings", %{})
-
     with {:ok, id} <- theme_id(name, nil),
          {:ok, spec} <- Catalog.customization_spec(id),
-         {:ok, _changes} <- changed_settings(spec, nil, settings) do
+         {:ok, _options} <- setting_options(spec, Map.get(theme, "settings", %{})) do
       true
     else
       _invalid -> false
@@ -72,18 +70,18 @@ defmodule Tymeslot.Provisioning.Branding do
 
   @doc """
   Builds a branding plan from the effective settings and target customization.
-  If the project did not name a theme, validate its original settings against
-  the profile's existing theme and customization before validating the merged
-  settings. A missing profile uses the native default.
+  Validate project settings independently using the customization for the
+  named project theme or, if unnamed, the profile's current theme. Missing
+  customizations use native defaults.
   """
   @spec prepare(map(), ProfileSchema.t() | nil, map() | nil) ::
           {:ok, map()} | {:error, :unsupported_theme_option | :invalid_project_settings}
   def prepare(brand, profile, project \\ nil) do
-    with {:ok, theme_id} <- theme_id(brand.name, profile),
+    with {:ok, project_customization} <- validate_project_settings(project, profile),
+         {:ok, theme_id} <- theme_id(brand.name, profile),
          {:ok, spec} <- Catalog.customization_spec(theme_id),
-         row = customization(profile, theme_id),
-         :ok <- validate_unnamed_project(project, profile, theme_id, row),
          :ok <- validate_logo_slot(brand.logo, spec),
+         row = customization(profile, theme_id, project_customization),
          {:ok, settings} <- changed_settings(spec, row, brand.settings) do
       {:ok,
        %{
@@ -101,24 +99,24 @@ defmodule Tymeslot.Provisioning.Branding do
     end
   end
 
-  defp validate_unnamed_project(%{"theme" => %{"settings" => settings} = theme}, profile, id, row)
-       when not is_map_key(theme, "name") and map_size(settings) > 0 do
-    project_theme = current_theme(profile)
-
-    with {:ok, spec} <- Catalog.customization_spec(project_theme),
-         stored = if(project_theme == id, do: row, else: customization(profile, project_theme)),
-         {:ok, _settings} <- changed_settings(spec, stored, settings) do
-      :ok
+  defp validate_project_settings(%{"theme" => %{"settings" => settings} = theme}, profile)
+       when map_size(settings) > 0 do
+    with {:ok, id} <- theme_id(theme["name"], profile),
+         {:ok, spec} <- Catalog.customization_spec(id),
+         row = customization(profile, id, nil),
+         {:ok, _settings} <- changed_settings(spec, row, settings) do
+      {:ok, {id, row}}
     else
       _invalid -> {:error, :invalid_project_settings}
     end
   end
 
-  defp validate_unnamed_project(_project, _profile, _id, _row), do: :ok
+  defp validate_project_settings(_project, _profile), do: {:ok, nil}
 
-  defp customization(nil, _theme_id), do: nil
+  defp customization(_profile, theme_id, {theme_id, row}), do: row
+  defp customization(nil, _theme_id, _project_customization), do: nil
 
-  defp customization(profile, theme_id),
+  defp customization(profile, theme_id, _project_customization),
     do: ThemeCustomizations.get_by_profile_and_theme(profile.id, theme_id)
 
   @doc "Predicts the profile-scope branding change using live asset presence."
@@ -176,16 +174,20 @@ defmodule Tymeslot.Provisioning.Branding do
   defp changed_settings(_spec, _row, settings) when map_size(settings) == 0, do: {:ok, %{}}
 
   defp changed_settings(spec, row, settings) do
-    types = Specs.setting_types(spec)
-    keys = MapSet.new(Map.keys(types), &Atom.to_string/1)
-
-    with true <- Enum.all?(Map.keys(settings), &MapSet.member?(keys, &1)),
-         false <- conflicting_palette?(settings),
-         {:ok, options} <- palette_options(spec, settings) do
+    with {:ok, options} <- setting_options(spec, settings) do
       changeset = ThemeCustomizationSchema.settings_changeset(spec, row && row.settings, options)
       settings_delta(changeset, options)
+    end
+  end
+
+  defp setting_options(spec, settings) do
+    keys = spec |> Specs.setting_types() |> Map.keys() |> MapSet.new(&Atom.to_string/1)
+
+    if Enum.all?(Map.keys(settings), &MapSet.member?(keys, &1)) and
+         not conflicting_palette?(settings) do
+      palette_options(spec, settings)
     else
-      _invalid -> :error
+      :error
     end
   end
 
