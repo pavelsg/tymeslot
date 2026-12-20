@@ -813,7 +813,10 @@ def reconcile_dashboard_palette(release: Release, logo: str) -> None:
     before = release.observe()
     require(resource(release.apply(item, "check"), "branding")["status"] == "would_update",
             "check did not predict replacing the dashboard palette")
-    require(release.observe() == before, "palette check performed work")
+    after = release.observe()
+    require(after[0] == before[0], "palette check coincided with database writes")
+    require(after[1] == before[1], "palette check coincided with provider traffic")
+    require(after[2] == before[2], "palette check coincided with upload changes")
     require(resource(release.apply(item), "branding")["status"] == "updated", "apply did not replace the palette")
     saved = state(release)["logos"][USERNAME]
     require("custom_palette_seed" not in saved["settings"] and saved["settings"]["color_scheme"] == "paper_ocean",
