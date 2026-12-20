@@ -1,8 +1,9 @@
 defmodule Tymeslot.Provisioning.CalendarPlan do
   @moduledoc """
   Compares one management declaration to an encrypted CalDAV integration.
-  Only settings that differ enter the write plan. Credentials needed for a
-  comparison or probe are opened in memory and excluded from inspection.
+  Only settings that differ enter the write plan. Omitted credentials stay
+  bound to the saved HTTPS origin. Credentials needed for a comparison or
+  probe are opened in memory and excluded from inspection.
   """
 
   alias Plug.Crypto
@@ -61,7 +62,7 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
     with {:ok, changes} <- public_changes(stored, attrs),
          server = Map.get(changes, :base_url, stored && stored.base_url),
          {:ok, selection} <- selection(stored, attrs, server),
-         {:ok, credentials} <- credential_changes(stored, attrs) do
+         {:ok, credentials} <- credential_changes(stored, server, attrs) do
       changes = Map.merge(changes, credentials)
       verified_plan(stored, server, changes, selection)
     end
@@ -159,7 +160,27 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
     URI.to_string(%{uri | host: host && String.downcase(host), authority: nil})
   end
 
-  defp credential_changes(stored, attrs) do
+  defp credential_changes(%CalendarIntegrationSchema{base_url: server} = stored, server, attrs),
+    do: compare_credentials(stored, attrs)
+
+  defp credential_changes(stored, server, attrs) do
+    with %CalendarIntegrationSchema{base_url: saved_url} <- stored,
+         {:ok, origin} <- ProvisioningDiscovery.https_origin(server),
+         {:ok, ^origin} <- ProvisioningDiscovery.https_origin(saved_url) do
+      compare_credentials(stored, attrs)
+    else
+      _new_origin -> explicit_credentials(attrs)
+    end
+  end
+
+  # Keep both supplied credentials on an origin change even if either has the
+  # same value as before. The probe must never fall back to the saved pair.
+  defp explicit_credentials(%{"username" => _username, "password" => _password} = attrs),
+    do: compare_credentials(nil, attrs)
+
+  defp explicit_credentials(_attrs), do: :invalid
+
+  defp compare_credentials(stored, attrs) do
     Enum.reduce_while([:username, :password], {:ok, %{}}, fn field, {:ok, changes} ->
       case Map.fetch(attrs, Atom.to_string(field)) do
         {:ok, value} -> compare_credential(stored, field, value, changes)

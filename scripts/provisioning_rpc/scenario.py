@@ -522,6 +522,9 @@ def local_refusals(release: Release) -> None:
     expect_error(release.apply(item, expected="refused"), "account", "initial_hash_required", "another@example.net")
     item = manifest(OWNER, {"calendars": {"duplicate": calendar()}})
     expect_error(release.apply(item, expected="refused"), "calendars.duplicate", "calendar_conflict")
+    for mode in ("check", "apply"):
+        item = manifest(OWNER, {"calendars": {"work": {"base_url": "https://dav.example.com:8443"}}})
+        expect_error(release.apply(item, mode, "refused"), "calendars.work", "invalid_manifest")
     require(release.rpc("Application.put_env(:tymeslot, :custom_sender_enabled, false)").returncode == 0,
             "could not disable custom SMTP for local refusal")
     try:

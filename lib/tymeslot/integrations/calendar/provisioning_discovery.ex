@@ -47,7 +47,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningDiscovery do
              username != "" and is_binary(password) and password != "" and
              (is_list(existing) or is_nil(existing)) do
     with :ok <- outside_transaction(),
-         {:ok, origin} <- origin(url),
+         {:ok, origin} <- https_origin(url),
          {:ok, selection} <- normalize_selection(requested, origin),
          {:ok, discovered} <- discover(user_id, config) do
       verified_selection(discovered, selection, origin, existing)
@@ -101,10 +101,12 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningDiscovery do
   """
   @spec collection_path(String.t(), String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
   def collection_path(base_url, href) do
-    with {:ok, base_origin} <- origin(base_url), do: href_path(href, base_origin)
+    with {:ok, base_origin} <- https_origin(base_url), do: href_path(href, base_origin)
   end
 
-  defp origin(url) when is_binary(url) do
+  @doc "Returns the canonical host and port of an HTTPS CalDAV origin, independent of its path."
+  @spec https_origin(term()) :: {:ok, {String.t(), 1..65_535}} | {:error, :invalid_path}
+  def https_origin(url) when is_binary(url) do
     case URI.new(url) do
       {:ok,
        %URI{scheme: "https", host: host, port: port, userinfo: nil, query: nil, fragment: nil}}
@@ -116,7 +118,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningDiscovery do
     end
   end
 
-  defp origin(_invalid), do: {:error, :invalid_path}
+  def https_origin(_invalid), do: {:error, :invalid_path}
 
   defp href_path(href, {base_host, base_port}) when is_binary(href) do
     parse_href(String.trim(href), base_host, base_port)

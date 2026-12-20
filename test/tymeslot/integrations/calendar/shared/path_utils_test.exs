@@ -57,6 +57,14 @@ defmodule Tymeslot.Integrations.Calendar.Shared.PathUtilsTest do
   end
 
   describe "normalize_base_url/1" do
+    test "preserves explicit ports that are nondefault for the scheme" do
+      assert PathUtils.normalize_base_url("https://cloud.example.com:80/team/") ==
+               "https://cloud.example.com:80/team"
+
+      assert PathUtils.normalize_base_url("http://cloud.example.com:443/team/") ==
+               "http://cloud.example.com:443/team"
+    end
+
     # Regression for Tymeslot#45: the previous normaliser used a full-string
     # regex `/cloud.*$` that matched the second slash of "https://cloud…",
     # stripping the hostname entirely and producing "https:/", which then

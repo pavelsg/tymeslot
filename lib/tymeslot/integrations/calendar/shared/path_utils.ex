@@ -127,10 +127,15 @@ defmodule Tymeslot.Integrations.Calendar.Shared.PathUtils do
           |> String.replace(@caldav_browser_path_suffix, "")
           |> String.trim_trailing("/")
 
-        port_suffix =
-          if parsed.port && parsed.port not in [80, 443], do: ":#{parsed.port}", else: ""
-
-        "#{scheme}://#{host}#{port_suffix}#{path}"
+        # URI keeps a nondefault port even when it is the default for the other scheme.
+        URI.to_string(%{
+          parsed
+          | authority: nil,
+            userinfo: nil,
+            query: nil,
+            fragment: nil,
+            path: path
+        })
 
       _unparseable ->
         with_scheme

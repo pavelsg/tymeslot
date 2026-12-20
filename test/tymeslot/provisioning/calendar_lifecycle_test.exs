@@ -34,6 +34,8 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
   @base_url "https://caldav.example.com"
   @login "calendar-login-canary@example.com"
   @other "calendar-other-canary@example.com"
+  @other_password "calendar-other-secret-canary"
+  @other_url "https://new-calendar.example.com"
   @password "calendar-secret-canary"
   @bad_password "calendar-bad-password-canary"
   @writable "/calendars/owner/bookings/"
@@ -242,7 +244,7 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
     assert [original] = rows(owner)
     assert drain_requests() != []
 
-    edit = %{"base_url" => "https://new-calendar.example.com", "username" => @other}
+    edit = %{"base_url" => @other_url, "username" => @other, "password" => @other_password}
     stage(path, owner, %{"work" => edit})
 
     assert {:error, %Report{ok: false, changed: false} = refused} =
@@ -256,6 +258,7 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
     assert %Report{ok: true} = reconcile(path, false)
     assert drain_requests() == []
 
+    serve_dav(fn _depth -> :ok end, @other_password)
     stage(path, owner, %{"work" => Map.put(edit, "enabled", true)})
 
     assert resource(reconcile(path, true), owner, "calendars.work") == %{
@@ -269,8 +272,70 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
     assert updated.is_active
     assert updated.base_url == edit["base_url"]
     assert updated.calendar_paths == original.calendar_paths
+    assert updated.password_encrypted != original.password_encrypted
+    assert Enum.uniq(drain_requests()) == [{@other, @other_password}]
+  end
+
+  test "an origin change with either credential omitted is refused in check and apply",
+       %{path: path, owner: owner} do
+    serve_dav()
+    stage(path, owner, %{"work" => Map.put(calendars(), "enabled", false)})
+    assert %Report{ok: true} = reconcile(path, false)
+    assert [original] = rows(owner)
+    assert drain_requests() != []
+
+    observer = self()
+
+    stub(HTTPClientMock, :request, fn _method, _url, _body, _headers, _opts ->
+      send(observer, :unexpected_provider_contact)
+      {:ok, %Req.Response{status: 401}}
+    end)
+
+    for url <- [@other_url, @base_url <> ":8443", @base_url <> ":80"],
+        credentials <- [%{}, %{"username" => @login}, %{"password" => @password}],
+        check? <- [true, false] do
+      stage(path, owner, %{"work" => Map.put(credentials, "base_url", url)})
+
+      {result, log} =
+        with_log([level: :debug, metadata: :all], fn ->
+          no_writes(fn -> Provisioning.reconcile_calendars_file(path, check: check?) end)
+        end)
+
+      assert {:error, %Report{ok: false, changed: false} = refused} = result
+
+      assert resource(refused, owner, "calendars.work") == %{status: :failed}
+      assert resource(refused, owner, "account") == %{status: :blocked}
+
+      assert %{account: owner.email, resource: "calendars.work", code: :invalid_manifest} in refused.errors
+
+      assert rows(owner) == [original]
+      refute_received :unexpected_provider_contact
+      redacted(refused, log)
+    end
+  end
+
+  test "a same-origin path change keeps omitted credentials for verification",
+       %{path: path, owner: owner} do
+    serve_dav()
+    stage(path, owner, %{"work" => Map.put(calendars(), "enabled", false)})
+    assert %Report{ok: true} = reconcile(path, false)
+    assert [original] = rows(owner)
+    assert drain_requests() != []
+
+    stage(path, owner, %{"work" => %{"base_url" => "https://CALDAV.EXAMPLE.COM:443/team"}})
+
+    assert resource(reconcile(path, true), owner, "calendars.work") == %{
+             status: :would_update,
+             verification: :deferred
+           }
+
+    assert drain_requests() == []
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    assert [updated] = rows(owner)
+    assert updated.base_url == @base_url <> "/team"
+    assert updated.username_encrypted == original.username_encrypted
     assert updated.password_encrypted == original.password_encrypted
-    assert Enum.uniq(drain_requests()) == [{@other, @password}]
+    assert Enum.uniq(drain_requests()) == [{@login, @password}]
   end
 
   test "a dashboard edit racing discovery wins without replacing its selection or credentials",
@@ -370,7 +435,7 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
     assert drain_requests() != []
   end
 
-  defp serve_dav(hook \\ fn _depth -> :ok end) do
+  defp serve_dav(hook \\ fn _depth -> :ok end, accepted_password \\ @password) do
     observer = self()
 
     account = %{
@@ -390,7 +455,7 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
         send(observer, {:dav_request, username, password})
         hook.(depth)
 
-        if password == @password do
+        if password == accepted_password do
           CalDAVAccountStub.answer(account, :propfind, url, body)
         else
           {:ok, %Req.Response{status: 401, body: @bad_password}}
@@ -453,7 +518,14 @@ defmodule Tymeslot.Provisioning.CalendarLifecycleTest do
   defp redacted(report, log) do
     output = Report.encode(report) <> log
 
-    for secret <- [@login, @other, @password, @bad_password, "#{@login}:#{@bad_password}"] do
+    for secret <- [
+          @login,
+          @other,
+          @password,
+          @other_password,
+          @bad_password,
+          "#{@login}:#{@bad_password}"
+        ] do
       refute output =~ secret
       refute output =~ Base.encode64(secret)
     end
