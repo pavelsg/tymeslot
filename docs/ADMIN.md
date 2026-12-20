@@ -10,17 +10,19 @@ target, since that step happens outside the UI.
 
 ## How admin status works
 
-* The very first user to register on a fresh install is **automatically
-  promoted to admin** (in the same database transaction as the insert). This
-  only ever fires when the `users` table is empty. While email is discarded
-  (`EMAIL_ADAPTER=test`), that account is also created verified, since no
-  verification link could reach it.
-* Once any user exists, the auto-promotion gate stays closed permanently.
-  Subsequent admins must be promoted explicitly.
-* Demoting all admins does **not** reopen the gate — you must run the
-  promote task (or update the database directly).
-* SaaS deployments have the admin UI disabled at the routing layer; the mix
-  task and release helper refuse to run there.
+- Native email and OAuth registration can promote the first user on a fresh install. The new user must be the only user in the database, and the bootstrap must still be open. With `EMAIL_ADAPTER=test`, the first email/password account that becomes admin is also created verified because the adapter discards verification mail.
+- The first native registration that reaches bootstrap closes it permanently, even if other users already exist and nobody is promoted. The closure is stored in the database and survives account deletion and admin demotion. Further admins require explicit promotion.
+- The admin UI and promotion commands require the self-hosted admin UI feature to be enabled.
+
+## Set up the administrator before provisioning projects
+
+1. Start the release with access restricted to the operator until the first administrator can sign in. Enable the intended sign-in method and registration during setup. Configure working email if the operator will need to verify an email address.
+2. Register a dedicated operator account through the normal signup flow before applying any project manifest. Complete verification if required. Sign in and confirm access to `/admin`. The running release can also list administrator accounts with `bin/tymeslot rpc 'Tymeslot.Release.list_admins()'`.
+3. Close public registration if accounts will be managed only by the operator. Use `/admin`, or set `REGISTRATION_ENABLED=false` and restart if the environment controls that setting. Then apply the [project manifests](PROJECT_PROVISIONING.md). Keep the operator account outside those manifests.
+
+Project provisioning creates verified ordinary users, even on an empty install, and leaves the first-user bootstrap marker alone. If tenants already exist and no administrator is available, keep registration restricted to the operator, register a dedicated operator account, complete verification, and promote that account explicitly using the command below. With tenant rows present, signup closes the bootstrap without promoting the new operator. Confirm that the operator can sign in and close registration again if appropriate.
+
+Erasing all provisioned tenants leaves a separate administrator in place. If erasure leaves the database with no users, the next eligible signup can become admin only if the bootstrap is still open. That can happen on an install that has only ever provisioned ordinary users. If the bootstrap is closed, recover access by creating and explicitly promoting a dedicated operator account. When signup is closed, use `bin/tymeslot rpc 'Tymeslot.Release.reopen_registration()'` to open it. If `REGISTRATION_ENABLED` controls the setting, set it to `true` and restart instead. Keep public access restricted during recovery.
 
 ## Promoting and demoting
 

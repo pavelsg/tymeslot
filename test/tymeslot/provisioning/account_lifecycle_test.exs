@@ -1,9 +1,12 @@
 defmodule Tymeslot.Provisioning.AccountLifecycleTest do
   use Tymeslot.DataCase, async: true
 
+  import Tymeslot.AuthTestHelpers, only: [isolated_request_opts: 0]
+  import Tymeslot.Test.AdminBootstrapHelpers, only: [reopen_admin_bootstrap: 1]
+
+  alias Tymeslot.AppSettings.AppSettingsQueries
   alias Tymeslot.Auth.AccountDeletion.Purge
-  alias Tymeslot.Auth.Authentication
-  alias Tymeslot.Auth.{UserQueries, UserSchema, UserSessionSchema}
+  alias Tymeslot.Auth.{Authentication, Registration, UserQueries, UserSchema, UserSessionSchema}
   alias Tymeslot.Availability.AvailabilityScheduleSchema
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Profiles
@@ -25,7 +28,8 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
   end
 
   test "predicts a clean first install, provisions a verified ordinary user, and repeats without writes",
-       %{path: path} do
+       %{path: path} = context do
+    reopen_admin_bootstrap(context)
     password = "Operator supplied password 123!"
     hash = Password.hash_password(password)
 
@@ -37,6 +41,7 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
     })
 
     assert Repo.aggregate(UserSchema, :count) == 0
+    refute AppSettingsQueries.admin_bootstrapped?()
     before_jobs = Repo.aggregate(Oban.Job, :count)
 
     assert %Report{ok: true, changed: true} = check = no_writes(fn -> reconcile(path, true) end)
@@ -49,6 +54,7 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
     assert resource(applied, @email, "profile") == :created
     assert publication(applied, @email)
     assert Repo.aggregate(Oban.Job, :count) == before_jobs
+    refute AppSettingsQueries.admin_bootstrapped?()
 
     assert {:ok, %UserSchema{password_hash: ^hash, is_admin: false, provider: "email"} = user} =
              UserQueries.get_user_by_email(@email)
@@ -76,6 +82,59 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
       assert resource(repeated, @email, "account") == :unchanged
       assert resource(repeated, @email, "profile") == :unchanged
       assert publication(repeated, @email)
+    end
+  end
+
+  describe "fresh-install administrator bootstrap" do
+    setup :reopen_admin_bootstrap
+
+    test "creating the operator first leaves that account as the only admin after tenant apply and erasure",
+         %{path: path} do
+      assert {:ok, %UserSchema{is_admin: true} = admin, _message} =
+               sign_up("operator@example.com")
+
+      assert AppSettingsQueries.admin_bootstrapped?()
+      tenant = provision_tenant(path)
+      refute tenant.is_admin
+      assert {:ok, _deleted} = Purge.delete_account(tenant)
+
+      assert [%UserSchema{id: id, is_admin: true}] = Repo.all(UserSchema)
+      assert id == admin.id
+      assert AppSettingsQueries.admin_bootstrapped?()
+    end
+
+    test "the first signup after all tenants are erased can bootstrap an install that is still open",
+         %{path: path} do
+      tenant = provision_tenant(path)
+      refute tenant.is_admin
+      assert {:ok, _deleted} = Purge.delete_account(tenant)
+      assert Repo.aggregate(UserSchema, :count) == 0
+      refute AppSettingsQueries.admin_bootstrapped?()
+
+      assert_refused(path, @email)
+
+      assert {:ok, %UserSchema{is_admin: true}, _message} = sign_up("operator@example.com")
+      assert AppSettingsQueries.admin_bootstrapped?()
+    end
+
+    test "signup while a tenant exists closes the bootstrap and erasing all accounts keeps it closed",
+         %{path: path} do
+      tenant = provision_tenant(path)
+      refute AppSettingsQueries.admin_bootstrapped?()
+
+      assert {:ok, %UserSchema{is_admin: false} = operator, _message} =
+               sign_up("operator@example.com")
+
+      refute Repo.reload!(tenant).is_admin
+      assert AppSettingsQueries.admin_bootstrapped?()
+
+      assert {:ok, _deleted} = Purge.delete_account(tenant)
+      assert {:ok, _deleted} = Purge.delete_account(operator)
+      assert Repo.aggregate(UserSchema, :count) == 0
+      assert AppSettingsQueries.admin_bootstrapped?()
+
+      assert {:ok, %UserSchema{is_admin: false}, _message} = sign_up("later@example.com")
+      refute Repo.exists?(from u in UserSchema, where: u.is_admin)
     end
   end
 
@@ -226,6 +285,22 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
 
     assert %{account: @email, resource: "profile", code: :username_rate_limited} in report.errors
     refute Profiles.get_profile(user.id)
+  end
+
+  defp provision_tenant(path) do
+    stage(path, @project, %{
+      @email => %{"account" => %{"password_hash" => build(:user).password_hash}}
+    })
+
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    Repo.get_by!(UserSchema, email: @email)
+  end
+
+  defp sign_up(email) do
+    Registration.register_user(
+      %{"email" => email, "password" => "ValidPassword123!", "terms_accepted" => "true"},
+      isolated_request_opts()
+    )
   end
 
   defp assert_refused(path, email) do
