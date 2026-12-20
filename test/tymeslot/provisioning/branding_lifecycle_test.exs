@@ -6,10 +6,13 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
 
   use TymeslotWeb.LiveCase, async: false
 
+  import Tymeslot.ConfigTestHelpers, only: [with_scoped_config: 2]
   import Tymeslot.Factory
 
   alias Tymeslot.Auth.UserQueries
   alias Tymeslot.CalendarMock
+  alias Tymeslot.DnsResolverMock
+  alias Tymeslot.HTTPClientMock
   alias Tymeslot.Profiles
   alias Tymeslot.Provisioning
   alias Tymeslot.Provisioning.Report
@@ -361,6 +364,140 @@ defmodule Tymeslot.Provisioning.BrandingLifecycleTest do
       assert Enum.any?(report.errors, &(&1.code == :unsupported_theme_option))
       assert paper_brand(@owner) == {profile, seeded}
     end
+  end
+
+  test "an account font override cannot hide an invalid unnamed project font",
+       %{path: path, upload_root: root} do
+    owner = insert(:user, email: @owner, verified_at: DateTime.utc_now(:second))
+    profile = insert(:profile, user: owner, booking_theme: @paper)
+    logo = asset(path, "studio.png", MediaFixtures.read!("gps.png"))
+
+    project = %{"theme" => %{"settings" => %{"font" => "unsupported"}}, "logo" => logo}
+
+    with_scoped_config(:tymeslot,
+      custom_sender_enabled: true,
+      dns_resolver_module: DnsResolverMock
+    )
+
+    observer = self()
+
+    Mox.stub(DnsResolverMock, :resolve_public, fn _url, _opts ->
+      send(observer, :provider_dns)
+      {:error, {:unresolved, :nxdomain}}
+    end)
+
+    Mox.stub(HTTPClientMock, :request, fn _method, _url, _body, _headers, _opts ->
+      send(observer, :provider_http)
+      {:error, %Mint.TransportError{reason: :timeout}}
+    end)
+
+    accounts = %{
+      @owner => %{
+        "profile" => %{"full_name" => "Would change"},
+        "branding" => %{"theme" => %{"name" => "paper", "settings" => %{"font" => "inter"}}},
+        "smtp" => %{
+          "host" => "smtp.example.com",
+          "security" => "starttls",
+          "username" => "fixture-smtp",
+          "password" => "fixture-smtp-password",
+          "from_address" => "bookings@example.com",
+          "from_name" => "Bookings"
+        },
+        "calendars" => %{
+          "work" => %{
+            "name" => "Work",
+            "provider" => "caldav",
+            "base_url" => "https://dav.example.com",
+            "username" => "fixture-dav",
+            "password" => "fixture-dav-password"
+          }
+        }
+      }
+    }
+
+    stage(path, @project, accounts, project)
+
+    for check? <- [true, false] do
+      assert {:error,
+              %Report{ok: false, changed: false, changes_may_have_occurred: false} = report} =
+               no_writes(fn -> Provisioning.reconcile_calendars_file(path, check: check?) end)
+
+      assert report.accounts == %{}
+
+      assert report.errors == [
+               %{account: nil, resource: "manifest", code: :unsupported_theme_option}
+             ]
+
+      assert ThemeCustomizations.get_by_profile_and_theme(profile.id, @paper) == nil
+      assert uploads(root) == []
+      refute_received :provider_dns
+      refute_received :provider_http
+    end
+
+    valid_project = put_in(project, ["theme", "settings", "font"], "plex")
+    stage(path, @project, accounts, valid_project)
+
+    assert {:ok, %Report{ok: true} = preview} =
+             no_writes(fn -> Provisioning.reconcile_calendars_file(path, check: true) end)
+
+    for name <- ["smtp", "calendars.work"] do
+      assert preview.accounts[@owner].resources[name] == %{
+               status: :would_create,
+               verification: :deferred
+             }
+    end
+
+    refute_received :provider_dns
+    refute_received :provider_http
+  end
+
+  test "an unnamed project setting can inherit stored context across different themes",
+       %{path: path, hash: hash} do
+    paper = insert(:profile, user: insert(:user, email: @owner), booking_theme: @paper)
+    quill = insert(:profile, user: insert(:user, email: @second), booking_theme: @quill)
+
+    assert {:ok, _settings} =
+             ThemeCustomizations.upsert_theme_customization(quill.id, @quill, %{
+               "background_type" => "color",
+               "background_value" => "#123456"
+             })
+
+    seed = "#ff6b35"
+    project = %{"theme" => %{"settings" => %{"custom_palette_seed" => seed}}}
+
+    accounts = %{
+      @owner => %{"branding" => %{"theme" => %{"settings" => %{"font" => "inter"}}}},
+      @second => %{
+        "branding" => %{"theme" => %{"settings" => %{"background_value" => "#654321"}}}
+      },
+      @override => account(hash, "new-default-theme")
+    }
+
+    stage(path, @project, accounts, project)
+
+    assert %Report{ok: true, changed: true} = no_writes(fn -> reconcile(path, true) end)
+    assert %Report{ok: true, changed: true} = reconcile(path, false)
+    assert %Report{ok: true, changed: false} = no_writes(fn -> reconcile(path, false) end)
+
+    assert %{"custom_palette_seed" => ^seed, "font" => "inter"} =
+             ThemeCustomizations.get_by_profile_and_theme(paper.id, @paper).settings
+
+    assert %{"custom_palette_seed" => ^seed, "background_value" => "#654321"} =
+             ThemeCustomizations.get_by_profile_and_theme(quill.id, @quill).settings
+
+    assert {:ok, created} = UserQueries.get_user_by_email(@override)
+    assert %{id: id, booking_theme: @quill} = Profiles.get_profile(created.id)
+
+    assert %{"custom_palette_seed" => ^seed} =
+             ThemeCustomizations.get_by_profile_and_theme(id, @quill).settings
+
+    # A partial project setting must be valid in the saved background context.
+    stage(path, @project, Map.take(accounts, [@second]), %{
+      "theme" => %{"settings" => %{"background_value" => "#345678"}}
+    })
+
+    assert %Report{ok: true} = no_writes(fn -> reconcile(path, true) end)
+    assert %Report{ok: true, changed: false} = no_writes(fn -> reconcile(path, false) end)
   end
 
   test "an account palette overrides the entire inherited palette in either direction",

@@ -259,6 +259,44 @@ defmodule Tymeslot.Provisioning.PreflightTest do
     end
   end
 
+  test "an unnamed project theme must fit all current themes and the native default", %{
+    path: path
+  } do
+    paper = insert(:user, email: @email)
+    insert(:profile, user: paper, booking_theme: "3")
+
+    project = %{"theme" => %{"settings" => %{"font" => "plex"}}}
+    paper_override = %{"theme" => %{"name" => "paper", "settings" => %{"font" => "inter"}}}
+
+    declarations = %{
+      @email => %{},
+      @other => %{
+        "account" => %{"password_hash" => build(:user).password_hash},
+        "branding" => paper_override
+      }
+    }
+
+    for state <- [:new_profile, :existing_quill] do
+      if state == :existing_quill do
+        quill = insert(:user, email: @other)
+        insert(:profile, user: quill, booking_theme: "1")
+      end
+
+      stage(path, declarations, project)
+
+      for check? <- [true, false] do
+        assert {:error, report} = Provisioning.preflight_file(path, check: check?)
+
+        assert report.errors == [
+                 %{account: nil, resource: "manifest", code: :unsupported_theme_option}
+               ]
+
+        assert report.accounts == %{}
+        refute report.changed or report.changes_may_have_occurred
+      end
+    end
+  end
+
   defp stage(path, accounts, branding \\ nil) do
     manifest = %{"project_id" => "example", "schema_version" => 1, "accounts" => accounts}
     manifest = if branding, do: Map.put(manifest, "branding", branding), else: manifest

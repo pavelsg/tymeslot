@@ -81,10 +81,11 @@ defmodule Tymeslot.Provisioning.Preflight do
   defp inspect_account(manifest, email, declaration, {user, claims, available?}, logos, usernames) do
     profile = user && user.profile
     brand = Branding.effective(manifest.branding, declaration["branding"], profile)
+    brands = {brand, manifest.branding}
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
 
     {brand_plan, smtp_plan, calendar_plans, results} =
-      checks(declaration, user, brand, logos, {usernames, available?}, ownership)
+      checks(declaration, user, brands, logos, {usernames, available?}, ownership)
 
     booking = user && not is_nil(profile && profile.booking_page_published_at)
 
@@ -102,6 +103,9 @@ defmodule Tymeslot.Provisioning.Preflight do
 
   defp verdict(manifest, mode, accounts, errors, logos) do
     cond do
+      Enum.any?(errors, &match?({_email, "branding", :invalid_project_settings}, &1)) ->
+        {:error, Report.manifest_error(manifest.project_id, mode, :unsupported_theme_option)}
+
       errors != [] ->
         {:error, Report.preflight_error(manifest.project_id, mode, accounts, errors)}
 
@@ -142,7 +146,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     |> Enum.frequencies_by(&String.downcase(String.trim(&1)))
   end
 
-  defp checks(declaration, user, brand, logos, {usernames, available?}, ownership) do
+  defp checks(declaration, user, brands, logos, {usernames, available?}, ownership) do
     profile_attrs = Map.get(declaration, "profile", %{})
 
     resources = %{
@@ -151,7 +155,7 @@ defmodule Tymeslot.Provisioning.Preflight do
     }
 
     profile = user && user.profile
-    {brand_plan, resources} = check_brand(resources, brand, profile, logos)
+    {brand_plan, resources} = check_brand(resources, brands, profile, logos)
     {smtp_plan, resources} = check_smtp(resources, user, declaration["smtp"])
 
     {calendar_plans, results} =
@@ -179,11 +183,11 @@ defmodule Tymeslot.Provisioning.Preflight do
     end
   end
 
-  defp check_brand(resources, nil, _profile, _logos), do: {nil, resources}
+  defp check_brand(resources, {nil, _project}, _profile, _logos), do: {nil, resources}
 
-  defp check_brand(resources, brand, profile, logos) do
+  defp check_brand(resources, {brand, project}, profile, logos) do
     with :ok <- Map.get(logos, brand.logo, :ok),
-         {:ok, plan} <- Branding.prepare(brand, profile) do
+         {:ok, plan} <- Branding.prepare(brand, profile, project) do
       {plan, Map.put(resources, "branding", :ok)}
     else
       {:error, code} -> {nil, Map.put(resources, "branding", {:error, code})}

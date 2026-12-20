@@ -48,10 +48,9 @@ defmodule Tymeslot.Provisioning.Branding do
   end
 
   @doc """
-  Validates project settings against the declared theme's native defaults before
-  merging account overrides. Without a named theme, compatibility depends on
-  each account's effective theme, but a conflicting palette choice is invalid
-  independently of that theme.
+  Validates a named project theme against its native defaults before reading
+  account state. An unnamed theme's settings are validated per profile while
+  preparing its plan. Conflicting palette choices are invalid for any theme.
   """
   @spec valid_project_theme?(map() | nil) :: boolean()
   def valid_project_theme?(%{"theme" => %{"name" => name} = theme}) do
@@ -72,32 +71,55 @@ defmodule Tymeslot.Provisioning.Branding do
   def valid_project_theme?(_branding), do: true
 
   @doc """
-  Validates the effective settings and captures the target row and theme
-  selector used to predict changes. A missing profile uses the native default.
+  Builds a branding plan from the effective settings and target customization.
+  If the project did not name a theme, validate its original settings against
+  the profile's existing theme and customization before validating the merged
+  settings. A missing profile uses the native default.
   """
-  @spec prepare(map(), ProfileSchema.t() | nil) ::
-          {:ok, map()} | {:error, :unsupported_theme_option}
-  def prepare(brand, profile) do
+  @spec prepare(map(), ProfileSchema.t() | nil, map() | nil) ::
+          {:ok, map()} | {:error, :unsupported_theme_option | :invalid_project_settings}
+  def prepare(brand, profile, project \\ nil) do
     with {:ok, theme_id} <- theme_id(brand.name, profile),
          {:ok, spec} <- Catalog.customization_spec(theme_id),
+         row = customization(profile, theme_id),
+         :ok <- validate_unnamed_project(project, profile, theme_id, row),
          :ok <- validate_logo_slot(brand.logo, spec),
-         customization =
-           profile && ThemeCustomizations.get_by_profile_and_theme(profile.id, theme_id),
-         {:ok, settings} <- changed_settings(spec, customization, brand.settings) do
+         {:ok, settings} <- changed_settings(spec, row, brand.settings) do
       {:ok,
        %{
          profile_id: profile && profile.id,
          selected_theme: current_theme(profile),
          theme_id: theme_id,
          spec: spec,
-         customization: customization,
+         customization: row,
          settings: settings,
          logo: brand.logo
        }}
     else
+      {:error, :invalid_project_settings} = error -> error
       _invalid -> {:error, :unsupported_theme_option}
     end
   end
+
+  defp validate_unnamed_project(%{"theme" => %{"settings" => settings} = theme}, profile, id, row)
+       when not is_map_key(theme, "name") and map_size(settings) > 0 do
+    project_theme = current_theme(profile)
+
+    with {:ok, spec} <- Catalog.customization_spec(project_theme),
+         stored = if(project_theme == id, do: row, else: customization(profile, project_theme)),
+         {:ok, _settings} <- changed_settings(spec, stored, settings) do
+      :ok
+    else
+      _invalid -> {:error, :invalid_project_settings}
+    end
+  end
+
+  defp validate_unnamed_project(_project, _profile, _id, _row), do: :ok
+
+  defp customization(nil, _theme_id), do: nil
+
+  defp customization(profile, theme_id),
+    do: ThemeCustomizations.get_by_profile_and_theme(profile.id, theme_id)
 
   @doc "Predicts the profile-scope branding change using live asset presence."
   @spec prediction(map()) :: :unchanged | :would_create | :would_update
