@@ -91,6 +91,14 @@ The project ID matches `^[a-z][a-z0-9-]{0,19}$`. `accounts` is a nonempty object
 - Preflight prepares branding, SMTP, and calendar plans once, each from its own local state read. Their native revision and ownership checks still apply. The preview does not reserve a username or lock provider configuration. Run deployments for the same project serially when possible. If invocations overlap during provider verification or a write, a resource can report `concurrent_change` even if both declarations match. Review current state with a fresh check when the other invocation has settled. Earlier accounts or resources may already have committed, as reflected in the apply report.
 - The report uses the v1 envelope and statuses. The error vocabulary includes `username_rate_limited` and `calendar_reauth_required`. Callers that enumerate permitted codes must include both before invoking this release.
 
+### Reconnecting legacy CalDAV integrations
+
+Older Tymeslot migrations stored CalDAV account IDs as the endpoint alone or as the endpoint followed by `||<row_id>`. An unmanaged integration can rotate its password in the dashboard when the endpoint and stored login both match. After successful verification, Tymeslot normally records the native account ID on the same row. This keeps bookings, selected calendars, sync state, and preferences when the owner's selections stay the same.
+
+An ID suffix equal to the row ID is ambiguous with a numeric login. Tymeslot accepts a matching native binding as usual. Otherwise, it recognizes the row-ID form only if the row predates the original account-ID migration as recorded in that database. Rows with an unreadable stored login or an unproven binding still use the existing replacement safeguards. Managed integrations continue to require a consistent account binding.
+
+Upgrades need no additional data migration. The dashboard can normalize the ID during a verified reconnect under the existing lock and duplicate checks. If the full native ID exceeds the database column's length, the reconnect preserves the historical ID and application-level duplicate checks still compare the stored connection.
+
 ## Interpret the result
 
 With a valid mode, a completed invocation writes exactly one UTF-8 JSON object and one terminating newline to stdout. This includes handled failures, which exit zero with `ok: false`. Missing or nonboolean `check` is rejected before provisioning, without a report.

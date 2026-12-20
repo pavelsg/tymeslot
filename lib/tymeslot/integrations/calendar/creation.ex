@@ -13,6 +13,7 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
   alias Tymeslot.Integrations.Calendar.Connection
   alias Tymeslot.Integrations.Calendar.Ics.Feed
   alias Tymeslot.Integrations.Calendar.InputValidation, as: CalendarInputValidation
+  alias Tymeslot.Integrations.Calendar.ManagedAccount
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.ProviderConfig
   alias Tymeslot.Integrations.Calendar.Providers.ProviderRegistry
@@ -311,13 +312,26 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
              is_binary(username) and username != "",
          {base_url, _paths} <- parse_calendar_configuration(provider, url, calendar_paths),
          account_id when is_binary(account_id) <- caldav_account_id(base_url, username) do
-      # Check both active and inactive integrations to prevent duplicate rows
-      case CalendarIntegrationQueries.get_any_by_account_for_user(user_id, provider, account_id) do
-        {:ok, _existing} -> {:error, :duplicate_integration}
-        {:error, :not_found} -> :ok
-      end
+      check_account_available(user_id, provider, account_id)
     else
       _incomplete -> :ok
+    end
+  end
+
+  defp check_account_available(user_id, "caldav", account_id) do
+    # Match the saved login as well as the stored identifier, including
+    # paused and historical rows. The write repeats this under the lock.
+    ManagedAccount.allow_creation(%{
+      user_id: user_id,
+      provider: "caldav",
+      provider_account_id: account_id
+    })
+  end
+
+  defp check_account_available(user_id, provider, account_id) do
+    case CalendarIntegrationQueries.get_any_by_account_for_user(user_id, provider, account_id) do
+      {:ok, _existing} -> {:error, :duplicate_integration}
+      {:error, :not_found} -> :ok
     end
   end
 

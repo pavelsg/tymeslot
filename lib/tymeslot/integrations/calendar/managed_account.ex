@@ -1,7 +1,7 @@
 defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
   @moduledoc """
-  Compares managed CalDAV account identities with existing connections,
-  including the older IDs produced before the base URL was normalized.
+  Compares CalDAV account identities with stored connections and recognizes
+  historical backfill IDs when an unmanaged account reconnects.
   """
 
   alias Tymeslot.Integrations.Calendar.{
@@ -47,10 +47,46 @@ defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
   @spec replacement?(CalendarIntegrationSchema.t() | nil, String.t()) :: boolean()
   def replacement?(nil, _account_id), do: false
 
-  def replacement?(%CalendarIntegrationSchema{} = row, account_id) do
-    identity(row.provider_account_id) != identity(account_id) or
-      not connection_matches?(row, %{}, account_id)
+  def replacement?(%CalendarIntegrationSchema{} = row, account_id),
+    do: reconnect_kind(row, account_id) == :replacement
+
+  @doc """
+  Classifies a CalDAV reconnect using the stored endpoint and decrypted
+  login. A verified same-account reconnect can upgrade a historical
+  backfill ID without discarding provider state. Managed rows always need
+  a consistent recorded binding to keep that state.
+  """
+  @spec reconnect_kind(CalendarIntegrationSchema.t(), String.t()) ::
+          :same_account | :backfilled_account | :replacement
+  def reconnect_kind(%CalendarIntegrationSchema{} = row, account_id) do
+    candidate = identity(account_id)
+    actual = connection_identity(row, %{})
+
+    cond do
+      is_nil(candidate) or candidate != actual -> :replacement
+      identity(row.provider_account_id) == candidate -> :same_account
+      backfilled_id?(row, actual) -> :backfilled_account
+      true -> :replacement
+    end
   end
+
+  defp backfilled_id?(
+         %CalendarIntegrationSchema{provider: "caldav", managed_key: nil, provider_account_id: id} =
+           row,
+         {server, _username}
+       )
+       when is_integer(row.id) and is_binary(id) do
+    case String.split(id, "||", parts: 2) do
+      [url] ->
+        canonical_url(url) == server
+
+      [url, suffix] ->
+        canonical_url(url) == server and suffix == Integer.to_string(row.id) and
+          CalendarManagedIntegrationQueries.predates_account_ids?(row)
+    end
+  end
+
+  defp backfilled_id?(_row, _actual), do: false
 
   @doc "Checks any active or paused CalDAV row for a conflicting account."
   @spec conflict?([CalendarIntegrationSchema.t()], String.t() | nil, pos_integer() | nil) ::
@@ -68,7 +104,7 @@ defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
       end)
   end
 
-  @doc "Refuses a native creation if a managed row occupies the same account."
+  @doc "Refuses a native creation if an active or paused CalDAV row holds the same account."
   @spec allow_creation(map()) :: :ok | {:error, :duplicate_integration}
   def allow_creation(%{provider: "caldav", user_id: user_id, provider_account_id: account_id})
       when is_binary(account_id) do
@@ -82,8 +118,8 @@ defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
   defp occupied?(%{provider_account_id: candidate_id}, _candidate, candidate_id), do: true
 
   defp occupied?(row, candidate, _candidate_id) do
-    # A legacy reconnect can leave its previous ID reserved by the unique
-    # index while its actual credentials occupy a second account.
+    # The unique index still reserves recorded IDs. Also compare the actual
+    # login so a historical or stale ID cannot hide an occupied account.
     identity(row.provider_account_id) == candidate or connection_identity(row, %{}) == candidate
   end
 

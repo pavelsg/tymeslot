@@ -1,5 +1,5 @@
 defmodule Tymeslot.Integrations.Calendar.CalendarManagedIntegrationQueries do
-  @moduledoc "Persists CalDAV provisioning changes without logging SQL parameters."
+  @moduledoc "Reads CalDAV account bindings and persists provisioning changes without logging credentials."
 
   import Ecto.Query
 
@@ -14,17 +14,39 @@ defmodule Tymeslot.Integrations.Calendar.CalendarManagedIntegrationQueries do
   alias Tymeslot.Repo
   alias Tymeslot.Workers.SyncCalDavCalendarWorker
 
-  @doc "Reads an owner's managed CalDAV rows, including their paused integrations."
+  @account_ids_migration 20_260_323_000_001
+
+  @doc "Reads an owner's CalDAV rows, including their paused integrations."
   @spec list_for_user(pos_integer()) :: [CalendarIntegrationSchema.t()]
   def list_for_user(user_id) do
     Repo.all(
       from(row in CalendarIntegrationSchema,
-        where:
-          row.user_id == ^user_id and row.provider == "caldav" and not is_nil(row.managed_key)
+        where: row.user_id == ^user_id and row.provider == "caldav"
       ),
       log: false
     )
   end
+
+  @doc """
+  Checks whether the row existed before this database introduced native
+  account IDs. Only such rows can safely interpret a matching row-ID suffix
+  as a backfill marker rather than as a previous numeric login.
+  """
+  @spec predates_account_ids?(CalendarIntegrationSchema.t()) :: boolean()
+  def predates_account_ids?(%CalendarIntegrationSchema{inserted_at: %DateTime{} = created}) do
+    source = Repo.config()[:migration_source] || "schema_migrations"
+
+    Repo.exists?(
+      from(migration in source,
+        where:
+          migration.version == ^@account_ids_migration and
+            migration.inserted_at > type(^DateTime.to_naive(created), :naive_datetime)
+      ),
+      log: false
+    )
+  end
+
+  def predates_account_ids?(%CalendarIntegrationSchema{}), do: false
 
   @doc "Inserts the first integration for the scoped operator key."
   @spec insert(map(), String.t()) ::

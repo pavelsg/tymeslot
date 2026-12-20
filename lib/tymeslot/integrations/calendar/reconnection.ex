@@ -41,7 +41,6 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   alias Tymeslot.Integrations.Calendar.{
     BookingEligibility,
     CalendarEntry,
-    CalendarIntegrationQueries,
     CalendarManagedIntegrationQueries,
     CalendarSelectionQueries,
     Creation,
@@ -266,8 +265,8 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   @doc """
   Persist the new URL, credentials, and calendar selection picked by the
   user. Returns `{:error, :no_calendars_selected}` if the selection is
-  empty. An inconsistent CalDAV binding is repaired as a replacement, with
-  the same checks for a paused managed calendar and outstanding work.
+  empty. A verified same-account reconnect can upgrade a legacy CalDAV ID
+  in place. Inconsistent bindings still use the replacement checks.
   """
   @spec finalise_account_change(integration(), map(), [String.t()]) ::
           {:ok, integration()}
@@ -365,22 +364,29 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   end
 
   defp reconcile_caldav(stored, calendar_list, attrs) do
-    replacement? = ManagedAccount.replacement?(stored, attrs.provider_account_id)
-    rows = CalendarIntegrationQueries.list_all_for_user_encrypted(stored.user_id)
+    rows = CalendarManagedIntegrationQueries.list_for_user(stored.user_id)
 
-    cond do
-      ManagedAccount.conflict?(rows, attrs.provider_account_id, stored.id) ->
-        {:error, :calendar_conflict}
-
-      replacement? ->
-        replace_caldav_account(stored, calendar_list, attrs)
-
-      true ->
-        # Preserve equivalent legacy ID spellings and read blocking choices under the lock.
-        credentials = Map.delete(attrs, :provider_account_id)
-        list = Selection.carry_blocking_choices(calendar_list, stored.calendar_list)
-        Blocking.replace_selection(stored, list, credentials)
+    if ManagedAccount.conflict?(rows, attrs.provider_account_id, stored.id) do
+      {:error, :calendar_conflict}
+    else
+      case ManagedAccount.reconnect_kind(stored, attrs.provider_account_id) do
+        :replacement -> replace_caldav_account(stored, calendar_list, attrs)
+        kind -> keep_caldav_account(stored, calendar_list, attrs, kind)
+      end
     end
+  end
+
+  defp keep_caldav_account(stored, calendar_list, attrs, kind) do
+    # Keep equivalent native spellings. A historical ID can be upgraded with
+    # the verified credentials, unless the real login would overflow the column.
+    credentials =
+      if kind == :backfilled_account and
+           length(String.to_charlist(attrs.provider_account_id)) <= 255,
+         do: attrs,
+         else: Map.delete(attrs, :provider_account_id)
+
+    list = Selection.carry_blocking_choices(calendar_list, stored.calendar_list)
+    Blocking.replace_selection(stored, list, credentials)
   end
 
   defp replace_caldav_account(stored, calendar_list, attrs) do
