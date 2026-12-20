@@ -48,6 +48,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   @typep error ::
            :account_claim_conflict
            | :calendar_conflict
+           | :calendar_reauth_required
            | :calendar_test_failed
            | :concurrent_change
            | :dependency_failed
@@ -67,6 +68,21 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
       do: Map.take(expected, @managed_fields) == Map.take(current, @managed_fields)
 
   def matches_snapshot?(_expected, _current), do: false
+
+  @doc """
+  Refuses a declared active state for a flagged calendar unless the caller
+  supplies a changed credential. A pause can retain the flag. Apply checks
+  the live row again because the flag can change after planning.
+  """
+  @spec validate_reauthentication(row() | nil, map()) :: :ok | {:error, :calendar_reauth_required}
+  def validate_reauthentication(%CalendarIntegrationSchema{needs_reauth: true} = row, attrs) do
+    active? = Map.get(attrs, :is_active, row.is_active)
+    credential_changed? = Map.has_key?(attrs, :username) or Map.has_key?(attrs, :password)
+
+    if active? and not credential_changed?, do: {:error, :calendar_reauth_required}, else: :ok
+  end
+
+  def validate_reauthentication(_row, _attrs), do: :ok
 
   @doc "Checks that a selection on the same account keeps its existing booking calendars."
   @spec validate_held_paths(row() | nil, [String.t()], String.t()) ::
@@ -169,6 +185,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     with :ok <- verify_target(rows, expected, current, account_id),
          {:ok, attrs} <- build.(current),
          :ok <- validate_attrs(current, attrs, account_id),
+         :ok <- validate_reauthentication(current, attrs),
          {:ok, result} <- persist(current, %{user_id: user_id, key: key, attrs: attrs}) do
       result
     else
@@ -358,6 +375,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
        when code in [
               :account_claim_conflict,
               :calendar_conflict,
+              :calendar_reauth_required,
               :calendar_test_failed,
               :concurrent_change,
               :dependency_failed,

@@ -13,8 +13,8 @@ defmodule Tymeslot.Provisioning.Report do
 
   @errors ~w(invalid_manifest account_claim_conflict username_conflict username_rate_limited
              initial_hash_required unsupported_theme_option invalid_logo smtp_feature_disabled
-             smtp_test_failed calendar_conflict calendar_test_failed dependency_failed
-             concurrent_change outcome_unknown)a
+             smtp_test_failed calendar_conflict calendar_reauth_required calendar_test_failed
+             dependency_failed concurrent_change outcome_unknown)a
   @predictions [:would_create, :would_update]
   @commits [:created, :updated]
 
@@ -40,6 +40,7 @@ defmodule Tymeslot.Provisioning.Report do
           | :smtp_feature_disabled
           | :smtp_test_failed
           | :calendar_conflict
+          | :calendar_reauth_required
           | :calendar_test_failed
           | :dependency_failed
           | :concurrent_change

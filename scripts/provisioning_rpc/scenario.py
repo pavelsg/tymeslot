@@ -42,7 +42,7 @@ OTHER_LOGO = (ASSETS / "gps_portrait.jpg").read_bytes()
 CODES = set("""
     invalid_manifest account_claim_conflict username_conflict username_rate_limited initial_hash_required
     unsupported_theme_option invalid_logo smtp_feature_disabled smtp_test_failed
-    calendar_conflict calendar_test_failed dependency_failed concurrent_change outcome_unknown
+    calendar_conflict calendar_reauth_required calendar_test_failed dependency_failed concurrent_change outcome_unknown
 """.split())
 
 
@@ -635,6 +635,30 @@ def partial_retry(release: Release) -> None:
             and state(release)["smtp"][email] == partial_state["smtp"][email], "retry did not isolate pending verification")
 
 
+def calendar_reauthentication(release: Release) -> None:
+    """Surface persisted CalDAV reauthentication state over the v1 wire protocol."""
+    email = "partial@example.net"
+    release.sql("""
+UPDATE calendar_integrations SET needs_reauth = true
+WHERE managed_key = 'work' AND user_id = (SELECT id FROM users WHERE email = 'partial@example.net')
+""")
+    item = manifest(email, {"calendars": {"work": calendar()}})
+    before = release.observe()
+
+    for mode in ("check", "apply"):
+        report = release.apply(item, mode, "refused")
+        expect_error(report, "calendars.work", "calendar_reauth_required", email)
+        require(release.observe() == before, "flagged calendar performed writes or contacted the provider")
+
+    pause = manifest(email, {"calendars": {"work": {"enabled": False}}})
+    release.apply(pause)
+    require(release.stats() == before[1], "pausing a flagged calendar contacted the provider")
+    require(release.sql("""
+SELECT needs_reauth AND NOT is_active FROM calendar_integrations
+WHERE managed_key = 'work' AND user_id = (SELECT id FROM users WHERE email = 'partial@example.net')
+""").strip() == b"t", "pause did not retain the reauthentication flag")
+
+
 def smtp_failure_and_policy(release: Release) -> None:
     """Distinguish production policy, refusal and an ambiguous DATA response."""
     item = manifest(OWNER, {"smtp": {"from_name": "Test New Sender"}})
@@ -844,9 +868,8 @@ def main() -> None:
     install_write_probe(release)
     caller_fixtures()
     steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
-             claims_race, partial_retry,
-             smtp_failure_and_policy, concurrent_edit, interrupt_rpc_client, browser_and_brand_isolation,
-             preserve_deleted_meeting, logs_and_payloads)
+             claims_race, partial_retry, calendar_reauthentication, smtp_failure_and_policy, concurrent_edit,
+             interrupt_rpc_client, browser_and_brand_isolation, preserve_deleted_meeting, logs_and_payloads)
     for step in steps:
         name = step.__name__
         try:

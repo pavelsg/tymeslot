@@ -84,9 +84,13 @@ Every report supplies `schema_version`, `project_id`, `mode`, `ok`, `changed`, `
 
 Failed and blocked resources have matching entries in `errors` containing only `account`, `resource`, and `code`. A manifest-level failure uses `account: null`, `resource: "manifest"`, and `accounts: {}`. The report uses `project_id: null` if it cannot identify the project safely. Where apply committed part of a resource before a later step failed, the resource status is `failed` and the top-level `changed` includes the known commit.
 
-Codes include `invalid_manifest`, `account_claim_conflict`, `username_conflict`, `username_rate_limited`, `initial_hash_required`, `unsupported_theme_option`, `invalid_logo`, `smtp_feature_disabled`, `smtp_test_failed`, `calendar_conflict`, `calendar_test_failed`, `dependency_failed`, `concurrent_change`, and `outcome_unknown`.
+Codes include `invalid_manifest`, `account_claim_conflict`, `username_conflict`, `username_rate_limited`, `initial_hash_required`, `unsupported_theme_option`, `invalid_logo`, `smtp_feature_disabled`, `smtp_test_failed`, `calendar_conflict`, `calendar_reauth_required`, `calendar_test_failed`, `dependency_failed`, `concurrent_change`, and `outcome_unknown`.
 
 `username_rate_limited` is reported on the account's `profile`. Retry after the native username-change window allows another attempt. If the quota runs out between preflight and apply, use the report's change flags and account results to see what committed.
+
+An active managed CalDAV calendar flagged for reauthentication reports `status: "failed"` and `calendar_reauth_required` in both modes if the declaration would leave it active without a changed username or password. Other resources can still reconcile, so use `changed` and the per-resource results to distinguish a refusal from a partial apply. The flag is read from local state, and repeating the declaration makes no provider calls for that calendar. Reconnect in the dashboard or supply a changed credential. Check defers verification, and apply verifies the changed credential before saving it. A pause with `enabled: false` alone makes no provider call and preserves the flag. Resuming a flagged calendar requires recovery first or a changed credential in the same declaration.
+
+`unchanged` describes configuration equality. Neither it nor `booking.page_published` establishes current provider connectivity or booking readiness. Healthy calendars with matching declarations make no provider calls.
 
 Require exit zero, one framed report, the expected version, project and mode, and well-typed fields with consistent outcomes before interpreting the flags.
 

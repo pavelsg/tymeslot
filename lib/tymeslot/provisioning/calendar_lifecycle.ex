@@ -15,7 +15,11 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
 
   alias Tymeslot.Provisioning.{CalendarPlan, Identity, PreflightQueries, Report}
 
-  @doc "Predicts a managed calendar change or verifies and applies it for the bound owner."
+  @doc """
+  Predicts or applies a managed calendar change for the bound owner. Both
+  modes report a known reauthentication requirement for a calendar that
+  would stay active without a credential change.
+  """
   @spec reconcile(
           {String.t(), String.t(), pos_integer() | nil},
           String.t(),
@@ -23,16 +27,13 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
           Report.mode()
         ) ::
           Report.outcome()
-  def reconcile(_owner, _key, %CalendarPlan{stored: nil}, :check),
-    do: {:deferred, :would_create}
+  def reconcile(_owner, _key, %CalendarPlan{} = plan, :check) do
+    case ProvisioningWrites.validate_reauthentication(plan.stored, plan.attrs) do
+      :ok -> prediction(plan)
+      {:error, code} -> {:failed, code}
+    end
+  end
 
-  def reconcile(_owner, _key, %CalendarPlan{verify: {_config, _paths}}, :check),
-    do: {:deferred, :would_update}
-
-  def reconcile(_owner, _key, %CalendarPlan{attrs: attrs}, :check) when map_size(attrs) == 0,
-    do: :unchanged
-
-  def reconcile(_owner, _key, %CalendarPlan{}, :check), do: :would_update
   def reconcile({_project, _email, nil}, _key, %CalendarPlan{}, :apply), do: :blocked
 
   def reconcile({project, email, user_id}, key, %CalendarPlan{} = plan, :apply) do
@@ -55,6 +56,11 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
       {:failed, :dependency_failed}
   end
 
+  defp prediction(%CalendarPlan{stored: nil}), do: {:deferred, :would_create}
+  defp prediction(%CalendarPlan{verify: {_config, _paths}}), do: {:deferred, :would_update}
+  defp prediction(%CalendarPlan{attrs: attrs}) when map_size(attrs) == 0, do: :unchanged
+  defp prediction(%CalendarPlan{}), do: :would_update
+
   defp confirm_snapshot(user_id, key, plan) do
     rows = CalendarIntegrationQueries.list_all_for_user_encrypted(user_id)
     current = Enum.find(rows, &(&1.managed_key == key))
@@ -67,7 +73,8 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
         {:error, :calendar_conflict}
 
       true ->
-        ProvisioningWrites.validate_account_move(current, plan.account_id)
+        with :ok <- ProvisioningWrites.validate_account_move(current, plan.account_id),
+             do: ProvisioningWrites.validate_reauthentication(current, plan.attrs)
     end
   end
 

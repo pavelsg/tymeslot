@@ -42,7 +42,11 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
           verify: {ProvisioningDiscovery.connection(), selection()} | nil
         }
 
-  @doc "Validates supplied fields and builds a read-only candidate for the matching managed row."
+  @doc """
+  Validates supplied fields and builds a read-only candidate for the matching
+  managed row. Operational refusals are reported by reconciliation so that
+  other resources can proceed.
+  """
   @spec prepare(row(), map()) ::
           {:ok, t()} | {:error, :invalid_manifest | :calendar_test_failed | :calendar_conflict}
   def prepare(stored, attrs) when is_non_struct_map(attrs) do
@@ -279,8 +283,7 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   end
 
   defp probe_config(stored, server, changes, selection) do
-    if is_nil(stored) or is_list(selection) or connection_changed?(changes) or
-         (changes[:is_active] == true and stored.needs_reauth) do
+    if is_nil(stored) or is_list(selection) or connection_changed?(changes) do
       with {:ok, username} <- effective_credential(stored, changes, :username),
            {:ok, password} <- effective_credential(stored, changes, :password),
            true <- https_endpoint?(server, stored),
