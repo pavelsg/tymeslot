@@ -9,7 +9,8 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
   alias Tymeslot.Profiles
   alias Tymeslot.Provisioning
   alias Tymeslot.Provisioning.{ClaimQueries, Report}
-  alias Tymeslot.Security.Password
+  alias Tymeslot.RateLimiterTestHelpers
+  alias Tymeslot.Security.{Password, RateLimiter}
 
   @moduletag :infrastructure
   @moduletag :integration
@@ -149,6 +150,82 @@ defmodule Tymeslot.Provisioning.AccountLifecycleTest do
 
     insert(:user, email: @email)
     assert_refused(path, @email)
+  end
+
+  test "checking a rename preserves the last attempt and an unchanged username needs no quota",
+       %{path: path} do
+    user = insert(:user, email: @email)
+    insert(:profile, user: user, username: "previous-host")
+    key = "user:#{user.id}"
+    remaining = RateLimiter.remaining(:username_change, key)
+
+    for _attempt <- 1..(remaining - 1),
+        do: assert(:ok == RateLimiter.check(:username_change, key))
+
+    stage(path, @project, %{@email => %{"profile" => %{"username" => "next-host"}}})
+
+    for _check <- 1..2 do
+      assert %Report{ok: true, changed: true} =
+               report = no_writes(fn -> reconcile(path, true) end)
+
+      assert resource(report, @email, "profile") == :would_update
+      assert RateLimiter.remaining(:username_change, key) == 1
+    end
+
+    assert %Report{ok: true, changed: true} = applied = reconcile(path, false)
+    assert resource(applied, @email, "profile") == :updated
+    assert RateLimiter.remaining(:username_change, key) == 0
+
+    stage(path, @project, %{@email => %{"profile" => %{"username" => " next-host "}}})
+
+    for check? <- [true, false] do
+      assert %Report{ok: true, changed: false} =
+               report = no_writes(fn -> reconcile(path, check?) end)
+
+      assert resource(report, @email, "profile") == :unchanged
+    end
+  end
+
+  test "a spent username quota blocks all accounts in check and apply", %{path: path} do
+    user = insert(:user, email: @email)
+    profile = insert(:profile, user: user, username: "previous-host")
+    other = "another@example.com"
+    RateLimiterTestHelpers.exhaust_limit!(:username_change, "user:#{user.id}")
+
+    stage(path, @project, %{
+      @email => %{"profile" => %{"username" => "next-host"}},
+      other => %{
+        "account" => %{"password_hash" => build(:user).password_hash},
+        "profile" => %{"username" => "another-host"}
+      }
+    })
+
+    for check? <- [true, false] do
+      assert {:error,
+              %Report{ok: false, changed: false, changes_may_have_occurred: false} = report} =
+               no_writes(fn -> Provisioning.reconcile_identity_file(path, check: check?) end)
+
+      assert resource(report, @email, "profile") == :failed
+      assert resource(report, other, "account") == :blocked
+
+      assert %{account: @email, resource: "profile", code: :username_rate_limited} in report.errors
+    end
+
+    assert Repo.reload!(profile).username == "previous-host"
+    assert ClaimQueries.lookup([@email, other], []) == []
+    refute Repo.get_by(UserSchema, email: other)
+  end
+
+  test "checks the existing owner's quota when a profile still needs bootstrap", %{path: path} do
+    user = insert(:user, email: @email)
+    RateLimiterTestHelpers.exhaust_limit!(:username_change, "user:#{user.id}")
+    stage(path, @project, %{@email => %{"profile" => %{"username" => "next-host"}}})
+
+    assert {:error, %Report{} = report} =
+             no_writes(fn -> Provisioning.reconcile_identity_file(path, check: true) end)
+
+    assert %{account: @email, resource: "profile", code: :username_rate_limited} in report.errors
+    refute Profiles.get_profile(user.id)
   end
 
   defp assert_refused(path, email) do

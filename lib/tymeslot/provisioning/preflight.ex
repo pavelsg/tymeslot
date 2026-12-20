@@ -151,7 +151,7 @@ defmodule Tymeslot.Provisioning.Preflight do
   defp checks(declaration, user, profile, brand, logos, usernames, ownership) do
     resources = %{
       "account" => account_check(ownership, user, declaration),
-      "profile" => Identity.profile(profile, Map.get(declaration, "profile", %{}), usernames)
+      "profile" => Identity.profile(user, Map.get(declaration, "profile", %{}), usernames)
     }
 
     {brand_plan, resources} = check_brand(resources, brand, profile, logos)

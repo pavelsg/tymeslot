@@ -11,7 +11,7 @@ defmodule Tymeslot.Provisioning.Profile do
   alias Tymeslot.Availability
   alias Tymeslot.Locales
   alias Tymeslot.Profiles
-  alias Tymeslot.Profiles.{EmbedDomains, ProfileQueries, ProfileSchema}
+  alias Tymeslot.Profiles.{EmbedDomains, ProfileQueries, ProfileSchema, Usernames}
   alias Tymeslot.Provisioning.Report
 
   @managed_fields ~w(full_name timezone username content_locale allowed_embed_domains)a
@@ -44,7 +44,8 @@ defmodule Tymeslot.Provisioning.Profile do
   Returns a sanitized failure for the caller to roll back. The user must
   already carry its effective locale, including any settings saved in this
   transaction. An existing profile is passed as the locked, current row.
-  The success flag tells the caller to invalidate availability after commit.
+  A username attempt still charges the native quota at write time. The
+  success flag tells the caller to invalidate availability after commit.
   """
   @spec apply(UserSchema.t(), ProfileSchema.t() | nil, map()) ::
           {:ok, :created | :updated | :unchanged, boolean()} | {:error, Report.error_code()}
@@ -180,12 +181,14 @@ defmodule Tymeslot.Provisioning.Profile do
 
   defp write(:username, profile, candidate) do
     case Profiles.username_status(profile, candidate) do
-      :ok -> Profiles.change_username(profile, candidate)
+      :ok -> Usernames.change_with_reason(profile, candidate)
       :taken -> {:error, {:code, :username_conflict}}
       :unchanged -> {:ok, profile}
       _invalid -> {:error, {:code, :concurrent_change}}
     end
   end
+
+  defp edit_error(:rate_limited), do: :username_rate_limited
 
   defp edit_error(%Changeset{} = changeset) do
     if Profiles.username_error(changeset) == :taken,

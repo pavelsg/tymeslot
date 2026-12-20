@@ -16,6 +16,7 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Provisioning.{AccountLifecycle, ClaimSchema, Manifest, Preflight}
+  alias Tymeslot.RateLimiterTestHelpers
   alias Tymeslot.Repo
   alias Tymeslot.Security.Password
   alias Tymeslot.Test.RaceConductor
@@ -213,6 +214,34 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
     unboxed(fn ->
       assert Repo.reload!(profile).full_name == "From dashboard"
       assert Repo.get_by(ClaimSchema, email: email) == nil
+    end)
+  end
+
+  test "apply reports quota exhaustion after preflight and rolls back that account", ctx do
+    [email | _other] = ctx.emails
+
+    {user, profile} =
+      unboxed(fn ->
+        user = insert(:user, email: email, name: "Before")
+        {user, insert(:profile, user: user, username: "original-host", full_name: "Before")}
+      end)
+
+    declaration = %{
+      "account" => %{"name" => "From inventory"},
+      "profile" => %{"username" => "next-host", "full_name" => "New name"}
+    }
+
+    plan = prepare(ctx.project, email, declaration)
+    RateLimiterTestHelpers.exhaust_limit!(:username_change, "user:#{user.id}")
+
+    result = unboxed(fn -> apply_plan(plan) end)
+    assert account_outcome(result) == :blocked
+    assert profile_outcome(result) == {:failed, :username_rate_limited}
+
+    unboxed(fn ->
+      assert Repo.reload!(user).name == user.name
+      assert %{username: "original-host", full_name: "Before"} = Repo.reload!(profile)
+      refute Repo.get_by(ClaimSchema, email: email)
     end)
   end
 

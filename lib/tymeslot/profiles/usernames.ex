@@ -113,7 +113,41 @@ defmodule Tymeslot.Profiles.Usernames do
 
   @doc "See `Tymeslot.Profiles.change_username/2`."
   @spec change(ProfileSchema.t(), username) :: {:ok, ProfileSchema.t()} | {:error, term()}
-  def change(%ProfileSchema{} = profile, username), do: write(profile, username, :rate_limited)
+  def change(%ProfileSchema{} = profile, username) do
+    case change_with_reason(profile, username) do
+      {:error, :rate_limited} ->
+        {:error,
+         dgettext(
+           "dashboard_profile",
+           "Too many username change attempts. Please try again later."
+         )}
+
+      result ->
+        result
+    end
+  end
+
+  @doc """
+  Uses the native username write path and returns `:rate_limited` as the
+  error reason when the user has spent their change allowance.
+  """
+  @spec change_with_reason(ProfileSchema.t(), username) ::
+          {:ok, ProfileSchema.t()} | {:error, term()}
+  def change_with_reason(%ProfileSchema{} = profile, username),
+    do: write(profile, username, :rate_limited)
+
+  @doc """
+  Checks an existing user's username-change allowance without charging it.
+  The write still enforces the limit because other callers can use it in
+  the meantime.
+  """
+  @spec change_quota_available?(user_id) :: boolean()
+  def change_quota_available?(user_id) when is_integer(user_id) and user_id > 0 do
+    match?(
+      remaining when is_integer(remaining) and remaining > 0,
+      RateLimiter.remaining(:username_change, rate_limit_key(user_id))
+    )
+  end
 
   @doc "See `Tymeslot.Profiles.ensure_default_username/1`."
   @spec ensure_default(ProfileSchema.t()) :: {:ok, ProfileSchema.t()} | {:error, term()}
@@ -164,11 +198,7 @@ defmodule Tymeslot.Profiles.Usernames do
         {:ok, stored}
 
       {:error, :rate_limited, _message} ->
-        {:error,
-         dgettext(
-           "dashboard_profile",
-           "Too many username change attempts. Please try again later."
-         )}
+        {:error, :rate_limited}
 
       {:error, reason} ->
         {:error, reason}
@@ -208,7 +238,9 @@ defmodule Tymeslot.Profiles.Usernames do
   defp rate_limit(_profile, :granted), do: :ok
 
   defp rate_limit(profile, :rate_limited),
-    do: RateLimiter.check(:username_change, "user:" <> Integer.to_string(profile.user_id))
+    do: RateLimiter.check(:username_change, rate_limit_key(profile.user_id))
+
+  defp rate_limit_key(user_id), do: "user:" <> Integer.to_string(user_id)
 
   defp generate_random_username(base, 0), do: "#{base}_#{random_suffix()}"
 

@@ -40,7 +40,7 @@ ASSETS = ROOT / "test/support/fixtures/media"
 LOGO = (ASSETS / "gps.png").read_bytes()
 OTHER_LOGO = (ASSETS / "gps_portrait.jpg").read_bytes()
 CODES = set("""
-    invalid_manifest account_claim_conflict username_conflict initial_hash_required
+    invalid_manifest account_claim_conflict username_conflict username_rate_limited initial_hash_required
     unsupported_theme_option invalid_logo smtp_feature_disabled smtp_test_failed
     calendar_conflict calendar_test_failed dependency_failed concurrent_change outcome_unknown
 """.split())
@@ -562,12 +562,40 @@ def local_refusals(release: Release) -> None:
     require(release.observe() == before, "handled refusals performed work")
 
 
+def username_quota_refusal(release: Release) -> None:
+    """Reject the entire manifest when one owner's username quota is exhausted."""
+    owner = "inherit@example.net"
+    other = "quota-blocked@example.net"
+    user_id = int(release.sql("SELECT id FROM users WHERE email = 'inherit@example.net'"))
+    result = release.rpc(f"""
+      alias Tymeslot.Security.RateLimiter
+      key = "user:{user_id}"
+      for _ <- List.duplicate(:attempt, RateLimiter.remaining(:username_change, key)) do
+        :ok = RateLimiter.check(:username_change, key)
+      end
+      0 = RateLimiter.remaining(:username_change, key)
+    """)
+    require(result.returncode == 0, "could not spend the fixture's username quota")
+
+    item = manifest(owner, {"profile": {"username": "unused-booking-link"}})
+    item["accounts"][other] = account("quota-blocked-host")
+    before = release.observe()
+    for mode in ("check", "apply"):
+        report = release.apply(item, mode, "refused")
+        expect_error(report, "profile", "username_rate_limited", owner)
+        require(resource(report, "account", other)["status"] == "blocked",
+                "exhausted username quota did not block the rest of the manifest")
+        release.apply(manifest(owner, {"profile": {"username": "studio-inherit"}}), mode, "unchanged")
+        require(release.observe() == before, "username quota scenarios performed work")
+
+
 def claims_race(release: Release) -> None:
     """Require only one project to acquire the account under parallel RPC clients."""
     email = "race@example.net"
     projects = ("race-one", "race-two")
-    first = manifest(email, account("claim-racer"), projects[0])
-    second = manifest(email, account("claim-racer"), projects[1])
+    # Different usernames isolate the claim race from username availability.
+    first = manifest(email, account("claim-racer-one"), projects[0])
+    second = manifest(email, account("claim-racer-two"), projects[1])
     with release.stage(first) as path_a, release.stage(second) as path_b, ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda p: release.provision(p, "apply"), (path_a, path_b)))
     outcomes = [decision(result.returncode, result.stdout, project, "apply")
@@ -815,7 +843,8 @@ def main() -> None:
     release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")))
     install_write_probe(release)
     caller_fixtures()
-    steps = (creation_and_noop, preserve_native_state, local_refusals, claims_race, partial_retry,
+    steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
+             claims_race, partial_retry,
              smtp_failure_and_policy, concurrent_edit, interrupt_rpc_client, browser_and_brand_isolation,
              preserve_deleted_meeting, logs_and_payloads)
     for step in steps:

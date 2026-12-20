@@ -4,8 +4,8 @@ defmodule Tymeslot.Provisioning.Identity do
   """
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Profiles
-  alias Tymeslot.Profiles.ProfileSchema
-  alias Tymeslot.Provisioning.{ClaimQueries, ClaimSchema, PreflightQueries, Profile}
+  alias Tymeslot.Profiles.Usernames
+  alias Tymeslot.Provisioning.{ClaimQueries, ClaimSchema, PreflightQueries, Profile, Report}
   alias Tymeslot.Security.Password
 
   @doc "Allows a new claim or an existing claim for the same project, address and user."
@@ -65,27 +65,37 @@ defmodule Tymeslot.Provisioning.Identity do
     end
   end
 
-  @doc "Checks the native booking profile fields and published username namespace."
-  @spec profile(ProfileSchema.t() | nil, map(), map()) :: :ok | {:error, atom()}
-  def profile(stored, attrs, username_counts) do
-    profile = stored || %ProfileSchema{}
-
-    with :ok <- username(profile, attrs["username"], username_counts) do
-      Profile.validate_fields(stored, attrs)
+  @doc """
+  Checks the native profile fields, username availability and the owner's
+  current username-change allowance without using an attempt.
+  """
+  @spec profile(UserSchema.t() | nil, map(), map()) :: :ok | {:error, Report.error_code()}
+  def profile(user, attrs, username_counts) do
+    with :ok <- username(user, attrs["username"], username_counts) do
+      Profile.validate_fields(user && user.profile, attrs)
     end
   end
 
-  defp username(_profile, nil, _counts), do: :ok
+  defp username(_user, nil, _counts), do: :ok
 
-  defp username(profile, candidate, counts) do
+  defp username(user, candidate, counts) do
     if counts[String.downcase(String.trim(candidate))] > 1 do
       {:error, :username_conflict}
     else
-      case Profiles.username_status(profile, candidate) do
-        status when status in [:unchanged, :ok] -> :ok
+      case Profiles.username_status(user && user.profile, candidate) do
+        :unchanged -> :ok
+        :ok -> check_username_quota(user)
         :taken -> {:error, :username_conflict}
         _invalid -> {:error, :invalid_manifest}
       end
     end
+  end
+
+  defp check_username_quota(nil), do: :ok
+
+  defp check_username_quota(%UserSchema{id: user_id}) do
+    if Usernames.change_quota_available?(user_id),
+      do: :ok,
+      else: {:error, :username_rate_limited}
   end
 end
