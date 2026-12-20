@@ -35,7 +35,20 @@ defmodule Tymeslot.Auth.UserQueries do
   """
   @spec get_user_for_update(integer()) :: {:ok, UserSchema.t()} | {:error, :not_found}
   def get_user_for_update(id) do
-    case Repo.one(from(u in UserSchema, where: u.id == ^id, lock: "FOR UPDATE")) do
+    get_locked_user(lock(from(u in UserSchema, where: u.id == ^id), "FOR UPDATE"))
+  end
+
+  @doc """
+  Locks the user against concurrent edits while allowing foreign-key checks.
+  Call inside a transaction when updating the user's associated records.
+  """
+  @spec get_user_for_no_key_update(integer()) :: {:ok, UserSchema.t()} | {:error, :not_found}
+  def get_user_for_no_key_update(id) do
+    get_locked_user(lock(from(u in UserSchema, where: u.id == ^id), "FOR NO KEY UPDATE"))
+  end
+
+  defp get_locked_user(query) do
+    case Repo.one(query) do
       nil -> {:error, :not_found}
       user -> {:ok, user}
     end
@@ -145,6 +158,25 @@ defmodule Tymeslot.Auth.UserQueries do
     %UserSchema{}
     |> UserSchema.invitation_changeset(attrs)
     |> Repo.insert()
+  end
+
+  @doc "Inserts a verified, non-admin account for trusted operator provisioning."
+  @spec create_provisioned_user(String.t(), map()) ::
+          {:ok, UserSchema.t()} | {:error, Changeset.t()}
+  def create_provisioned_user(email, attrs) do
+    email
+    |> UserSchema.provisioning_create_changeset(attrs, DateTime.utc_now(:second))
+    |> Repo.insert(log: false)
+  end
+
+  @doc "Persists supplied provisioning name and locale fields when they differ."
+  @spec update_provisioned_user(UserSchema.t(), map()) ::
+          {:ok, UserSchema.t()} | {:error, Changeset.t()}
+  def update_provisioned_user(%UserSchema{} = user, attrs) do
+    case UserSchema.provisioning_settings_changeset(user, attrs) do
+      %Changeset{valid?: true, changes: changes} when map_size(changes) == 0 -> {:ok, user}
+      changeset -> Repo.update(changeset, log: false)
+    end
   end
 
   @doc """

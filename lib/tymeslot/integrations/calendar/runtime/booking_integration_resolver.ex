@@ -14,11 +14,9 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
      integration with a booking calendar is used.
   4. Finally, any integration is used.
 
-  Every tier applies the same test, `booking_target?/1`: the integration is
-  active, its credentials have not been refused (`needs_reauth`), and its
-  provider accepts writes. Read-only integrations (a subscribed feed) can
-  block availability but can never receive a booking, so resolving one would
-  hand the booking flow an integration that builds no client; see
+  A fallback target must be active, have credentials that have not been
+  refused (`needs_reauth`), and have a writable calendar. Read-only
+  integrations can block availability; see
   `Tymeslot.Integrations.Calendar.BookingEligibility`. A flagged integration
   stays active so the dashboard, the health probe and the token refresh sweep
   keep seeing it, but every write against it fails, retries, and alerts the
@@ -115,9 +113,16 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver do
   # instead, on the meeting type card and in the editor, via
   # `Tymeslot.MeetingTypes.target_calendar_status/1`.
   defp stored_target(integration_id, user_id, calendar_id) do
-    case explicit_target(integration_id, user_id) do
-      nil -> nil
-      integration -> booking_into(integration, calendar_id)
+    case IntegrationLookup.fetch_integration_for_user(integration_id, user_id) do
+      {:ok, %{is_active: true, needs_reauth: false} = integration} when is_binary(calendar_id) ->
+        if BookingEligibility.accepts_booking_writes?(integration.provider),
+          do: booking_into(integration, calendar_id)
+
+      {:ok, integration} ->
+        if booking_target?(integration), do: booking_into(integration, calendar_id)
+
+      {:error, :not_found} ->
+        nil
     end
   end
 

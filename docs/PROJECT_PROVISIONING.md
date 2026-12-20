@@ -1,0 +1,104 @@
+# Project provisioning RPC v1
+
+A trusted operator can reconcile accounts for one hosting project on a running Tymeslot installation. Use an image or packaged release built from a revision that includes `Tymeslot.Release.provision_users_file/2` and all project provisioning migrations. Pin the tested release revision or image digest when wiring deployment automation. The report's `schema_version` identifies the wire contract independently of the release version.
+
+## Stage and invoke
+
+1. Make a separate directory for each invocation, with mode `0700`. Put the UTF-8 manifest in a regular file with mode `0600`. The release OS user must be able to read it. The manifest limit is 1 MiB.
+2. Stage logo files under the same directory. Use paths relative to the manifest's directory and supply the SHA-256 digest of the original file bytes as 64 hex digits. The run directory and files under it must be free of symlinks. Tymeslot rejects absolute logo paths, traversal, digest mismatches, and images outside its native upload limits.
+3. Pass only the absolute manifest path and an explicit boolean `check`. Run the following commands as the release user inside the running release. In Docker, use `docker exec -u app tymeslot` before `bin/tymeslot`. Omit `-t` so stdout and stderr stay separate. Use `rpc` so the work runs on the live node.
+
+   ```sh
+   bin/tymeslot rpc 'Tymeslot.Release.provision_users_file("/app/data/provision/check-01/manifest.json", check: true)'
+   bin/tymeslot rpc 'Tymeslot.Release.provision_users_file("/app/data/provision/apply-01/manifest.json", check: false)'
+   ```
+
+4. Capture process status, stdout, and stderr separately. Keep the staging directory intact until the remote invocation has finished, including after any client disconnect. Remove it once the run has settled, including after a refusal. Keep manifests, hashes, credentials, and raw command diagnostics out of deployment logs, diffs, and artifacts.
+
+Check mode validates the whole manifest and predicts changes without persistent writes, asset uploads, outbound provider requests, or jobs. External verification is deferred. Apply repeats preflight before doing any work, then reconciles each account and its declared resources independently. Apply can commit some changes before reporting a failure. A matching reapply skips provider tests, uploads, writes, and jobs.
+
+## Manifest
+
+This example uses placeholders for credentials and a source file digest. The operator's staging process supplies the actual values.
+
+```json
+{
+  "schema_version": 1,
+  "project_id": "studio",
+  "branding": {
+    "logo": {
+      "file": "assets/logo.png",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "theme": {"name": "paper", "settings": {"color_scheme": "paper_ocean"}}
+  },
+  "accounts": {
+    "bookings@example.com": {
+      "account": {"name": "Studio", "locale": "en", "password_hash": "<creation-only bcrypt hash>"},
+      "profile": {
+        "username": "studio",
+        "full_name": "Studio Bookings",
+        "timezone": "Europe/Madrid",
+        "content_locale": "en",
+        "allowed_embed_domains": ["studio.example.com"]
+      },
+      "smtp": {
+        "host": "smtp.example.com",
+        "security": "starttls",
+        "username": "bookings@example.com",
+        "password": "<SMTP password>",
+        "from_address": "bookings@example.com",
+        "from_name": "Studio Bookings",
+        "enabled": true
+      },
+      "calendars": {
+        "work": {
+          "provider": "caldav",
+          "name": "Studio Calendar",
+          "base_url": "https://dav.example.com",
+          "username": "bookings@example.com",
+          "password": "<CalDAV app password>",
+          "calendar_paths": ["/calendars/studio/work/"],
+          "enabled": true
+        }
+      }
+    }
+  }
+}
+```
+
+The project ID matches `^[a-z][a-z0-9-]{0,19}$`. `accounts` is a nonempty object keyed by email, trimmed and lowercased for lookup. Duplicate JSON keys, duplicate normalized addresses, unknown fields, `null`, and values of the wrong type are rejected. Omitted resources and fields are left alone, subject to the creation defaults below.
+
+| Resource | What apply does |
+| --- | --- |
+| Account and profile | A new account requires a canonical 60-character `$2a$` or `$2b$` bcrypt hash with a two-digit cost from `04` through `31`. Tymeslot stores it as supplied and creates a verified ordinary user, including on an empty installation. The existing account keeps its password, authentication methods, verification and roles. Apply claims a named account for the project by email and native user ID. Another project's claim or a stale binding is a conflict. Profile creation seeds the native 30-minute Intro call once. Later meeting-type edits and deletions are preserved. |
+| Booking brand and embeds | Top-level branding applies to each account's profile booking page. An account's optional `branding` uses the same shape. An account logo replaces the inherited logo. With the same theme, account settings override project settings by key. A different theme uses its own settings and any account overrides. A logo needs a compatible theme, such as Paper. Bookings use the deployment's shared hostname. `allowed_embed_domains` is the complete allowlist, and `[]` disables embedding. |
+| Custom SMTP | For changes that test or activate a sender, enable the instance setting through `CUSTOM_SENDER_ENABLED=true` or the admin UI and grant the owner access if a feature checker is configured. A changed candidate is tested only against the verified owner's address. `starttls` uses port 587 and `implicit_tls` uses port 465. On the same host and port, omitted credentials retain their stored values. Supply both credentials for a new host or port. An omitted `enabled` preserves activation on updates and defaults to `false` on creation. `{"enabled": false}` alone pauses the sender and keeps its settings. Owner change notices follow the native lifecycle. [Custom sender settings](CUSTOM_SENDER.md) |
+| CalDAV | Each managed key is an account-scoped lowercase slug of up to 255 bytes. New integrations require `provider: "caldav"`, a name, an explicit HTTPS URL, a username, and a password. They default to active. With no declared paths, a new integration selects the discovered collections. On update, an omitted list preserves selection. A supplied list selects exactly those collections and must retain any calendar already used as a booking target. Native CalDAV setup requires at least one selected collection. Read-only calendars can block time. A UI-created integration using the same account causes a conflict, including when paused. Before changing an existing integration's endpoint or username, pause it in a separate apply and wait for owner activity to settle. Use a fresh key when the old integration has existing booking references, queued writes, or a running sync. Password rotation on the same account uses the usual connection and discovery checks. |
+
+## Interpret the result
+
+With a valid mode, a completed invocation writes exactly one UTF-8 JSON object and one terminating newline to stdout. This includes handled failures, which exit zero with `ok: false`. Missing or nonboolean `check` is rejected before provisioning, without a report.
+
+Every report supplies `schema_version`, `project_id`, `mode`, `ok`, `changed`, `changes_may_have_occurred`, `accounts`, and `errors`. `mode` is `"check"` or `"apply"`. `accounts` maps normalized emails to `booking.page_published` and `resources`. Resource names are `account`, `profile`, `branding`, `smtp` and `calendars.<key>`. Statuses are `unchanged`, `would_create`, `would_update`, `created`, `updated`, `failed`, and `blocked`. Check results may add `"verification": "deferred"` to a prediction that needs a live provider. `booking.page_published` reflects the stored publication stamp and is nullable for a prospective account. A published link can still have no bookable slots.
+
+Failed and blocked resources have matching entries in `errors` containing only `account`, `resource`, and `code`. A manifest-level failure uses `account: null`, `resource: "manifest"`, and `accounts: {}`. The report uses `project_id: null` if it cannot identify the project safely. Where apply committed part of a resource before a later step failed, the resource status is `failed` and the top-level `changed` includes the known commit.
+
+Codes include `invalid_manifest`, `account_claim_conflict`, `username_conflict`, `initial_hash_required`, `unsupported_theme_option`, `invalid_logo`, `smtp_feature_disabled`, `smtp_test_failed`, `calendar_conflict`, `calendar_test_failed`, `dependency_failed`, `concurrent_change`, and `outcome_unknown`.
+
+Require exit zero, one framed report, the expected version, project and mode, and well-typed fields with consistent outcomes before interpreting the flags.
+
+| Process and report | Caller action |
+| --- | --- |
+| Matching apply with `ok: true`, `changed: false`, and uncertainty false | Succeed with no change. |
+| Matching report with `ok: true`, `changed: true`, and uncertainty false | Report predicted changes in check mode or committed changes in apply mode. |
+| Matching apply with `ok: false`, `changed: true`, and uncertainty false | Fail the run as a known partial apply. Keep the sanitized results, correct the failed input, and rerun. |
+| Matching report with `ok: false`, `changed: false`, and uncertainty false | Fail the run and surface the machine code. |
+| Matching apply with `ok: false` and `changes_may_have_occurred: true` | Fail the run and preserve known commits. Inspect the uncertain resource before retrying. An SMTP test may have arrived when the relay's final acknowledgement was lost. |
+| Nonzero exit, timeout, lost connection, missing or malformed stdout, multiple JSON objects, or mismatched version, project, or mode | Fail the run with an unknown invocation outcome. Wait for any remote work to settle and inspect state before retrying. A null project ID cannot confirm completion for an expected project. |
+
+## Before wiring hosting automation
+
+- Run the repository's migration and verification suites and the [packaged RPC gate](../scripts/provisioning_rpc/run.sh) against the release revision to be deployed. From the repository root, install the pinned browser tooling with `(cd assets && npm ci && npx playwright install chromium)` and run `RPC_BROWSER=1 scripts/provisioning_rpc/run.sh` to include the booking popup checks. The gate uses Docker, Bash, Python 3.10 or later, OpenSSL, and curl.
+- Validate caller fixtures for check mode, create, converged apply, handled refusal, known partial apply, and unknown outcome. Confirm that caller cleanup leaves no staged inputs and retained output contains only sanitized results.
+- On the target release, verify existing login and role preservation, the first provisioned account's ordinary role, the shared-host popup from allowed and disallowed origins, and preservation of owner-managed meeting types. Confirm that repeating a successful apply leaves state and provider traffic unchanged and that a corrected partial apply retries only failed work.

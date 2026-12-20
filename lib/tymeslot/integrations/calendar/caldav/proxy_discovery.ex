@@ -34,7 +34,6 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.ProxyDiscovery do
   """
 
   alias Tymeslot.AppEnv
-  alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.Integrations.Calendar.CalDAV.{Base, Http, UrlBuilder, XmlHandler}
   alias Tymeslot.Integrations.Calendar.CalendarEntry
@@ -366,13 +365,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.ProxyDiscovery do
     )
   end
 
-  # The reason only: hrefs name the people involved and calendar names are
-  # theirs, so neither is logged. A 401 here is not read as rejected
-  # credentials: the account's own calendars were just listed with them.
+  # Only fixed categories are logged. A server may name any href, or echo
+  # credentials in the details of an error.
   defp log_skipped(step, reason) do
     Logger.info("CalDAV delegated calendars skipped",
       step: step,
-      reason: LogFormat.reason(reason)
+      reason: if(is_atom(reason), do: reason, else: :discovery_failed)
     )
   end
 end

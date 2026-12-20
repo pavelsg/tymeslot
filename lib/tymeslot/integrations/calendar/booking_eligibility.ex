@@ -8,16 +8,17 @@ defmodule Tymeslot.Integrations.Calendar.BookingEligibility do
   user with a primary calendar that fails every booking, retries, and emails
   them about it, while a writable integration sat there unused.
 
-  Every gate that selects a booking target calls this module, so the rule is
-  never re-derived and one provider cannot end up excluded from some gates and
-  not others. Adding a read-only provider is one edit in `ProviderConfig` and
-  no edits here.
+  A discovered CalDAV account needs a selected writable collection. An
+  account predating discovery retains its stored-path fallback. Eligibility
+  for new bookings and primary election is independent of historical
+  bookings, whose recorded calendar can still be addressed.
 
   Eligibility for reading busy time is a different question with a different
   answer: read-only integrations are fully eligible there, and nothing in this
   module applies to it.
   """
 
+  alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.ProviderConfig
 
   @typedoc "Any integration-shaped map or schema struct carrying a provider."
@@ -27,7 +28,13 @@ defmodule Tymeslot.Integrations.Calendar.BookingEligibility do
   Checks whether an integration can be the calendar a booking is written to.
   """
   @spec bookable?(integration()) :: boolean()
-  def bookable?(%{provider: provider}), do: not ProviderConfig.read_only?(provider)
+  def bookable?(%{provider: provider, calendar_list: [_first | _rest] = calendars}) do
+    if ProviderConfig.caldav_based?(provider),
+      do: Enum.any?(calendars, &CalendarEntry.selected_writable?/1),
+      else: accepts_booking_writes?(provider)
+  end
+
+  def bookable?(%{provider: provider}), do: accepts_booking_writes?(provider)
 
   @doc """
   Keeps only the integrations a booking can be written to, preserving order.
@@ -36,9 +43,9 @@ defmodule Tymeslot.Integrations.Calendar.BookingEligibility do
   def filter_bookable(integrations), do: Enum.filter(integrations, &bookable?/1)
 
   @doc """
-  The stored provider names `bookable?/1` refuses, for a query that must
-  leave them out.
+  Whether the provider supports booking writes at all. Use the provider's
+  capability for records that already name their booking calendar.
   """
-  @spec unbookable_providers() :: [String.t()]
-  def unbookable_providers, do: ProviderConfig.read_only_provider_strings()
+  @spec accepts_booking_writes?(atom() | String.t() | nil) :: boolean()
+  def accepts_booking_writes?(provider), do: not ProviderConfig.read_only?(provider)
 end

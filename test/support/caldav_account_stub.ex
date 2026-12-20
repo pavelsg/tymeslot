@@ -18,6 +18,9 @@ defmodule Tymeslot.Test.CalDAVAccountStub do
     * `:calendars`: the collection paths discovery finds.
     * `:read_only`: those of them discovery reports the account can only
       read, by a `current-user-privilege-set` without write.
+    * `:writable`: those with explicit read and write privileges. The
+      remaining collections omit the property, as many servers do.
+    * `:inaccessible`: those with a privilege set but no calendar access.
     * `:resources`: `%{path => [{href, ical}]}`, the event resources each
       calendar holds.
     * `:failing`: statuses by path, for a REPORT, or for discovery
@@ -32,11 +35,9 @@ defmodule Tymeslot.Test.CalDAVAccountStub do
   def answer(account, :propfind, _url, _body) do
     case get_in(account, [:failing, :discovery]) do
       nil ->
-        read_only = Map.get(account, :read_only, [])
-
         account
         |> Map.get(:calendars, [])
-        |> Enum.map(&calendar_response(&1, &1 in read_only))
+        |> Enum.map(&calendar_response(&1, privileges_for(account, &1)))
         |> multistatus()
 
       status ->
@@ -76,7 +77,7 @@ defmodule Tymeslot.Test.CalDAVAccountStub do
          """
        }}
 
-  defp calendar_response(path, read_only?),
+  defp calendar_response(path, privileges),
     do: """
     <D:response>
       <D:href>#{path}</D:href>
@@ -84,7 +85,7 @@ defmodule Tymeslot.Test.CalDAVAccountStub do
         <D:prop>
           <D:displayname>#{path}</D:displayname>
           <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
-          #{if read_only?, do: read_privileges()}
+          #{privileges}
         </D:prop>
         <D:status>HTTP/1.1 200 OK</D:status>
       </D:propstat>
@@ -105,11 +106,28 @@ defmodule Tymeslot.Test.CalDAVAccountStub do
     </D:response>
     """
 
-  defp read_privileges,
+  defp privileges_for(account, path) do
+    cond do
+      path in Map.get(account, :inaccessible, []) ->
+        privileges("<D:privilege><D:read-acl/></D:privilege>")
+
+      path in Map.get(account, :read_only, []) ->
+        privileges(
+          "<D:privilege><D:read/></D:privilege><D:privilege><C:read-free-busy/></D:privilege>"
+        )
+
+      path in Map.get(account, :writable, []) ->
+        privileges("<D:privilege><D:read/></D:privilege><D:privilege><D:write/></D:privilege>")
+
+      true ->
+        ""
+    end
+  end
+
+  defp privileges(entries),
     do: """
     <D:current-user-privilege-set>
-      <D:privilege><D:read/></D:privilege>
-      <D:privilege><C:read-free-busy/></D:privilege>
+      #{entries}
     </D:current-user-privilege-set>
     """
 end

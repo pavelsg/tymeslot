@@ -455,18 +455,14 @@ defmodule Tymeslot.Integrations.Calendar.Selection do
     do: calendar_list |> Enum.map(&CalendarEntry.normalize/1) |> Enum.filter(&blocking?/1)
 
   @doc """
-  Returns the selected entries from a `calendar_list` that are also
-  writable — the calendars available as booking/sync targets. Read-only
-  calendars can still be selected for conflict-checking visibility (see
-  `selected_calendars/1`) but can never be written to, so they are excluded
-  here.
+  Returns the selected writable entries from a `calendar_list`.
+  Read-only and free/busy collections may be selected to block time.
   """
   @spec writable_calendars([CalendarEntry.t()] | nil) :: [CalendarEntry.t()]
-  def writable_calendars(calendar_list) do
-    calendar_list
-    |> selected_calendars()
-    |> Enum.reject(& &1.read_only)
-  end
+  def writable_calendars(nil), do: []
+
+  def writable_calendars(calendar_list) when is_list(calendar_list),
+    do: Enum.filter(calendar_list, &CalendarEntry.selected_writable?/1)
 
   @doc """
   Restricts a list of integrations to those that can take a new event.
@@ -495,7 +491,8 @@ defmodule Tymeslot.Integrations.Calendar.Selection do
   # Whether `integration` can take a new event. See `writable_integrations/1`.
   @spec writable_target?(BookingEligibility.integration()) :: boolean()
   defp writable_target?(integration) do
-    BookingEligibility.bookable?(integration) and has_writable_calendar?(integration)
+    BookingEligibility.accepts_booking_writes?(integration.provider) and
+      has_writable_calendar?(integration)
   end
 
   defp has_writable_calendar?(%{calendar_list: list}) when is_list(list) and list != [],

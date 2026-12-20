@@ -51,12 +51,13 @@ defmodule Tymeslot.Integrations.Calendar.SelectionFiltersTest do
   # =====================================
 
   describe "writable_calendars/1" do
-    test "excludes selected entries that are read-only" do
+    test "excludes selected entries that are read-only or free/busy only" do
       list =
         Enum.map(
           [
             %{id: "a", selected: true, read_only: false},
-            %{id: "b", selected: true, read_only: true}
+            %{id: "b", selected: true, read_only: true},
+            %{id: "c", selected: true, free_busy_only: true}
           ],
           &CalendarEntry.normalize/1
         )
@@ -205,6 +206,19 @@ defmodule Tymeslot.Integrations.Calendar.SelectionFiltersTest do
         integration = %{id: 1, calendar_list: list, calendar_paths: ["/cal/a/"]}
         assert AvailabilityView.of(integration) == integration
       end
+    end
+
+    test "reads selected read-only CalDAV collections for availability" do
+      shared = %CalendarEntry{id: "/dav/shared/", selected: true, read_only: true}
+
+      integration = %{
+        id: 1,
+        provider: "caldav",
+        calendar_list: [shared],
+        calendar_paths: ["/dav/shared/"]
+      }
+
+      assert %{calendar_list: [^shared]} = AvailabilityView.of(integration)
     end
   end
 

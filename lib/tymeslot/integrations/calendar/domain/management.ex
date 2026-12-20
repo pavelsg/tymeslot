@@ -17,6 +17,7 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   alias Tymeslot.Integrations.Calendar.Discovery
   alias Tymeslot.Integrations.Calendar.IntegrationLookup
   alias Tymeslot.Integrations.Calendar.IntegrationWrites
+  alias Tymeslot.Integrations.Calendar.ManagedAccount
   alias Tymeslot.Integrations.Calendar.Preferences
   alias Tymeslot.Integrations.Calendar.PrimaryElection
   alias Tymeslot.Integrations.Calendar.ProviderConfig
@@ -85,7 +86,11 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   """
   @spec create_calendar_integration(integration_attrs()) ::
           {:ok, CalendarIntegrationSchema.t()}
-          | {:error, Ecto.Changeset.t() | %{discovery: String.t()} | AccountTotals.refusal()}
+          | {:error,
+             Ecto.Changeset.t()
+             | %{discovery: String.t()}
+             | AccountTotals.refusal()
+             | :duplicate_integration}
   def create_calendar_integration(attrs) do
     with {:ok, discovered_attrs} <- Discovery.maybe_discover_calendars(attrs),
          {:ok, integration} <- insert_integration(discovered_attrs),
@@ -112,10 +117,11 @@ defmodule Tymeslot.Integrations.Calendar.Management do
   """
   @spec insert_integration(%{required(:user_id) => user_id(), optional(atom()) => term()}) ::
           {:ok, CalendarIntegrationSchema.t()}
-          | {:error, Ecto.Changeset.t() | AccountTotals.refusal()}
+          | {:error, Ecto.Changeset.t() | AccountTotals.refusal() | :duplicate_integration}
   def insert_integration(%{user_id: user_id} = attrs) do
     PrimaryElection.under_lock(user_id, fn ->
       with :ok <- AccountTotals.check(:calendar_integrations, user_id),
+           :ok <- ManagedAccount.allow_creation(attrs),
            {:ok, integration} <- CalendarIntegrationQueries.create(attrs) do
         PrimaryElection.adopt_if_vacant(integration)
         integration

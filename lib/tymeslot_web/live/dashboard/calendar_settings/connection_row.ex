@@ -361,7 +361,9 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConnectionRow do
         read_only_target_segment(integration)
 
       :none ->
-        if BookingEligibility.bookable?(integration), do: nil, else: feed_segment(integration)
+        if BookingEligibility.accepts_booking_writes?(integration.provider),
+          do: nil,
+          else: feed_segment(integration)
     end
   end
 
@@ -374,7 +376,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ConnectionRow do
   # bookings are now failing; saying it about a feed would report a breakage
   # where nothing has changed and nothing is wrong.
   defp read_only_target_segment(integration) do
-    if BookingEligibility.bookable?(integration) do
+    if BookingEligibility.accepts_booking_writes?(integration.provider) do
       dgettext("dashboard_calendar_settings", "booking target can no longer accept bookings")
     else
       feed_segment(integration)

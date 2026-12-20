@@ -26,13 +26,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.EmailSending.FormInput do
   """
   @spec attributes(term()) :: map()
   def attributes(params) when is_map(params) do
-    attrs = Map.take(params, @fields)
-
-    case attrs["security"] do
-      "implicit_tls" -> Map.put(attrs, "port", "465")
-      "starttls" -> Map.put(attrs, "port", "587")
-      _invalid -> attrs
-    end
+    params |> Map.take(@fields) |> Settings.with_security_port()
   end
 
   def attributes(_params), do: %{}

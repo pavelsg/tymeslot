@@ -1,0 +1,796 @@
+#!/usr/bin/env python3
+"""Exercise the v1 provisioning contract through a running packaged release."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[2]
+OWNER = "owner@example.net"
+USERNAME = "studio-owner"
+ALLOWED = "allowed.example.net"
+PROJECT = "studio"
+# Synthetic fixture bcrypt hashes, generated at cost 10 for the passwords below.
+LOGIN = "provision-rpc-login-fixture"
+HASH = "$2b$10$pwbvQp2o8h1.9.VjPlnqE.1kEsgXN2CrkMCNWwuOtvE68UBTdDShq"
+OTHER_HASH = "$2b$10$2bSywTe3iCQiVlb93RIcfuLDQsa3MhvpqypOlqpr/AHQc1e6nyTmu"
+SMTP_LOGIN = "provision-rpc-smtp-user"
+SMTP_PASSWORD = "provision-rpc-smtp-secret"
+DAV_LOGIN = "provision-rpc-dav-user"
+DAV_PASSWORD = "provision-rpc-dav-secret"
+BAD_DAV_PASSWORD = "provision-rpc-bad-dav-secret"
+PROVIDER_BODY = "provision-rpc-provider-body-canary"
+WORK = "/calendars/owner/work/"
+BUSY = "/calendars/owner/busy/"
+ASSETS = ROOT / "test/support/fixtures/media"
+LOGO = (ASSETS / "gps.png").read_bytes()
+OTHER_LOGO = (ASSETS / "gps_portrait.jpg").read_bytes()
+CODES = set("""
+    invalid_manifest account_claim_conflict username_conflict initial_hash_required
+    unsupported_theme_option invalid_logo smtp_feature_disabled smtp_test_failed
+    calendar_conflict calendar_test_failed dependency_failed concurrent_change outcome_unknown
+""".split())
+
+
+class Failure(Exception):
+    """A failed invariant with a sanitized description safe for CI output."""
+
+
+def require(condition: Any, reason: str) -> None:
+    """Raise a sanitized failure without rendering received values."""
+    if not condition:
+        raise Failure(reason)
+
+
+def run(args: list[str], data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    """Capture each stream independently and bound fixture tool execution."""
+    return subprocess.run(args, input=data, capture_output=True, timeout=90, check=False)
+
+
+def command(args: list[str], reason: str, data: bytes | None = None) -> bytes:
+    """Return a successful fixture command's output and sanitize errors."""
+    outcome = run(args, data)
+    require(outcome.returncode == 0, reason)
+    return outcome.stdout
+
+
+def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate fields when parsing a report."""
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate field in report")
+    return obj
+
+
+def parse_report(stdout: bytes) -> dict[str, Any]:
+    """Decode one complete JSON object followed by exactly one LF."""
+    require(stdout.startswith(b"{") and stdout.endswith(b"}\n"), "report framing differs")
+    require(stdout.count(b"\n") == 1, "report has more than one line")
+    result = json.loads(stdout.decode("utf-8"), object_pairs_hook=unique_fields)
+    require(isinstance(result, dict), "report is not an object")
+    return result
+
+
+def decision(exit_status: int, stdout: bytes, project: str, mode: str) -> str:
+    """Classify a completed client invocation using the v1 decision table."""
+    if exit_status != 0:
+        return "unknown"
+    try:
+        result = parse_report(stdout)
+        validate_report(result, project, mode)
+    except (Failure, UnicodeError, ValueError, TypeError, KeyError):
+        return "unknown"
+    if result["changes_may_have_occurred"]:
+        return "uncertain"
+    if not result["ok"]:
+        return "partial" if result["changed"] else "refused"
+    return "changed" if result["changed"] else "unchanged"
+
+
+def validate_report(result: dict[str, Any], project: str, mode: str) -> None:
+    """Check correlation, status vocabulary, and agreement of report fields."""
+    require(type(result["schema_version"]) is int and result["schema_version"] == 1, "wrong schema version")
+    require(result["project_id"] == project and result["mode"] == mode, "report correlation failed")
+    flags = (result["ok"], result["changed"], result["changes_may_have_occurred"])
+    require(all(type(flag) is bool for flag in flags), "invalid report flag")
+    accounts, errors = result["accounts"], result["errors"]
+    require(isinstance(accounts, dict) and isinstance(errors, list), "invalid accounts or errors")
+    successes = {"would_create", "would_update"} if mode == "check" else {"created", "updated"}
+    failures = {}
+    changed = False
+    for email, entry in accounts.items():
+        require(email == email.strip().lower() and "@" in email, "invalid report account")
+        published = entry["booking"]["page_published"]
+        require(type(published) is bool or published is None, "invalid publication status")
+        require({"account", "profile"} <= entry["resources"].keys(), "missing required account resources")
+        for name, resource in entry["resources"].items():
+            require(valid_resource(name), "invalid resource name")
+            status = resource["status"]
+            require(status in successes | {"failed", "blocked", "unchanged"}, "unsupported status")
+            if "verification" in resource:
+                require(mode == "check" and status in successes and resource["verification"] == "deferred",
+                        "invalid verification state")
+            if status in {"failed", "blocked"}:
+                failures[(email, name)] = status
+            changed |= status in successes
+    reported = set()
+    error_codes = set()
+    for error in errors:
+        code, key = error["code"], (error["account"], error["resource"])
+        require(code in CODES, "unexpected error code")
+        error_codes.add(code)
+        if key == (None, "manifest"):
+            require(not accounts and len(errors) == 1, "malformed manifest refusal")
+        else:
+            require(key in failures, "error has no corresponding failed or blocked resource")
+            if failures[key] == "blocked":
+                require(code == "dependency_failed", "incorrect blocked code")
+            reported.add(key)
+    require(reported == set(failures), "resource failure is missing an error")
+    require(result["ok"] == (not errors) and bool(accounts or errors), "inconsistent report success")
+    require(result["changes_may_have_occurred"] == (mode == "apply" and "outcome_unknown" in error_codes),
+            "inconsistent uncertainty flag")
+    require((mode == "apply" or "outcome_unknown" not in error_codes), "check cannot be uncertain")
+    if changed or not failures or mode == "check":
+        require(result["changed"] == changed, "inconsistent changed flag")
+
+
+def valid_resource(name: str) -> bool:
+    """Check a v1 resource key without interpreting arbitrary report data."""
+    return name in {"account", "profile", "branding", "smtp"} or bool(
+        re.fullmatch(r"calendars\.[a-z0-9]+(?:-[a-z0-9]+)*", name)
+    )
+
+
+def redacted(*chunks: bytes) -> None:
+    """Check streams and snapshots for synthetic inputs and common encodings."""
+    for secret in (HASH, OTHER_HASH, LOGIN, SMTP_PASSWORD, SMTP_LOGIN, DAV_PASSWORD, BAD_DAV_PASSWORD,
+                   f"{DAV_LOGIN}:{DAV_PASSWORD}", f"{DAV_LOGIN}:{BAD_DAV_PASSWORD}",
+                   f"{SMTP_LOGIN}:{SMTP_PASSWORD}", f"\0{SMTP_LOGIN}\0{SMTP_PASSWORD}", PROVIDER_BODY):
+        raw = secret.encode()
+        for encoded in (raw, base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
+            require(all(encoded not in output for output in chunks), "fixture secret escaped redaction")
+
+
+@dataclass(frozen=True)
+class Release:
+    """Names and helper commands for the private Docker round trip."""
+
+    app: str
+    db: str
+    fixture: str
+    base_url: str
+
+    def app_exec(self, *args: str, stdin: bool = False) -> list[str]:
+        """Address the release container as its unprivileged application user."""
+        return ["docker", "exec", *(["-i"] if stdin else []), "--user", "app", self.app, *args]
+
+    def rpc_cmd(self, script: str, verb: str = "rpc") -> list[str]:
+        """Invoke the packaged release CLI without a TTY."""
+        return self.app_exec("bin/tymeslot", verb, script)
+
+    def rpc(self, script: str, verb: str = "rpc") -> subprocess.CompletedProcess[bytes]:
+        """Run a release term and check both captured streams for secret leakage."""
+        result = run(self.rpc_cmd(script, verb))
+        redacted(result.stdout, result.stderr)
+        return result
+
+    def sql(self, sql: str) -> bytes:
+        """Query the disposable database with fixture SQL only."""
+        return command(["docker", "exec", "-i", self.db, "psql", "-U", "tymeslot", "-d", "tymeslot",
+                        "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], "fixture SQL failed", sql.encode())
+
+    def stats(self, **control: str) -> dict[str, Any]:
+        """Read fixture counters or change its response policy over loopback."""
+        script = """
+import sys, urllib.request
+url = 'http://127.0.0.1:8080/'
+if len(sys.argv) > 1:
+    request = urllib.request.Request(url + 'control', data=sys.argv[1].encode(),
+                                     headers={'Content-Type': 'application/json'})
+    urllib.request.urlopen(request, timeout=5).close()
+with urllib.request.urlopen(url + 'stats', timeout=5) as response:
+    sys.stdout.buffer.write(response.read())
+"""
+        args = ["docker", "exec", self.fixture, "python3", "-c", script]
+        if control:
+            args.append(json.dumps(control))
+        return json.loads(command(args, "fixture status or control failed"))
+
+    @contextmanager
+    def stage(self, declaration: dict[str, Any] | bytes,
+              assets: dict[str, bytes] | None = None) -> Iterator[str]:
+        """Stage a private manifest/assets on the release and remove on exit."""
+        directory = "/run/tymeslot/provision/" + uuid.uuid4().hex
+        manifest = directory + "/manifest.json"
+        command(self.app_exec("mkdir", "-m", "0700", directory), "failed to mkdir staging")
+        try:
+            files = {"manifest.json": declaration if isinstance(declaration, bytes) else json.dumps(declaration).encode()}
+            files.update(assets or {})
+            for name, payload in files.items():
+                command(self.app_exec("sh", "-c", 'umask 077; cat > "$1"', "sh", f"{directory}/{name}", stdin=True),
+                        "failed to write staged input", payload)
+            yield manifest
+        finally:
+            command(self.app_exec("rm", "-rf", directory), "failed to remove private stage")
+
+    def provision(self, manifest: str, mode: str) -> subprocess.CompletedProcess[bytes]:
+        """Pass only the private file path and boolean mode to the actual RPC."""
+        return self.rpc(provision_expr(manifest, mode))
+
+    def apply(self, declaration: dict[str, Any], mode: str = "apply", expected: str = "changed",
+              assets: dict[str, bytes] | None = None) -> dict[str, Any]:
+        """Stage one invocation and assert its expected caller decision."""
+        with self.stage(declaration, assets) as path:
+            result = self.provision(path, mode)
+        status = decision(result.returncode, result.stdout, declaration["project_id"], mode)
+        require(status == expected, f"packaged {mode} expected {expected}, got {status} "
+                f"(exit {result.returncode}, {report_diagnostics(result.stdout, declaration['project_id'], mode)})")
+        return parse_report(result.stdout)
+
+    def observe(self) -> tuple[bytes, dict[str, Any], bytes]:
+        """Snapshot committed DML count, provider calls, and all uploaded bytes."""
+        writes = self.sql("SELECT count(*) FROM rpc_fixture_writes")
+        files = command(self.app_exec("sh", "-c", "find /app/data/uploads -type f -exec sha256sum {} + | sort"),
+                        "failed to observe uploads")
+        return writes, self.stats(), files
+
+
+def provision_expr(path: str, mode: str) -> str:
+    """Construct the release expression from a generated path and known mode."""
+    return f"Tymeslot.Release.provision_users_file({json.dumps(path)}, check: {'true' if mode == 'check' else 'false'})"
+
+
+def report_diagnostics(stdout: bytes, project: str, mode: str) -> str:
+    """Classify a shape failure without printing untrusted fields."""
+    try:
+        report = parse_report(stdout)
+        validate_report(report, project, mode)
+        codes = sorted({entry["code"] for entry in report["errors"]})
+        return f"codes {codes}"
+    except Failure as error:
+        line_feeds = stdout.count(b"\n")
+        return f"{error}, stdout bytes {len(stdout)}, line feeds {line_feeds}"
+    except (UnicodeError, ValueError, TypeError, KeyError) as error:
+        return f"{type(error).__name__}, stdout bytes {len(stdout)}"
+
+
+def install_write_probe(release: Release) -> None:
+    """Observe row-level DML even if updates preserve all column values."""
+    release.sql("""
+CREATE TABLE rpc_fixture_writes (table_name text NOT NULL, operation text NOT NULL);
+CREATE FUNCTION observe_rpc_fixture_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'oban_jobs' THEN
+    IF TG_OP = 'DELETE' THEN
+      IF OLD.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL; END IF;
+    ELSIF NEW.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL;
+    END IF;
+  END IF;
+  INSERT INTO rpc_fixture_writes VALUES (TG_TABLE_NAME, TG_OP);
+  RETURN NULL;
+END $$;
+DO $$
+DECLARE fixture_table text;
+BEGIN
+  FOREACH fixture_table IN ARRAY ARRAY[
+    'users', 'profiles', 'availability_schedules', 'weekly_availability', 'meeting_types',
+    'provisioning_account_claims', 'theme_customizations', 'user_sending_identities',
+    'calendar_integrations', 'oban_jobs'
+  ] LOOP
+    EXECUTE format('CREATE TRIGGER provisioning_fixture_dml AFTER INSERT OR UPDATE OR DELETE ON %I
+                    FOR EACH ROW EXECUTE FUNCTION observe_rpc_fixture_write()', fixture_table);
+  END LOOP;
+END $$;
+""")
+
+
+def smtp() -> dict[str, Any]:
+    """Return the enabled STARTTLS fixture identity."""
+    return {"enabled": True, "host": "smtp.example.com", "security": "starttls", "username": SMTP_LOGIN,
+            "password": SMTP_PASSWORD, "from_address": "bookings@example.net", "from_name": "Studio"}
+
+
+def calendar(password: str = DAV_PASSWORD) -> dict[str, Any]:
+    """Request both a writable destination and a busy-time calendar."""
+    return {"name": "Work", "provider": "caldav", "base_url": "https://dav.example.com", "username": DAV_LOGIN,
+            "password": password, "calendar_paths": [WORK, BUSY]}
+
+
+def account(username: str) -> dict[str, Any]:
+    """Use native Intro meeting bootstrap and the fixture's allowed embed domain."""
+    return {"account": {"name": "Studio Owner", "locale": "en", "password_hash": HASH},
+            "profile": {"username": username, "timezone": "Etc/UTC", "allowed_embed_domains": [ALLOWED]}}
+
+
+def manifest(email: str, declaration: dict[str, Any], project: str = PROJECT) -> dict[str, Any]:
+    """Wrap one owner declaration in the v1 wire envelope."""
+    return {"schema_version": 1, "project_id": project, "accounts": {email: declaration}}
+
+
+def paper(path: str = "logo.png", logo: bytes = LOGO, color: str = "paper_ocean") -> dict[str, Any]:
+    """Supply project or account theme settings and a staged asset digest."""
+    return {"theme": {"name": "paper", "settings": {"color_scheme": color}},
+            "logo": {"file": path, "sha256": hashlib.sha256(logo).hexdigest()}}
+
+
+def resource(result: dict[str, Any], name: str, email: str = OWNER) -> dict[str, str]:
+    """Return one already validated resource result."""
+    return result["accounts"][email]["resources"][name]
+
+
+def expect_error(report: dict[str, Any], resource_name: str, code: str, email: str | None = OWNER) -> None:
+    """Require the expected sanitized refusal."""
+    require({"account": email, "resource": resource_name, "code": code} in report["errors"],
+            "missing packaged " + code + " report")
+
+
+def owners_and_assets() -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Prepare owners who inherit, and an owner with a per-account override."""
+    accounts = {
+        f" {OWNER.upper()} ": account(USERNAME) | {"smtp": smtp(), "calendars": {"work": calendar()}},
+        "inherit@example.net": account("studio-inherit") | {"calendars": {"work": calendar()}},
+        "override@example.net": account("studio-override") | {
+            "branding": paper("portrait.jpg", OTHER_LOGO, "paper_rose"), "calendars": {"work": calendar()}
+        },
+    }
+    return {"schema_version": 1, "project_id": PROJECT, "accounts": accounts, "branding": paper()}, {
+        "logo.png": LOGO, "portrait.jpg": OTHER_LOGO,
+    }
+
+
+def state(release: Release) -> dict[str, Any]:
+    """Read identifiers and stored settings without exposing credential fields."""
+    return json.loads(release.sql("""
+SELECT json_build_object(
+  'users', (SELECT json_agg(json_build_object('id',id,'email',email,'verified',verified_at IS NOT NULL,
+                   'admin',is_admin,'provider',provider) ORDER BY id) FROM users),
+  'claims', (SELECT json_agg(row_to_json(c) ORDER BY id) FROM provisioning_account_claims c),
+  'profiles', (SELECT json_object_agg(u.email,json_build_object('id',p.id,'username',p.username,'theme',p.booking_theme,
+                      'published',p.booking_page_published_at IS NOT NULL)) FROM profiles p JOIN users u ON u.id=p.user_id),
+  'smtp', (SELECT json_object_agg(u.email,json_build_object('id',s.id,'revision',s.revision,'tested',s.tested_revision,
+                  'enabled',s.enabled,'from_address',s.from_address,'from_name',s.from_name,
+                  'credentials',s.password_encrypted IS NOT NULL AND s.username_encrypted IS NOT NULL))
+             FROM user_sending_identities s JOIN users u ON u.id=s.user_id),
+  'calendars', (SELECT json_agg(json_build_object('owner',u.email,'id',c.id,'key',c.managed_key,'paths',c.calendar_paths,
+                       'default',c.default_booking_calendar_id,'entries',c.calendar_list,'active',c.is_active)
+                       ORDER BY c.id) FROM calendar_integrations c JOIN users u ON u.id=c.user_id),
+  'logos', (SELECT json_object_agg(p.username,json_build_object('path',t.installed_logo_path,'digest',t.logo_source_sha256,
+                   'settings',t.settings,'profile_id',p.id,'booking_page',t.booking_page_id))
+             FROM theme_customizations t JOIN profiles p ON p.id=t.profile_id WHERE installed_logo_path IS NOT NULL),
+  'intro', (SELECT json_agg(json_build_object('owner',u.email,'id',m.id,'name',m.name,'duration',m.duration_minutes)
+                    ORDER BY m.id) FROM meeting_types m JOIN users u ON u.id=m.user_id),
+  'notice_jobs', (SELECT json_agg(json_build_object('id',id,'args',args) ORDER BY id)
+                   FROM oban_jobs WHERE args->>'action'='send_custom_sender_changed')
+)
+"""))
+
+
+def creation_and_noop(release: Release) -> None:
+    """Prove preflight isolation, first application, and actual no-op reapply."""
+    declaration, assets = owners_and_assets()
+    require(release.sql("SELECT count(*) FROM users").strip() == b"0", "fixture is not an empty install")
+    before = release.observe()
+    preview = release.apply(declaration, "check", assets=assets)
+    require(preview["accounts"][OWNER]["booking"]["page_published"] is None, "check fabricated page publication")
+    require(resource(preview, "smtp") == {"status": "would_create", "verification": "deferred"},
+            "SMTP check did not defer verification")
+    require(resource(preview, "calendars.work") == {"status": "would_create", "verification": "deferred"},
+            "DAV check did not defer verification")
+    require(release.observe() == before, "check changed rows, provider traffic, or uploads")
+
+    report = release.apply(declaration, assets=assets)
+    require(report["accounts"][OWNER]["booking"]["page_published"] is True, "account page did not publish")
+    for key in ("account", "profile", "branding", "smtp", "calendars.work"):
+        require(resource(report, key) == {"status": "created"}, "initial apply did not create " + key)
+    first = state(release)
+    require(len(first["users"]) == 3 and all(u["verified"] and not u["admin"] and u["provider"] in {"email", None}
+                                             for u in first["users"]),
+            "creation did not produce only verified ordinary users")
+    require(len(first["intro"]) == 3 and all(m["duration"] == 30 and m["name"] == "Intro call" for m in first["intro"]),
+            "native Intro call was not seeded exactly once per owner")
+    identity = first["smtp"][OWNER]
+    require(identity["enabled"] and identity["from_address"] == "bookings@example.net"
+            and identity["revision"] == identity["tested"] and identity["credentials"], "incorrect SMTP identity")
+    require(len(first["calendars"]) == 3, "incorrect managed calendar count")
+    for row in first["calendars"]:
+        require(row["key"] == "work" and set(row["paths"]) == {WORK, BUSY} and row["default"] == WORK and row["active"],
+                "incorrect managed calendar default or selection")
+        entries = {item["path"]: item for item in row["entries"]}
+        require(entries[BUSY]["read_only"] and entries[BUSY]["selected"] and entries[BUSY]["blocks_availability"],
+                "read-only availability selection was lost")
+        require(not entries[WORK]["read_only"] and entries[WORK]["selected"], "writable calendar was not selected")
+    require(release.stats()["smtp_messages"] == [OWNER] and release.stats()["smtp_accepted"] == 1,
+            "SMTP verification did not send exactly once to the owner")
+    require(len(first["logos"]) == 3 and len({row["path"] for row in first["logos"].values()}) == 3,
+            "project branding did not install independent owner-scoped logos")
+    for username, row in first["logos"].items():
+        expected = OTHER_LOGO if username == "studio-override" else LOGO
+        palette = "paper_rose" if username == "studio-override" else "paper_ocean"
+        require(row["digest"] == hashlib.sha256(expected).hexdigest() and row["settings"]["color_scheme"] == palette
+                and row["booking_page"] is None and row["path"].startswith(f"themes/{row['profile_id']}/3/images/"),
+                "effective booking brand did not match declaration")
+    redacted(json.dumps(first).encode())
+
+    after = release.observe()
+    after_reapply = release.apply(declaration, expected="unchanged", assets=assets)
+    expected_accounts = {
+        email: {"booking": {"page_published": True},
+                "resources": {name: {"status": "unchanged"} for name in item["resources"]}}
+        for email, item in report["accounts"].items()
+    }
+    require(after_reapply == {"schema_version": 1, "project_id": PROJECT, "mode": "apply", "ok": True,
+                              "changed": False, "changes_may_have_occurred": False,
+                              "accounts": expected_accounts, "errors": []}, "noncanonical no-op report")
+    omitted = deepcopy(declaration)
+    for attrs in omitted["accounts"].values():
+        attrs["account"].pop("password_hash")
+        candidates = [attrs["calendars"]["work"], attrs.get("smtp", {})]
+        for provider in candidates:
+            provider.pop("username", None)
+            provider.pop("password", None)
+    release.apply(omitted, "check", "unchanged", assets)
+    release.apply(omitted, "apply", "unchanged", assets)
+    require(release.observe() == after and state(release) == first, "unchanged apply performed work")
+
+
+def assert_login(release: Release, expected_admin: bool) -> None:
+    """Verify native password login without passing the fixture value as an argument."""
+    with release.stage(LOGIN.encode()) as path:
+        admin = "true" if expected_admin else "false"
+        expression = ('case Tymeslot.Auth.authenticate_user("owner@example.net", '
+                      f'File.read!({json.dumps(path)}), ip: "127.0.0.1") do '
+                      f'{{:ok, %{{is_admin: {admin}}}, _}} -> :ok; '
+                      '_ -> raise "native password login or role check failed" end')
+        outcome = release.rpc(expression)
+    require(outcome.returncode == 0, "native password login or role check failed")
+
+
+def preserve_native_state(release: Release) -> None:
+    """Preserve a later admin role, the old hash, and an owner meeting edit."""
+    assert_login(release, False)
+    promoted = release.rpc(
+        'case Tymeslot.Release.promote_admin("owner@example.net") do '
+        '{:ok, _} -> :ok; _ -> raise "promotion failed" end'
+    )
+    require(promoted.returncode == 0, "native promotion did not succeed")
+    release.sql("""
+UPDATE meeting_types SET name = 'Owner edited intro'
+WHERE user_id = (SELECT id FROM users WHERE email = 'owner@example.net');
+""")
+    before = state(release)["intro"]
+    declaration = manifest(OWNER, {"account": {"password_hash": OTHER_HASH, "name": "Renamed Studio Owner"}})
+    declaration["accounts"]["inherit@example.net"] = {"account": {"password_hash": OTHER_HASH}}
+    release.apply(declaration)
+    assert_login(release, True)
+    require(state(release)["intro"] == before, "provisioning rewrote an existing owner's meeting choices")
+
+
+def preserve_deleted_meeting(release: Release) -> None:
+    """A published owner's deliberately deleted Intro call stays deleted."""
+    release.sql("""DELETE FROM meeting_types WHERE user_id =
+                   (SELECT id FROM users WHERE email = 'inherit@example.net')""")
+    before = state(release)["intro"]
+    report = release.apply(manifest("inherit@example.net", account("studio-inherit")), expected="unchanged")
+    require(report["accounts"]["inherit@example.net"]["booking"]["page_published"] is True,
+            "provisioning changed a sticky publication stamp")
+    require(state(release)["intro"] == before, "provisioning recreated a deleted Intro call")
+
+
+def local_refusals(release: Release) -> None:
+    """Exercise handled parse, file safety, username and local-resource refusals."""
+    before = release.observe()
+    malformed = b'{"project_id":"studio","fixture":"' + PROVIDER_BODY.encode()
+    with release.stage(malformed) as path:
+        outcome = release.provision(path, "apply")
+    require(outcome.returncode == 0, "malformed JSON did not return an exit-zero report")
+    result = parse_report(outcome.stdout)
+    require(result["project_id"] is None and result["accounts"] == {}, "untrusted manifest supplied a project ID")
+    expect_error(result, "manifest", "invalid_manifest", None)
+    require(decision(outcome.returncode, outcome.stdout, PROJECT, "apply") == "unknown", "null project ID correlated")
+
+    for logo in (paper()["logo"] | {"file": "../logo.png"}, paper()["logo"] | {"sha256": "0" * 64}):
+        item = manifest(OWNER, {}) | {"branding": paper() | {"logo": logo}}
+        result = release.apply(item, expected="refused", assets={"logo.png": LOGO})
+        expect_error(result, "branding", "invalid_logo")
+    item = manifest(OWNER, {}) | {"branding": paper()}
+    with release.stage(item, {"real.png": LOGO}) as path:
+        parent = path.rsplit("/", 1)[0]
+        command(release.app_exec("ln", "-s", "real.png", parent + "/logo.png"), "failed to stage symlink fixture")
+        outcome = release.provision(path, "check")
+        require(decision(outcome.returncode, outcome.stdout, PROJECT, "check") == "refused", "unsafe symlink accepted")
+        expect_error(parse_report(outcome.stdout), "branding", "invalid_logo")
+
+    item = manifest(OWNER, {"branding": {"theme": {"name": "paper", "settings": {"color_scheme": "invalid-fixture"}}}})
+    expect_error(release.apply(item, expected="refused"), "branding", "unsupported_theme_option")
+    item = manifest("another@example.net", account(USERNAME))
+    expect_error(release.apply(item, expected="refused"), "profile", "username_conflict", "another@example.net")
+    item = manifest("another@example.net", {})
+    expect_error(release.apply(item, expected="refused"), "account", "initial_hash_required", "another@example.net")
+    item = manifest(OWNER, {"calendars": {"duplicate": calendar()}})
+    expect_error(release.apply(item, expected="refused"), "calendars.duplicate", "calendar_conflict")
+    require(release.rpc("Application.put_env(:tymeslot, :custom_sender_enabled, false)").returncode == 0,
+            "could not disable custom SMTP for local refusal")
+    try:
+        item = manifest(OWNER, {"smtp": {"from_name": "Test New Sender"}})
+        expect_error(release.apply(item, expected="refused"), "smtp", "smtp_feature_disabled")
+    finally:
+        require(release.rpc("Application.put_env(:tymeslot, :custom_sender_enabled, true)").returncode == 0,
+                "could not restore custom SMTP for fixture")
+
+    # A release eval VM may see the file but has no running app. Invalid
+    # options similarly never fall through to a default mutation mode.
+    with release.stage(manifest(OWNER, {"account": {"name": "Invalid invocation"}})) as path:
+        methods = [(provision_expr(path, "check"), "eval"),
+                   (f"Tymeslot.Release.provision_users_file({json.dumps(path)}, check: nil)", "rpc")]
+        for expression, verb in methods:
+            outcome = release.rpc(expression, verb)
+            require(decision(outcome.returncode, outcome.stdout, PROJECT, "check") == "unknown",
+                    "invalid packaged invocation produced a trustworthy report")
+        outcome = release.rpc("Tymeslot.Repo.transaction(fn -> " + provision_expr(path, "apply") + " end)")
+        require(decision(outcome.returncode, outcome.stdout, PROJECT, "apply") == "refused",
+                "apply ran inside an enclosing transaction")
+        expect_error(parse_report(outcome.stdout), "manifest", "dependency_failed", None)
+    require(release.observe() == before, "handled refusals performed work")
+
+
+def claims_race(release: Release) -> None:
+    """Require only one project to acquire the account under parallel RPC clients."""
+    email = "race@example.net"
+    projects = ("race-one", "race-two")
+    first = manifest(email, account("claim-racer"), projects[0])
+    second = manifest(email, account("claim-racer"), projects[1])
+    with release.stage(first) as path_a, release.stage(second) as path_b, ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda p: release.provision(p, "apply"), (path_a, path_b)))
+    outcomes = [decision(result.returncode, result.stdout, project, "apply")
+                for result, project in zip(results, projects)]
+    require(sorted(outcomes) == ["changed", "refused"], "opposing claims did not elect one durable winner")
+    loser = parse_report(results[outcomes.index("refused")].stdout)
+    expect_error(loser, "account", "account_claim_conflict", email)
+    owners = [claim for claim in state(release)["claims"] if claim["email"] == email]
+    require(len(owners) == 1 and owners[0]["project_id"] == projects[outcomes.index("changed")],
+            "claim winner differs from durable owner")
+
+
+def partial_retry(release: Release) -> None:
+    """Prove one successful SMTP save survives a DAV refusal and retries skip it."""
+    email = "partial@example.net"
+    item = manifest(email, account("studio-partial") | {"smtp": smtp(), "calendars": {"work": calendar(BAD_DAV_PASSWORD)}})
+    previous_level = release.rpc("Logger.configure(level: :debug)")
+    require(previous_level.returncode == 0, "could not enable dedicated debug diagnostics case")
+    try:
+        release.stats(dav_status=418)
+        result = release.apply(item, expected="partial")
+        expect_error(result, "calendars.work", "calendar_test_failed", email)
+        require(resource(result, "smtp", email) == {"status": "created"}, "partial result lost known SMTP commit")
+    finally:
+        release.stats(dav_status=401)
+        require(release.rpc("Logger.configure(level: :info)").returncode == 0, "could not restore normal logger level")
+    partial_state = state(release)
+    partial_stats = release.stats()
+    item["accounts"][email]["calendars"]["work"]["password"] = DAV_PASSWORD
+    retried = release.apply(item)
+    require(resource(retried, "smtp", email) == {"status": "unchanged"}, "retry rewrote SMTP")
+    require(resource(retried, "calendars.work", email) == {"status": "created"}, "retry did not create pending calendar")
+    new_stats = release.stats()
+    require(new_stats["smtp_messages"] == partial_stats["smtp_messages"]
+            and new_stats["smtp_connections"] == partial_stats["smtp_connections"]
+            and new_stats["dav_requests"] > partial_stats["dav_requests"]
+            and state(release)["smtp"][email] == partial_state["smtp"][email], "retry did not isolate pending verification")
+
+
+def smtp_failure_and_policy(release: Release) -> None:
+    """Distinguish production policy, refusal and an ambiguous DATA response."""
+    item = manifest(OWNER, {"smtp": {"from_name": "Test New Sender"}})
+    before = state(release)["smtp"][OWNER]
+    prior = release.stats()
+    require(release.rpc("Application.delete_env(:tymeslot, :custom_sender_destination_module)").returncode == 0,
+            "could not enable production SMTP resolver")
+    try:
+        result = release.apply(item, expected="refused")
+        expect_error(result, "smtp", "smtp_test_failed")
+        require(release.stats()["smtp_connections"] == prior["smtp_connections"], "production SMTP allowed a private destination")
+    finally:
+        reset = "Application.put_env(:tymeslot, :custom_sender_destination_module, TymeslotRpcFixtureDestination)"
+        require(release.rpc(reset).returncode == 0, "could not restore fixture SMTP resolver")
+    release.stats(smtp_mode="reject")
+    expect_error(release.apply(item, expected="refused"), "smtp", "smtp_test_failed")
+    release.stats(smtp_mode="close")
+    result = release.apply(item, expected="uncertain")
+    expect_error(result, "smtp", "outcome_unknown")
+    require(not result["changed"] and state(release)["smtp"][OWNER] == before,
+            "a refused or uncertain test replaced working SMTP")
+    release.stats(smtp_mode="accept")
+
+    prior = release.stats()
+    private_calendar = manifest(OWNER, {"calendars": {"private": calendar() | {"base_url": "https://127.0.0.1"}}})
+    require(release.rpc("Application.put_env(:tymeslot, :allow_private_ips_for_calendar, false)").returncode == 0,
+            "could not enable production DAV policy")
+    try:
+        result = release.apply(private_calendar, expected="refused")
+        expect_error(result, "calendars.private", "invalid_manifest")
+        require(release.stats()["dav_requests"] == prior["dav_requests"], "production DAV allowed a private endpoint")
+    finally:
+        require(release.rpc("Application.put_env(:tymeslot, :allow_private_ips_for_calendar, true)").returncode == 0,
+                "could not restore private DAV fixture policy")
+
+
+def until(predicate: Any, reason: str) -> None:
+    """Wait for deterministic fixture progress under a bounded deadline."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.1)
+    raise Failure(reason)
+
+
+def concurrent_edit(release: Release) -> None:
+    """A sender edit during the external test wins over that verified candidate."""
+    item = manifest(OWNER, {"smtp": {"from_name": "Stale candidate"}})
+    prior = len(release.stats(smtp_mode="hold")["smtp_messages"])
+    with release.stage(item) as path, ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(release.provision, path, "apply")
+        try:
+            until(lambda: len(release.stats()["smtp_messages"]) > prior, "fixture did not see pending SMTP DATA")
+            release.sql("""
+UPDATE user_sending_identities SET from_name = 'Owner edited sender', revision = revision + 1,
+       tested_revision = revision + 1 WHERE user_id = (SELECT id FROM users WHERE email = 'owner@example.net');
+""")
+        finally:
+            release.stats(smtp_mode="accept")
+        result = future.result()
+    require(decision(result.returncode, result.stdout, PROJECT, "apply") == "refused", "stale SMTP edit did not refuse")
+    expect_error(parse_report(result.stdout), "smtp", "concurrent_change")
+    require(state(release)["smtp"][OWNER]["from_name"] == "Owner edited sender", "stale provisioning overwrote owner edit")
+
+
+def interrupt_rpc_client(release: Release) -> None:
+    """A killed RPC client leaves no completion record even after a durable write."""
+    email = "interrupted@example.net"
+    item = manifest(email, account("studio-interrupted") | {"smtp": smtp()})
+    prior = len(release.stats(smtp_mode="hold")["smtp_messages"])
+    with release.stage(item) as path:
+        with subprocess.Popen(release.rpc_cmd(provision_expr(path, "apply")), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as client:
+            try:
+                until(lambda: len(release.stats()["smtp_messages"]) > prior, "interrupted RPC did not reach provider")
+                require(email in state(release)["profiles"], "interruption did not follow a durable identity commit")
+            finally:
+                client.kill()
+                stdout, stderr = client.communicate(timeout=10)
+                release.stats(smtp_mode="accept")
+        redacted(stdout, stderr)
+        require(decision(client.returncode, stdout, PROJECT, "apply") == "unknown", "killed client reported success")
+
+        def finished() -> bool:
+            identity = (state(release)["smtp"] or {}).get(email, {})
+            return identity.get("enabled") is True and identity["tested"] == identity["revision"]
+
+        until(finished, "running node did not finish interrupted apply")
+    release.apply(item, "check", "unchanged")
+
+
+def caller_fixtures() -> None:
+    """Exercise caller classifications including corrupted and mismatched completions."""
+    report = {"schema_version": 1, "project_id": PROJECT, "mode": "apply", "ok": True, "changed": False,
+              "changes_may_have_occurred": False, "errors": [], "accounts": {
+                  OWNER: {"booking": {"page_published": True}, "resources": {
+                      "account": {"status": "unchanged"}, "profile": {"status": "unchanged"}
+                  }}
+              }}
+
+    def line(value: dict[str, Any]) -> bytes:
+        return json.dumps(value).encode() + b"\n"
+
+    wire = line(report)
+    require(decision(0, wire, PROJECT, "apply") == "unchanged", "valid no-op caller fixture rejected")
+    failures = [(12, wire), (0, wire[:-6]), (0, wire + wire), (0, b""), (0, wire[:-1]), (0, b"\xff\n")]
+    for field, value in (("schema_version", True), ("schema_version", 2), ("mode", "check"),
+                         ("project_id", None), ("project_id", "wrong-project"), ("changed", True)):
+        failures.append((0, line(report | {field: value})))
+    require(all(decision(code, output, PROJECT, "apply") == "unknown" for code, output in failures),
+            "caller accepted an untrustworthy report")
+
+
+def browser_and_brand_isolation(release: Release) -> None:
+    """Check production embed policy and rendered, served logos on the shared host."""
+    other = manifest("separate@example.net", account("separate-owner") | {"calendars": {"work": calendar()}}, "second-project")
+    other["branding"] = paper(color="paper_forest")
+    release.apply(other, assets={"logo.png": LOGO})
+    logos = state(release)["logos"]
+    require(logos["separate-owner"]["settings"]["color_scheme"] == "paper_forest" and
+            len({row["path"] for row in logos.values()}) == 4, "branding was not isolated to each owner")
+    for username in (USERNAME, "studio-inherit", "studio-override", "separate-owner"):
+        logo = "/uploads/" + logos[username]["path"]
+        with urllib.request.urlopen(f"{release.base_url}/{username}", timeout=10) as response:
+            require(published_policy(response.headers).count("https://" + ALLOWED) == 1, "allowed host is absent from CSP")
+            require("https://denied.example.net" not in published_policy(response.headers), "disallowed host is present in CSP")
+            require(logo.encode() in response.read(), "public page omitted its scoped logo")
+        with urllib.request.urlopen(release.base_url + logo, timeout=10) as response:
+            require(response.headers.get_content_type().startswith("image/") and bool(response.read()),
+                    "scoped logo is not served")
+        accents = {"studio-override": "#be123c", "separate-owner": "#047857"}
+        browser("allowed", username, logo, accent=accents.get(username, "#075985"))
+    browser("denied", USERNAME)
+    release.apply(manifest(OWNER, {"profile": {"allowed_embed_domains": []}}))
+    with urllib.request.urlopen(f"{release.base_url}/{USERNAME}", timeout=10) as response:
+        require(published_policy(response.headers) == "'none'", "cleared embed list still permits framing")
+    browser("denied", USERNAME, origin="https://" + ALLOWED)
+
+
+def published_policy(headers: Any) -> str:
+    """Extract the production frame-ancestors directive."""
+    for directive in headers.get("content-security-policy", "").split(";"):
+        if directive.strip().startswith("frame-ancestors "):
+            return directive.strip().removeprefix("frame-ancestors ")
+    return ""
+
+
+def browser(mode: str, username: str, logo: str | None = None, origin: str | None = None,
+            accent: str | None = None) -> None:
+    """Run the browser fixture when enabled by the release gate."""
+    if os.environ.get("RPC_BROWSER") == "1":
+        env = os.environ | ({"RPC_EMBED_ORIGIN": origin} if origin else {})
+        args = ["node", str(ROOT / "scripts/provisioning_rpc/browser.cjs"), mode, username]
+        if logo:
+            args.append(logo)
+            if accent:
+                args.extend(["paper", accent])
+        result = subprocess.run(args, capture_output=True, timeout=45, env=env, check=False)
+        redacted(result.stdout, result.stderr)
+        require(result.returncode == 0, "browser " + mode + " assertion failed for " + username)
+
+
+def logs_and_payloads(release: Release) -> None:
+    """Scan both release log streams and all queued job arguments."""
+    for container in (release.app, release.db, release.fixture):
+        log = run(["docker", "logs", container])
+        require(log.returncode == 0, "container log collection failed")
+        redacted(log.stdout, log.stderr)
+    redacted(release.sql("SELECT coalesce(json_agg(args)::text,'[]') FROM oban_jobs"))
+
+
+def main() -> None:
+    """Run the gates in order, keeping read-only measurements ahead of UI activity."""
+    release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")))
+    install_write_probe(release)
+    caller_fixtures()
+    steps = (creation_and_noop, preserve_native_state, local_refusals, claims_race, partial_retry,
+             smtp_failure_and_policy, concurrent_edit, interrupt_rpc_client, browser_and_brand_isolation,
+             preserve_deleted_meeting, logs_and_payloads)
+    for step in steps:
+        name = step.__name__
+        try:
+            step(release)
+        except Failure as error:
+            raise Failure(f"{name}: {error}") from None
+        except Exception as error:
+            # Python exception text may quote generated commands, raw report
+            # bytes, request bodies, or SQL results.
+            raise Failure(f"{name}: unexpected {type(error).__name__}") from None
+        print(f"passed {name}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failure as error:
+        print(f"provisioning RPC gate failed: {error}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as error:
+        print(f"provisioning RPC gate failed during setup: {type(error).__name__}", file=sys.stderr)
+        sys.exit(1)

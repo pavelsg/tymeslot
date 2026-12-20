@@ -1,0 +1,105 @@
+defmodule Tymeslot.Provisioning.CalendarLifecycle do
+  @moduledoc """
+  Reconciles one managed calendar after the account's project binding commits.
+  A changed connection or selection is verified outside the write transaction.
+  """
+
+  require Logger
+
+  alias Tymeslot.Integrations.Calendar.{
+    CalendarIntegrationQueries,
+    ManagedAccount,
+    ProvisioningDiscovery,
+    ProvisioningWrites
+  }
+
+  alias Tymeslot.Provisioning.{CalendarPlan, Identity, PreflightQueries, Report}
+
+  @doc "Predicts a managed calendar change or verifies and applies it for the bound owner."
+  @spec reconcile(
+          {String.t(), String.t(), pos_integer() | nil},
+          String.t(),
+          CalendarPlan.t(),
+          Report.mode()
+        ) ::
+          Report.outcome()
+  def reconcile(_owner, _key, %CalendarPlan{stored: nil}, :check),
+    do: {:deferred, :would_create}
+
+  def reconcile(_owner, _key, %CalendarPlan{verify: {_config, _paths}}, :check),
+    do: {:deferred, :would_update}
+
+  def reconcile(_owner, _key, %CalendarPlan{attrs: attrs}, :check) when map_size(attrs) == 0,
+    do: :unchanged
+
+  def reconcile(_owner, _key, %CalendarPlan{}, :check), do: :would_update
+  def reconcile({_project, _email, nil}, _key, %CalendarPlan{}, :apply), do: :blocked
+
+  def reconcile({project, email, user_id}, key, %CalendarPlan{} = plan, :apply) do
+    guard_owner = &Identity.verify_bound_owner(project, email, user_id, &1)
+
+    with :ok <- guard_owner.(PreflightQueries.users_by_email([email])[email]),
+         :ok <- confirm_snapshot(user_id, key, plan),
+         {:ok, attrs} <- verified_attrs(user_id, plan) do
+      apply_plan(user_id, key, plan, attrs, guard_owner)
+    else
+      {:error, code} -> {:failed, code}
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      Logger.warning("Could not read provisioned calendar state",
+        user_id: user_id,
+        error_type: error.__struct__
+      )
+
+      {:failed, :dependency_failed}
+  end
+
+  defp confirm_snapshot(user_id, key, plan) do
+    rows = CalendarIntegrationQueries.list_all_for_user_encrypted(user_id)
+    current = Enum.find(rows, &(&1.managed_key == key))
+
+    cond do
+      not ProvisioningWrites.matches_snapshot?(plan.stored, current) ->
+        {:error, :concurrent_change}
+
+      ManagedAccount.conflict?(rows, plan.account_id, current && current.id) ->
+        {:error, :calendar_conflict}
+
+      true ->
+        ProvisioningWrites.validate_account_move(current, plan.account_id)
+    end
+  end
+
+  defp verified_attrs(_user_id, %CalendarPlan{verify: nil, attrs: attrs}), do: {:ok, attrs}
+
+  defp verified_attrs(user_id, %CalendarPlan{verify: {connection, selection}} = plan) do
+    with {:ok, discovered} <-
+           ProvisioningDiscovery.verify(
+             user_id,
+             connection,
+             selection,
+             plan.stored && plan.stored.calendar_list
+           ) do
+      {:ok, Map.merge(plan.attrs, discovered)}
+    end
+  end
+
+  defp apply_plan(_user_id, _key, _plan, attrs, _guard_owner) when map_size(attrs) == 0,
+    do: :unchanged
+
+  defp apply_plan(user_id, key, plan, attrs, guard_owner) do
+    case ProvisioningWrites.apply(
+           user_id,
+           key,
+           plan.stored,
+           plan.account_id,
+           guard_owner,
+           fn _stored -> {:ok, attrs} end
+         ) do
+      {:ok, status} -> status
+      {:error, {:committed, code}} -> {:failed_after_commit, code}
+      {:error, code} -> {:failed, code}
+    end
+  end
+end

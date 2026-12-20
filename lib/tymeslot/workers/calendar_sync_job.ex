@@ -68,6 +68,8 @@ defmodule Tymeslot.Workers.CalendarSyncJob do
     * `:exhausted_reason` — the error reason once `:max_snoozes` is reached.
     * `:provider` — the provider the integration must have. Another provider's
       integration is discarded without running `cycle` or touching its health.
+    * `:load` — reads the job's integration. CalDAV serializes this read with
+      a provider-account replacement.
   """
   @spec run(Oban.Job.t(), cycle(), keyword()) :: SyncHealth.job_result()
   def run(
@@ -79,7 +81,9 @@ defmodule Tymeslot.Workers.CalendarSyncJob do
     Logger.metadata(calendar_integration_id: integration_id)
 
     Telemetry.calendar_sync(fn ->
-      case CalendarIntegrationQueries.get(integration_id) do
+      load = Keyword.get(opts, :load, &CalendarIntegrationQueries.get/1)
+
+      case load.(integration_id) do
         {:ok, integration} ->
           {result, outcome} = run_cycle(integration, job, cycle, opts)
           {result, integration.provider, outcome}

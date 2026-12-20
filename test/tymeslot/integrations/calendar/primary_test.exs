@@ -111,6 +111,41 @@ defmodule Tymeslot.Integrations.Calendar.PrimaryTest do
 
       assert stored_primary_id(user) == nil
     end
+
+    test "a discovered read-only CalDAV connection stays active without a primary or default",
+         %{user: user} do
+      attrs =
+        user
+        |> caldav_attrs("shared")
+        |> Map.put(:calendar_list, [
+          %{id: "/dav/shared", selected: true, read_only: true}
+        ])
+
+      assert {:ok, shared} = Management.insert_integration(attrs)
+      assert shared.is_active
+      assert shared.default_booking_calendar_id == nil
+      assert stored_primary_id(user) == nil
+
+      assert {:error, :not_bookable} =
+               Primary.set_primary_calendar_integration(user.id, shared.id)
+    end
+
+    test "a writable CalDAV connection can replace a legacy primary whose collections are read-only",
+         %{user: user} do
+      read_only =
+        insert(:calendar_integration,
+          user: user,
+          provider: "caldav",
+          calendar_paths: ["/dav/shared/"],
+          calendar_list: [%{id: "/dav/shared/", selected: true, read_only: true}]
+        )
+
+      {:ok, _profile} = ProfileQueries.set_primary_calendar_integration(user.id, read_only.id)
+
+      assert {:ok, created} = Management.insert_integration(caldav_attrs(user, "fresh"))
+      assert stored_primary_id(user) == created.id
+      assert Repo.reload!(read_only).is_active
+    end
   end
 
   describe "switching a calendar on or off" do

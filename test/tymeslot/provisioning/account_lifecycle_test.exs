@@ -1,0 +1,214 @@
+defmodule Tymeslot.Provisioning.AccountLifecycleTest do
+  use Tymeslot.DataCase, async: true
+
+  alias Tymeslot.Auth.AccountDeletion.Purge
+  alias Tymeslot.Auth.Authentication
+  alias Tymeslot.Auth.{UserQueries, UserSchema, UserSessionSchema}
+  alias Tymeslot.Availability.AvailabilityScheduleSchema
+  alias Tymeslot.MeetingTypes
+  alias Tymeslot.Profiles
+  alias Tymeslot.Provisioning
+  alias Tymeslot.Provisioning.{ClaimQueries, Report}
+  alias Tymeslot.Security.Password
+
+  @moduletag :infrastructure
+  @moduletag :integration
+  @moduletag :tmp_dir
+
+  @project "studio"
+  @email "owner@example.com"
+
+  setup %{tmp_dir: dir} do
+    File.chmod!(dir, 0o700)
+    %{path: Path.join(dir, "provision.json")}
+  end
+
+  test "predicts a clean first install, provisions a verified ordinary user, and repeats without writes",
+       %{path: path} do
+    password = "Operator supplied password 123!"
+    hash = Password.hash_password(password)
+
+    stage(path, @project, %{
+      " OWNER@EXAMPLE.COM " => %{
+        "account" => %{"password_hash" => hash, "name" => "Studio", "locale" => "en"},
+        "profile" => %{"username" => "studio-example", "allowed_embed_domains" => ["example.com"]}
+      }
+    })
+
+    assert Repo.aggregate(UserSchema, :count) == 0
+    before_jobs = Repo.aggregate(Oban.Job, :count)
+
+    assert %Report{ok: true, changed: true} = check = no_writes(fn -> reconcile(path, true) end)
+    assert resource(check, @email, "account") == :would_create
+    assert resource(check, @email, "profile") == :would_create
+    assert publication(check, @email) == nil
+
+    assert %Report{ok: true, changed: true} = applied = reconcile(path, false)
+    assert resource(applied, @email, "account") == :created
+    assert resource(applied, @email, "profile") == :created
+    assert publication(applied, @email)
+    assert Repo.aggregate(Oban.Job, :count) == before_jobs
+
+    assert {:ok, %UserSchema{password_hash: ^hash, is_admin: false, provider: "email"} = user} =
+             UserQueries.get_user_by_email(@email)
+
+    assert user.verified_at
+    assert {:ok, authenticated, _token} = Authentication.authenticate_user(@email, password)
+    assert authenticated.id == user.id
+    assert [%{project_id: @project, user_id: id}] = ClaimQueries.lookup([@email], [])
+    assert id == user.id
+    profile = Profiles.get_profile(user.id)
+    assert profile.allowed_embed_domains == ["example.com"]
+
+    assert [%{is_default: true}] =
+             Repo.all(from s in AvailabilityScheduleSchema, where: s.profile_id == ^profile.id)
+
+    assert [%{name: "Intro call", duration_minutes: 30}] =
+             MeetingTypes.get_all_meeting_types(user.id)
+
+    refute Report.encode(applied) =~ hash
+
+    for check? <- [true, false] do
+      assert %Report{ok: true, changed: false} =
+               repeated = no_writes(fn -> reconcile(path, check?) end)
+
+      assert resource(repeated, @email, "account") == :unchanged
+      assert resource(repeated, @email, "profile") == :unchanged
+      assert publication(repeated, @email)
+    end
+  end
+
+  test "adopts existing users while retaining their passwords, identity, verification, roles and sessions",
+       %{path: path} do
+    rows = [
+      insert(:user, email: "Owner@Example.com", is_admin: true, locale: "en"),
+      insert(:unverified_user, verification_token: "verification-fixture"),
+      insert(:user, provider: "google", google_user_id: "oauth-fixture", password_hash: nil)
+    ]
+
+    declarations =
+      Map.new(rows, fn user ->
+        {user.email, %{"account" => %{"password_hash" => "ignored", "name" => "Provisioned"}}}
+      end)
+
+    sessions = Enum.map(rows, &insert(:user_session, user: &1))
+    outsider = insert(:user)
+    stage(path, @project, declarations)
+
+    assert %Report{ok: true, changed: true} = preview = no_writes(fn -> reconcile(path, true) end)
+    assert %Report{ok: true, changed: true} = actual = reconcile(path, false)
+
+    for original <- rows do
+      email = String.downcase(original.email)
+      assert resource(preview, email, "account") == :would_update
+      assert resource(actual, email, "account") == :updated
+      refute publication(actual, email)
+
+      updated = Repo.get!(UserSchema, original.id)
+      assert updated.name == "Provisioned"
+
+      preserved =
+        ~w(email locale password_hash provider google_user_id verified_at is_admin verification_token)a
+
+      assert Map.take(updated, preserved) == Map.take(original, preserved)
+    end
+
+    for session <- sessions,
+        do: assert(Repo.get!(UserSessionSchema, session.id).token_hash == session.token_hash)
+
+    assert Repo.reload!(outsider) == outsider
+    refute Profiles.get_profile(outsider.id)
+
+    stage(path, @project, %{@email => %{}})
+    assert %Report{ok: true, changed: false} = no_writes(fn -> reconcile(path, false) end)
+    assert Repo.get!(UserSchema, hd(rows).id).name == "Provisioned"
+    assert length(ClaimQueries.lookup([], Enum.map(rows, & &1.id))) == 3
+  end
+
+  test "retains both sides of a claim through email changes and leaves a tombstone on native erasure",
+       %{path: path} do
+    user = insert(:user, email: @email)
+    stage(path, @project, %{@email => %{}})
+    assert %Report{ok: true} = reconcile(path, false)
+
+    stage(path, "another-project", %{@email => %{}})
+    assert_refused(path, @email)
+
+    renamed = "renamed@example.com"
+    user = user |> change(email: renamed) |> Repo.update!()
+    stage(path, @project, %{renamed => %{}})
+    assert_refused(path, renamed)
+
+    stage(path, @project, %{@email => %{}})
+    assert_refused(path, @email)
+
+    assert {:ok, _deleted} = Purge.delete_account(user)
+
+    assert [%{project_id: @project, email: @email, user_id: nil}] =
+             ClaimQueries.lookup([@email], [])
+
+    insert(:user, email: @email)
+    assert_refused(path, @email)
+  end
+
+  defp assert_refused(path, email) do
+    for check? <- [true, false] do
+      assert {:error, %Report{ok: false, changed: false} = report} =
+               no_writes(fn -> Provisioning.reconcile_identity_file(path, check: check?) end)
+
+      assert %{account: email, resource: "account", code: :account_claim_conflict} in report.errors
+    end
+  end
+
+  defp stage(path, project, accounts) do
+    File.write!(
+      path,
+      Jason.encode!(%{schema_version: 1, project_id: project, accounts: accounts})
+    )
+
+    File.chmod!(path, 0o600)
+  end
+
+  defp reconcile(path, check?) do
+    assert {:ok, report} = Provisioning.reconcile_identity_file(path, check: check?)
+    report
+  end
+
+  defp publication(report, email), do: report.accounts[email].booking.page_published
+  defp resource(report, email, resource), do: report.accounts[email].resources[resource].status
+
+  defp no_writes(fun) do
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:tymeslot, :repo, :query],
+        &__MODULE__.observe_query/4,
+        {self(), ref}
+      )
+
+    try do
+      result = fun.()
+      assert_received {^ref, :read}
+      refute_received {^ref, :write}
+      result
+    after
+      :telemetry.detach(ref)
+    end
+  end
+
+  @doc false
+  @spec observe_query(term(), map(), map(), {pid(), reference()}) :: :ok
+  def observe_query(_event, _time, %{query: query}, {pid, ref}) do
+    if self() == pid do
+      case String.split(query, " ", parts: 2) do
+        ["SELECT", _rest] -> send(pid, {ref, :read})
+        [verb, _rest] when verb in ["INSERT", "UPDATE", "DELETE"] -> send(pid, {ref, :write})
+        _other -> :ok
+      end
+    end
+
+    :ok
+  end
+end

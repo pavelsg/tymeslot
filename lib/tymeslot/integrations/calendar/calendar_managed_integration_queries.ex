@@ -1,0 +1,119 @@
+defmodule Tymeslot.Integrations.Calendar.CalendarManagedIntegrationQueries do
+  @moduledoc "Persists CalDAV provisioning changes without logging SQL parameters."
+
+  import Ecto.Query
+
+  alias Ecto.Changeset
+  alias Oban.Job
+  alias Oban.Worker
+  alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
+  alias Tymeslot.Integrations.Calendar.IntegrationCacheQueries
+  alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
+  alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.MeetingTypes.MeetingTypeSchema
+  alias Tymeslot.Repo
+  alias Tymeslot.Workers.SyncCalDavCalendarWorker
+
+  @doc "Reads an owner's managed CalDAV rows, including their paused integrations."
+  @spec list_for_user(pos_integer()) :: [CalendarIntegrationSchema.t()]
+  def list_for_user(user_id) do
+    Repo.all(
+      from(row in CalendarIntegrationSchema,
+        where:
+          row.user_id == ^user_id and row.provider == "caldav" and not is_nil(row.managed_key)
+      ),
+      log: false
+    )
+  end
+
+  @doc "Inserts the first integration for the scoped operator key."
+  @spec insert(map(), String.t()) ::
+          {:ok, CalendarIntegrationSchema.t()} | {:error, Changeset.t()}
+  def insert(attrs, key) do
+    attrs
+    |> CalendarIntegrationSchema.provisioned_changeset(key)
+    |> Repo.insert(log: false)
+  end
+
+  @doc "Updates a locked calendar, resetting provider state when the tested account changed."
+  @spec update(CalendarIntegrationSchema.t(), map(), boolean(), boolean()) ::
+          {:ok, CalendarIntegrationSchema.t()} | {:error, Changeset.t()}
+  def update(row, attrs, reconnected?, account_changed?) do
+    row
+    |> CalendarIntegrationSchema.changeset(attrs)
+    |> reset_connection(reconnected?)
+    |> reset_provider_sync(account_changed?)
+    |> Repo.update(log: false)
+  end
+
+  @doc "Checks for native activity that must stay with this calendar account."
+  @spec in_use?(pos_integer()) :: boolean()
+  def in_use?(integration_id) do
+    referenced?(MeetingSchema, integration_id) or referenced?(MeetingTypeSchema, integration_id) or
+      pending_writes?(integration_id) or syncing?(integration_id)
+  end
+
+  defp referenced?(schema, id),
+    do: Repo.exists?(from(row in schema, where: row.calendar_integration_id == ^id))
+
+  defp pending_writes?(id) do
+    Repo.exists?(
+      from(row in ProviderCalendarEventSchema,
+        where: row.calendar_integration_id == ^id and row.sync_state != "synced"
+      )
+    )
+  end
+
+  defp syncing?(id) do
+    worker = Worker.to_string(SyncCalDavCalendarWorker)
+
+    Repo.exists?(
+      from(job in Job,
+        where:
+          job.state == "executing" and job.worker == ^worker and
+            fragment("?->>'calendar_integration_id' = ?", job.args, ^Integer.to_string(id))
+      )
+    )
+  end
+
+  @doc "Removes the previous account's cached events under the caller's cache and row locks."
+  @spec clear_events(pos_integer(), boolean()) :: :ok
+  def clear_events(_id, false), do: :ok
+
+  def clear_events(id, true) do
+    # Keep the existing identity reservation even when no events were cached.
+    # This DELETE deliberately does not trigger native event-deletion handling.
+    Repo.delete_all(
+      from(row in ProviderCalendarEventSchema, where: row.calendar_integration_id == ^id)
+    )
+
+    :ok
+  end
+
+  @doc "Takes the native cache lock for an account replacement, before locking its owner."
+  @spec lock_cache(CalendarIntegrationSchema.t() | nil, boolean()) :: :ok
+  def lock_cache(%CalendarIntegrationSchema{id: id}, true),
+    do: IntegrationCacheQueries.lock_cache_class(id)
+
+  def lock_cache(_row, _account_unchanged), do: :ok
+
+  defp reset_connection(changeset, true) do
+    Changeset.change(changeset, needs_reauth: false, sync_error: nil)
+  end
+
+  defp reset_connection(changeset, false), do: changeset
+
+  # A sync token from another account cannot describe collections on the
+  # new account, even when it happens to use the same path strings.
+  defp reset_provider_sync(changeset, true) do
+    Changeset.change(changeset,
+      caldav_sync_tokens: %{},
+      caldav_sync_tier: nil,
+      default_booking_calendar_id: nil,
+      last_external_sync_at: nil,
+      last_full_sync_at: nil
+    )
+  end
+
+  defp reset_provider_sync(changeset, false), do: changeset
+end

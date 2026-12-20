@@ -89,8 +89,8 @@ defmodule Tymeslot.Media.Uploads do
   Moves `source` into `dest_dir` (inside the root) as `filename`, creating the
   directory owner- and group-only. Returns the file name as stored.
 
-  The move is a rename where the two paths share a file system, and a copy
-  followed by removing the source otherwise.
+  The move is a rename where the two paths share a file system. Across file
+  systems, copy into the destination directory and publish with a rename.
   """
   @spec store_atomically(Path.t(), Path.t(), String.t(), map()) ::
           {:ok, String.t()} | {:error, term()}
@@ -180,12 +180,16 @@ defmodule Tymeslot.Media.Uploads do
   end
 
   defp copy_then_remove(source, dest, context) do
-    case File.cp(source, dest) do
-      :ok ->
-        _removed = File.rm(source)
-        :ok
+    partial = Path.join(Path.dirname(dest), "." <> stored_name(".partial"))
 
+    with :ok <- File.cp(source, partial),
+         :ok <- File.rename(partial, dest) do
+      _removed = File.rm(source)
+      :ok
+    else
       {:error, reason} ->
+        File.rm(partial)
+
         Logger.error("Upload store failed",
           source: source,
           destination: dest,

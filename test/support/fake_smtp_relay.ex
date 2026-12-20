@@ -30,6 +30,7 @@ defmodule Tymeslot.Test.FakeSmtpRelay do
       default, for partially successful booking deliveries.
     * `:after_data` - `:silent` takes the whole message and never acknowledges
       it, like a relay that stalls once delivery is under way (default `:ack`).
+      `:close` disconnects as soon as the relay has the message.
       `{:await, reference}` reports `{:awaiting_ack, pid, reference}` to the
       test owner and waits for `{:ack, reference}` before accepting DATA.
     * `:starttls` - certificates from `certificates/1`; advertises STARTTLS
@@ -326,6 +327,9 @@ defmodule Tymeslot.Test.FakeSmtpRelay do
     case Map.get(opts, :after_data, :ack) do
       :silent ->
         conn.mod.recv(conn.socket, 0, @timeout)
+
+      :close ->
+        conn.mod.close(conn.socket)
 
       {:await, reference} ->
         send(owner, {:smtp_relay, {:awaiting_ack, self(), reference}})

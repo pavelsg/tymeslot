@@ -260,13 +260,11 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
           {specific_message, nil}
       end
 
-    # Every caller is an owner setting up or refreshing a calendar, so a
-    # failure here is one they saw on screen; logged at warning so production
-    # keeps the category and the operation it failed in.
+    # Provider text and exceptions may carry a request or echoed credentials.
+    # Keep the classified category and operation for diagnostics.
     Logger.warning("Calendar connection failed",
       provider: provider,
       category: category,
-      error: LogFormat.reason(error),
       operation: context[:operation]
     )
 

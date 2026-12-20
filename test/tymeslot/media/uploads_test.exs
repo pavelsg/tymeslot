@@ -180,6 +180,21 @@ defmodule Tymeslot.Media.UploadsTest do
                  Uploads.store_atomically(Path.join(tmp_dir, "nope"), "avatars/1", "a.png", %{})
       end)
     end
+
+    test "a refused publish keeps the source and removes the private partial",
+         %{root: root, tmp_dir: tmp_dir} do
+      source = write!(Path.join(tmp_dir, "incoming"), "new bytes")
+      blocked = Path.join(root, "branding/logo.png")
+      retained = write!(Path.join(blocked, "retained"))
+
+      capture_log(fn ->
+        assert {:error, _reason} = Uploads.store_atomically(source, "branding", "logo.png", %{})
+      end)
+
+      assert File.read!(source) == "new bytes"
+      assert File.read!(retained) == "data"
+      assert File.ls!(Path.dirname(blocked)) == ["logo.png"]
+    end
   end
 
   describe "delete_safely/2" do

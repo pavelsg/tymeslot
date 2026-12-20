@@ -195,7 +195,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     {:ok, calendars}
   rescue
     e ->
-      Logger.error("XML parsing error", error: LogFormat.reason(e))
+      Logger.error("XML parsing error", error_type: e.__struct__)
       {:error, "Failed to parse calendar discovery response"}
   end
 
@@ -274,7 +274,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     end
   rescue
     e ->
-      Logger.error("XML parsing error in current-user-principal", error: LogFormat.reason(e))
+      Logger.error("XML parsing error in current-user-principal", error_type: e.__struct__)
       {:error, "Failed to parse current-user-principal response"}
   end
 
@@ -301,7 +301,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     end
   rescue
     e ->
-      Logger.error("XML parsing error in calendar-home-set", error: LogFormat.reason(e))
+      Logger.error("XML parsing error in calendar-home-set", error_type: e.__struct__)
       {:error, "Failed to parse calendar-home-set response"}
   end
 
@@ -334,7 +334,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     end
   rescue
     e ->
-      Logger.error("XML parsing error in calendar-user-address-set", error: LogFormat.reason(e))
+      Logger.error("XML parsing error in calendar-user-address-set", error_type: e.__struct__)
       {:error, "Failed to parse calendar-user-address-set response"}
   end
 
@@ -359,7 +359,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     {:ok, %{write: write, read: read}}
   rescue
     e ->
-      Logger.error("XML parsing error in calendar-proxy-for", error: LogFormat.reason(e))
+      Logger.error("XML parsing error in calendar-proxy-for", error_type: e.__struct__)
       {:error, "Failed to parse calendar-proxy-for response"}
   end
 
@@ -385,7 +385,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
     end
   rescue
     e ->
-      Logger.error("XML parsing error in displayname", error: LogFormat.reason(e))
+      Logger.error("XML parsing error in displayname", error_type: e.__struct__)
       {:error, "Failed to parse displayname response"}
   end
 
@@ -476,10 +476,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
          has_privilege_set: true,
          has_read_privilege: false,
          has_write_privilege: false,
-         has_free_busy_privilege: false,
-         href: href
+         has_free_busy_privilege: false
        }) do
-    Logger.debug("CalDAV calendar excluded: privilege set grants no read access", href: href)
+    Logger.debug("CalDAV calendar excluded: privilege set grants no read access")
     false
   end
 
@@ -490,14 +489,11 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.XmlHandler do
   # "Aufgaben" collection).
   defp include_calendar?(%{is_calendar: true, component_names: []}), do: true
 
-  defp include_calendar?(%{is_calendar: true, component_names: names, href: href}) do
+  defp include_calendar?(%{is_calendar: true, component_names: names}) do
     if Enum.any?(names, &(String.upcase(&1) == "VEVENT")) do
       true
     else
-      Logger.debug("CalDAV calendar excluded: no VEVENT in supported-calendar-component-set",
-        href: href,
-        component_names: names
-      )
+      Logger.debug("CalDAV calendar excluded: no VEVENT in supported-calendar-component-set")
 
       false
     end

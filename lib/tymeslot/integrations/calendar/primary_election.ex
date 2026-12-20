@@ -116,7 +116,8 @@ defmodule Tymeslot.Integrations.Calendar.PrimaryElection do
 
   @doc """
   Adopts `integration` as its user's primary calendar when they have none, or
-  the one they have is inactive or gone. Call it inside `under_lock/3`.
+  the one they have is inactive, known to be unbookable, or gone. Call it
+  inside `under_lock/3`.
 
   A read-only integration is never adopted: it blocks time but refuses every
   write. Nor is one waiting to be reconnected, which `elect_next/2` would
@@ -148,7 +149,8 @@ defmodule Tymeslot.Integrations.Calendar.PrimaryElection do
     end
   end
 
-  defp active_row?({:ok, %{user_id: user_id, is_active: true}}, user_id), do: true
+  defp active_row?({:ok, %{user_id: user_id, is_active: true} = integration}, user_id),
+    do: BookingEligibility.bookable?(integration)
 
   defp active_row?(
          {:error, :requires_reencryption, %{user_id: user_id, is_active: true}},
