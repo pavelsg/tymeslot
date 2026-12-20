@@ -280,12 +280,13 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
 
       assert reloaded.base_url == "https://caldav.new.example.com"
       assert reloaded.username == "bob"
+      assert reloaded.provider_account_id == "https://caldav.new.example.com||bob"
       assert reloaded.calendar_paths == ["/a/"]
       assert Enum.find(reloaded.calendar_list, &(&1.path == "/a/")).selected == true
       assert Enum.find(reloaded.calendar_list, &(&1.path == "/b/")).selected == false
     end
 
-    test "keeps each known calendar's blocking choice, whatever is selected now", %{
+    test "keeps each known calendar's blocking choice on the same account", %{
       integration: integration
     } do
       {:ok, integration} =
@@ -304,9 +305,9 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionTest do
 
       payload = %{
         credentials: %{
-          url: "https://caldav.new.example.com",
-          username: "bob",
-          password: "bobpass"
+          url: "https://caldav.example.com",
+          username: "alice",
+          password: "newpass"
         },
         calendars: [
           %{"id" => "/a/", "path" => "/a/", "name" => "A", "type" => "calendar"},

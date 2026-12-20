@@ -74,19 +74,23 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   def validate_held_paths(nil, _paths, _account_id), do: :ok
 
   def validate_held_paths(integration, paths, account_id) do
-    if account_changed?(integration, account_id),
+    if ManagedAccount.replacement?(integration, account_id),
       do: :ok,
       else: require_held_paths(held_ids(integration), paths, integration.base_url)
   end
 
-  @doc "Allows a different provider account only for an idle, paused integration."
+  @doc "Allows a replacement only for a consistent, idle, paused integration."
   @spec validate_account_move(row() | nil, String.t()) :: :ok | {:error, :calendar_conflict}
   def validate_account_move(row, account_id) do
-    if account_changed?(row, account_id) and
-         (row.is_active or CalendarManagedIntegrationQueries.in_use?(row.id)) do
-      {:error, :calendar_conflict}
-    else
-      :ok
+    cond do
+      not ManagedAccount.consistent?(row) ->
+        {:error, :calendar_conflict}
+
+      ManagedAccount.replacement?(row, account_id) ->
+        CalendarManagedIntegrationQueries.validate_replacement(row)
+
+      true ->
+        :ok
     end
   end
 
@@ -141,7 +145,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     with :ok <-
            CalendarManagedIntegrationQueries.lock_cache(
              expected,
-             account_changed?(expected, account_id)
+             ManagedAccount.replacement?(expected, account_id)
            ),
          {:ok, %UserSchema{deletion_scheduled_at: nil} = owner} <-
            UserQueries.get_user_for_no_key_update(user_id),
@@ -190,7 +194,10 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     supplied_id = Map.get(attrs, :provider_account_id, current_account_id)
 
     if Enum.all?(Map.keys(attrs), &(&1 in @editable_fields)) and
-         (supplied_id == account_id or map_size(attrs) == 0) do
+         ManagedAccount.identity(supplied_id) == ManagedAccount.identity(account_id) and
+         ManagedAccount.connection_matches?(current, attrs, account_id) and
+         (not ManagedAccount.replacement?(current, account_id) or
+            Map.has_key?(attrs, :calendar_list)) do
       :ok
     else
       {:error, :invalid_manifest}
@@ -215,10 +222,12 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
 
   defp persist(%CalendarIntegrationSchema{} = current, %{attrs: attrs}) do
     account_id = Map.get(attrs, :provider_account_id, current.provider_account_id)
-    account_changed? = account_changed?(current, account_id)
+    account_changed? = ManagedAccount.replacement?(current, account_id)
 
     selection_source =
-      if account_changed?, do: %{current | default_booking_calendar_id: nil}, else: current
+      if account_changed?,
+        do: %{current | default_booking_calendar_id: nil, calendar_list: [], calendar_paths: []},
+        else: current
 
     with {:ok, prepared} <- prepare_selection(selection_source, attrs),
          reconnected? = reconnected?(current, prepared),
@@ -244,12 +253,6 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     Enum.any?(@connection_fields, &Map.has_key?(attrs, &1)) or
       (current.needs_reauth and Map.has_key?(attrs, :calendar_list))
   end
-
-  defp account_changed?(nil, _account_id), do: false
-
-  defp account_changed?(current, account_id),
-    do:
-      ManagedAccount.identity(account_id) != ManagedAccount.identity(current.provider_account_id)
 
   defp prepare_selection(current, %{calendar_list: [_entry | _rest] = calendars} = attrs) do
     held = held_ids(current)

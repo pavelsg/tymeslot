@@ -46,6 +46,14 @@ defmodule Tymeslot.Integrations.Calendar.CalendarManagedIntegrationQueries do
     |> Repo.update(log: false)
   end
 
+  @doc "Refuses replacement while a managed account is active or the integration is in use."
+  @spec validate_replacement(CalendarIntegrationSchema.t()) :: :ok | {:error, :calendar_conflict}
+  def validate_replacement(%CalendarIntegrationSchema{} = row) do
+    if (is_binary(row.managed_key) and row.is_active) or in_use?(row.id),
+      do: {:error, :calendar_conflict},
+      else: :ok
+  end
+
   @doc "Checks for native activity that must stay with this calendar account."
   @spec in_use?(pos_integer()) :: boolean()
   def in_use?(integration_id) do
@@ -106,13 +114,15 @@ defmodule Tymeslot.Integrations.Calendar.CalendarManagedIntegrationQueries do
   # A sync token from another account cannot describe collections on the
   # new account, even when it happens to use the same path strings.
   defp reset_provider_sync(changeset, true) do
-    Changeset.change(changeset,
+    changeset
+    |> Changeset.change(
       caldav_sync_tokens: %{},
       caldav_sync_tier: nil,
       default_booking_calendar_id: nil,
       last_external_sync_at: nil,
       last_full_sync_at: nil
     )
+    |> Changeset.put_embed(:removed_calendars, [])
   end
 
   defp reset_provider_sync(changeset, false), do: changeset

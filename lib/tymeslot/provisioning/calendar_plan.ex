@@ -19,6 +19,7 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   }
 
   alias Tymeslot.Integrations.Calendar.CalDAV.Provider
+  alias Tymeslot.Integrations.Calendar.ManagedAccount
   alias Tymeslot.Integrations.Calendar.Shared.PathUtils
   alias Tymeslot.Integrations.Shared.IntegrationNameValidator
   alias Tymeslot.Security.{Encryption, InputProcessor}
@@ -48,6 +49,7 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
     with true <- ProviderConfig.provider_enabled?(:caldav),
          true <- Enum.all?(Map.keys(attrs), &(&1 in @fields)),
          true <- caldav?(stored, attrs),
+         :ok <- validate_binding(stored),
          {:ok, plan} <- candidate(stored, attrs) do
       {:ok, plan}
     else
@@ -57,6 +59,10 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   end
 
   def prepare(_stored, _attrs), do: {:error, :invalid_manifest}
+
+  defp validate_binding(stored) do
+    if ManagedAccount.consistent?(stored), do: :ok, else: {:error, :calendar_conflict}
+  end
 
   defp candidate(stored, attrs) do
     with {:ok, changes} <- public_changes(stored, attrs),

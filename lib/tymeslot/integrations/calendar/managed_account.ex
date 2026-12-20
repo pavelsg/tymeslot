@@ -25,6 +25,33 @@ defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
 
   def identity(nil), do: nil
 
+  @doc "Checks whether the row's recorded account and actual credentials identify the same CalDAV account."
+  @spec consistent?(CalendarIntegrationSchema.t() | nil) :: boolean()
+  def consistent?(nil), do: true
+
+  def consistent?(%CalendarIntegrationSchema{} = row) do
+    connection_matches?(row, %{}, row.provider_account_id)
+  end
+
+  @doc "Checks the effective connection against a CalDAV account ID using the provided edits."
+  @spec connection_matches?(CalendarIntegrationSchema.t() | nil, map(), String.t() | nil) ::
+          boolean()
+  def connection_matches?(row, attrs, account_id) do
+    case identity(account_id) do
+      nil -> false
+      expected -> connection_identity(row, attrs) == expected
+    end
+  end
+
+  @doc "Identifies a replacement or a repair whose prior provider state cannot be kept."
+  @spec replacement?(CalendarIntegrationSchema.t() | nil, String.t()) :: boolean()
+  def replacement?(nil, _account_id), do: false
+
+  def replacement?(%CalendarIntegrationSchema{} = row, account_id) do
+    identity(row.provider_account_id) != identity(account_id) or
+      not connection_matches?(row, %{}, account_id)
+  end
+
   @doc "Checks any active or paused CalDAV row for a conflicting account."
   @spec conflict?([CalendarIntegrationSchema.t()], String.t() | nil, pos_integer() | nil) ::
           boolean()
@@ -54,19 +81,27 @@ defmodule Tymeslot.Integrations.Calendar.ManagedAccount do
 
   defp occupied?(%{provider_account_id: candidate_id}, _candidate, candidate_id), do: true
 
-  defp occupied?(row, {url, _username} = candidate, _candidate_id) do
-    # Dashboard reconnections can replace the login without rewriting the
-    # account ID. The native unique index still reserves that old ID, and
-    # the current login must be checked as well.
-    identity(row.provider_account_id) == candidate or
-      (is_binary(row.base_url) and canonical_url(row.base_url) == url and
-         actual_login?(row.username_encrypted, candidate))
+  defp occupied?(row, candidate, _candidate_id) do
+    # A legacy reconnect can leave its previous ID reserved by the unique
+    # index while its actual credentials occupy a second account.
+    identity(row.provider_account_id) == candidate or connection_identity(row, %{}) == candidate
   end
 
-  defp actual_login?(encrypted, {_url, username}) do
-    case Encryption.decrypt_with_status(encrypted) do
-      {:ok, ^username} -> true
-      _different_or_unreadable -> false
+  defp connection_identity(row, attrs) do
+    server = Map.get(attrs, :base_url, row && row.base_url)
+    username = Map.get_lazy(attrs, :username, fn -> stored_username(row) end)
+
+    if is_binary(server) and server != "" and is_binary(username) and username != "" do
+      {canonical_url(server), username}
+    end
+  end
+
+  defp stored_username(nil), do: nil
+
+  defp stored_username(%CalendarIntegrationSchema{username_encrypted: ciphertext}) do
+    case Encryption.decrypt_with_status(ciphertext) do
+      {:ok, username} -> username
+      _unreadable -> nil
     end
   end
 

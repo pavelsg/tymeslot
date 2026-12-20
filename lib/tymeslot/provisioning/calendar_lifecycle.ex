@@ -79,10 +79,16 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
              user_id,
              connection,
              selection,
-             plan.stored && plan.stored.calendar_list
+             existing_calendars(plan)
            ) do
       {:ok, Map.merge(plan.attrs, discovered)}
     end
+  end
+
+  defp existing_calendars(%CalendarPlan{stored: nil}), do: nil
+
+  defp existing_calendars(%CalendarPlan{stored: stored, account_id: account_id}) do
+    if ManagedAccount.replacement?(stored, account_id), do: nil, else: stored.calendar_list
   end
 
   defp apply_plan(_user_id, _key, _plan, attrs, _guard_owner) when map_size(attrs) == 0,

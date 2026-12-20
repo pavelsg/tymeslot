@@ -83,6 +83,7 @@ defmodule Tymeslot.Integrations.Calendar.ReconnectionDelegatedCalendarsTest do
         user: user,
         provider: "caldav",
         base_url: @base_url,
+        provider_account_id: @base_url <> "||bob",
         username_encrypted: Encryption.encrypt("bob"),
         password_encrypted: Encryption.encrypt("expired"),
         needs_reauth: true,

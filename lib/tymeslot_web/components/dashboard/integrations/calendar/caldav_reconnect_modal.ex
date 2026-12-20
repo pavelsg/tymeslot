@@ -114,6 +114,12 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavReconnect
         Flash.error(dgettext("dashboard_calendar_providers", "Integration not found"))
         {:noreply, reset_state(socket)}
 
+      {:error, :calendar_conflict} ->
+        {:noreply,
+         socket
+         |> assign(form_errors: %{generic: [Reconnection.account_change_refusal_message()]})
+         |> assign(form_values: params, is_submitting: false)}
+
       {:error, reason} when is_binary(reason) ->
         {:noreply,
          socket
@@ -185,6 +191,10 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavReconnect
       {:error, :not_found} ->
         Flash.error(dgettext("dashboard_calendar_providers", "Integration not found"))
         {:noreply, reset_state(socket)}
+
+      {:error, :calendar_conflict} ->
+        Flash.error(Reconnection.account_change_refusal_message())
+        {:noreply, assign(socket, :is_submitting, false)}
 
       {:error, {:changeset, cs}} ->
         Flash.error(

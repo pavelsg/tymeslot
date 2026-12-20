@@ -493,6 +493,8 @@ defmodule TymeslotWeb.OnboardingLive.CalendarHandlers do
         "Cannot reactivate - another active integration already uses this account"
       )
 
+  defp reconnect_error(:calendar_conflict), do: Reconnection.account_change_refusal_message()
+
   defp reconnect_error(:not_found),
     do: dgettext("dashboard_calendar_providers", "Integration not found")
 

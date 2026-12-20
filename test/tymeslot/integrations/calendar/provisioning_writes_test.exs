@@ -12,6 +12,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWritesTest do
     Selection
   }
 
+  alias Tymeslot.Security.Encryption
   alias Tymeslot.Workers.SyncCalDavCalendarWorker
 
   @moduletag :calendar
@@ -34,6 +35,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWritesTest do
         is_active: false,
         base_url: @server,
         provider_account_id: @original,
+        username_encrypted: Encryption.encrypt("old-login"),
         calendar_list: [selected],
         calendar_paths: [@path],
         caldav_sync_tokens: %{@path => "old-token"},
@@ -78,6 +80,26 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWritesTest do
     insert(:meeting, organizer_user_id: row.user_id, calendar_integration_id: row.id)
     assert {:error, :calendar_conflict} = apply_move(row)
     assert Repo.reload!(row).provider_account_id == @original
+  end
+
+  test "the proposed account ID must agree with the effective endpoint and username", %{row: row} do
+    attrs = %{
+      base_url: "https://different.example.com",
+      username: "new-login",
+      provider_account_id: @original
+    }
+
+    assert {:error, :invalid_manifest} =
+             ProvisioningWrites.apply(
+               row.user_id,
+               row.managed_key,
+               row,
+               @original,
+               fn _user -> :ok end,
+               fn _current -> {:ok, attrs} end
+             )
+
+    assert Repo.reload!(row) == row
   end
 
   test "a running native sync prevents a replacement", %{row: row} do

@@ -774,3 +774,8 @@ msgstr "Použít pro rezervace"
 #, elixir-autogen, elixir-format
 msgid "Use for bookings makes another calendar the default for their future bookings. Meetings already booked stay where they are, and the previous default keeps blocking your availability until you change it."
 msgstr "Tlačítkem „Použít pro rezervace“ nastavíte pro jejich budoucí rezervace jiný výchozí kalendář. Už zarezervované schůzky zůstanou tam, kde jsou, a dosavadní výchozí kalendář bude blokovat vaši dostupnost, dokud to nezměníte."
+
+#: lib/tymeslot/integrations/calendar/reconnection.ex
+#, elixir-autogen, elixir-format
+msgid "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
+msgstr ""

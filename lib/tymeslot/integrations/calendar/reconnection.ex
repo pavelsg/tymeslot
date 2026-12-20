@@ -17,11 +17,10 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   (`selected_paths/1`) in the picker UI so a same-account reconnect keeps the
   prior choices unless the user changes them.
 
-  The calendars other people delegated to the account survive a reconnect,
-  whether or not it changes the account: they are the owner's own setting,
-  not the login's. A CalDAV-family discovery is given the calendars the
-  integration lists, so a delegated one is only dropped when the server says
-  it is gone (`CalDAV.ProxyDiscovery`). An Exchange discovery reads the
+  On a same-account CalDAV reconnect, discovery receives the stored calendar
+  list so a delegated calendar survives a temporary provider failure
+  (`CalDAV.ProxyDiscovery`). Replacing the CalDAV account starts a new
+  selection and resets the stored provider state. An Exchange discovery reads the
   login's own mailbox alone, and the stored calendars of the mailboxes the
   integration lists are carried over as they are
   (`Selection.against_listed_mailboxes/2`). Reading them would let one
@@ -34,21 +33,46 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   credentials can point the integration at another account.
   """
 
+  use Gettext, backend: TymeslotWeb.Gettext
+
   alias Tymeslot.Auth
   alias Tymeslot.Integrations.Calendar.Blocking
-  alias Tymeslot.Integrations.Calendar.CalendarEntry
+
+  alias Tymeslot.Integrations.Calendar.{
+    BookingEligibility,
+    CalendarEntry,
+    CalendarIntegrationQueries,
+    CalendarManagedIntegrationQueries,
+    CalendarSelectionQueries,
+    Creation,
+    Defaults,
+    ManagedAccount,
+    PrimaryElection
+  }
+
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Connection
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Orchestration.Workflows
   alias Tymeslot.Integrations.Calendar.Selection
   alias Tymeslot.Integrations.Calendar.Shared.PathUtils
+  alias Tymeslot.Integrations.HealthCheck.UserRecovery
   alias Tymeslot.Integrations.Telemetry
+  alias Tymeslot.Repo
   alias Tymeslot.Security.SsrfGuard
   alias Tymeslot.Utils.UriUtils
 
   @type integration :: CalendarIntegrationSchema.t()
   @type params :: %{optional(String.t()) => term()}
+
+  @doc "Explains the dashboard refusal to replace a CalDAV account."
+  @spec account_change_refusal_message() :: String.t()
+  def account_change_refusal_message do
+    dgettext(
+      "dashboard_calendar_providers",
+      "Could not change the CalDAV account. Check for another connection using it. Pause a managed calendar and resolve any linked bookings or pending sync work before trying again."
+    )
+  end
 
   @type reconnect_ok ::
           {:ok, :needs_calendar_selection, %{calendars: [map()], credentials: map()}}
@@ -87,16 +111,38 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
         integration.user_id,
         skip_breaker: true,
         verify_ssl: integration.verify_ssl,
-        known_calendars: integration.calendar_list
+        known_calendars: known_calendars(integration, url, username)
       )
     end
 
     discover = Keyword.get(opts, :discover, default_discover)
 
-    with :ok <- check_new_address_port(integration, Map.get(params, "url")) do
+    with :ok <- check_new_address_port(integration, Map.get(params, "url")),
+         :ok <- check_caldav_replacement(integration, params) do
       apply_account_change(integration, params, discover)
     end
   end
+
+  defp known_calendars(%{provider: "caldav"} = integration, url, username) do
+    if caldav_replacement?(integration, url, username), do: [], else: integration.calendar_list
+  end
+
+  defp known_calendars(integration, _url, _username), do: integration.calendar_list
+
+  defp caldav_replacement?(integration, url, username) do
+    case Creation.caldav_account_id(url, username) do
+      nil -> false
+      account_id -> ManagedAccount.replacement?(integration, account_id)
+    end
+  end
+
+  defp check_caldav_replacement(%{provider: "caldav"} = integration, params) do
+    if caldav_replacement?(integration, params["url"], params["username"]),
+      do: CalendarManagedIntegrationQueries.validate_replacement(integration),
+      else: :ok
+  end
+
+  defp check_caldav_replacement(_integration, _params), do: :ok
 
   # A new address is held to the port rule before discovery connects to it.
   # The stored one is not, so an integration saved on another port can still
@@ -138,7 +184,7 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
         ) ::
           {:ok, integration()}
           | {:error, :not_found | :reauthentication_required}
-          | {:error, :no_calendars_selected}
+          | {:error, :no_calendars_selected | :calendar_conflict}
           | {:error, {:changeset, Ecto.Changeset.t()}}
   def finalise_for_user(
         user_id,
@@ -220,11 +266,12 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
   @doc """
   Persist the new URL, credentials, and calendar selection picked by the
   user. Returns `{:error, :no_calendars_selected}` if the selection is
-  empty.
+  empty. An inconsistent CalDAV binding is repaired as a replacement, with
+  the same checks for a paused managed calendar and outstanding work.
   """
   @spec finalise_account_change(integration(), map(), [String.t()]) ::
           {:ok, integration()}
-          | {:error, :no_calendars_selected}
+          | {:error, :no_calendars_selected | :calendar_conflict | :not_found}
           | {:error, {:changeset, Ecto.Changeset.t()}}
   def finalise_account_change(%CalendarIntegrationSchema{} = integration, payload, selected_paths) do
     valid_paths = Enum.filter(selected_paths, fn p -> is_binary(p) and p != "" end)
@@ -271,20 +318,8 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
     end
   end
 
-  # Whether each calendar blocks is carried over from the row as it stands
-  # under its lock, not from `integration`, read before it: reconnecting
-  # undoes neither the owner's choices nor one made in between. A booking
-  # calendar stays selected and blocking whatever was ticked
-  # (`Blocking.replace_selection/2`).
   defp persist_account_change(integration, calendar_list, credential_attrs) do
-    build = fn stored ->
-      {Selection.carry_blocking_choices(calendar_list, stored.calendar_list), credential_attrs}
-    end
-
-    case Blocking.replace_selection(integration, build) do
-      # Discovery has just reached the server with these credentials, so a
-      # breaker its earlier failures opened is closed rather than left to
-      # refuse the reconnected integration until it times out.
+    case save_reconnection(integration, calendar_list, credential_attrs) do
       {:ok, updated} ->
         Connection.reset_host_breaker(updated)
         Telemetry.reconnected(:calendar, updated.provider)
@@ -293,8 +328,86 @@ defmodule Tymeslot.Integrations.Calendar.Reconnection do
       {:error, %Ecto.Changeset{} = cs} ->
         {:error, {:changeset, cs}}
 
-      {:error, :not_found} ->
-        {:error, :not_found}
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp save_reconnection(%{provider: "caldav"} = integration, calendar_list, attrs) do
+    case Creation.caldav_account_id(attrs.base_url, attrs.username) do
+      nil ->
+        {:error, :calendar_conflict}
+
+      account_id ->
+        save_caldav(integration, calendar_list, Map.put(attrs, :provider_account_id, account_id))
+    end
+  end
+
+  defp save_reconnection(integration, calendar_list, attrs) do
+    Blocking.replace_selection(integration, fn stored ->
+      {Selection.carry_blocking_choices(calendar_list, stored.calendar_list), attrs}
+    end)
+  end
+
+  defp save_caldav(integration, calendar_list, attrs) do
+    PrimaryElection.under_lock(
+      integration.user_id,
+      fn ->
+        with {:ok, stored} <- CalendarSelectionQueries.lock_stored(integration.id),
+             {:ok, saved} <- reconcile_caldav(stored, calendar_list, attrs) do
+          saved
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end,
+      cache_of: [integration.id]
+    )
+  end
+
+  defp reconcile_caldav(stored, calendar_list, attrs) do
+    replacement? = ManagedAccount.replacement?(stored, attrs.provider_account_id)
+    rows = CalendarIntegrationQueries.list_all_for_user_encrypted(stored.user_id)
+
+    cond do
+      ManagedAccount.conflict?(rows, attrs.provider_account_id, stored.id) ->
+        {:error, :calendar_conflict}
+
+      replacement? ->
+        replace_caldav_account(stored, calendar_list, attrs)
+
+      true ->
+        # Preserve equivalent legacy ID spellings and read blocking choices under the lock.
+        credentials = Map.delete(attrs, :provider_account_id)
+        list = Selection.carry_blocking_choices(calendar_list, stored.calendar_list)
+        Blocking.replace_selection(stored, list, credentials)
+    end
+  end
+
+  defp replace_caldav_account(stored, calendar_list, attrs) do
+    prepared = Map.merge(attrs, Selection.calendar_list_attrs(calendar_list))
+
+    with :ok <- CalendarManagedIntegrationQueries.validate_replacement(stored),
+         :ok <- CalendarManagedIntegrationQueries.clear_events(stored.id, true),
+         {:ok, saved} <- CalendarManagedIntegrationQueries.update(stored, prepared, true, true),
+         {:ok, saved} <- Defaults.ensure_default_booking_calendar(saved) do
+      rebalance_primary(saved)
+      UserRecovery.mark_user_recovered(:calendar, saved.id)
+      {:ok, saved}
+    end
+  end
+
+  defp rebalance_primary(%{is_active: false}), do: :ok
+
+  defp rebalance_primary(saved) do
+    cond do
+      BookingEligibility.bookable?(saved) ->
+        PrimaryElection.adopt_if_vacant(saved)
+
+      PrimaryElection.stored_primary_id(saved.user_id) == saved.id ->
+        PrimaryElection.elect_next(saved.user_id, [saved.id])
+
+      true ->
+        :ok
     end
   end
 
