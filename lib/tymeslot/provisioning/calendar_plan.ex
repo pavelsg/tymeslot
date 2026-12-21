@@ -1,6 +1,6 @@
 defmodule Tymeslot.Provisioning.CalendarPlan do
   @moduledoc """
-  Compares one management declaration to an encrypted CalDAV integration.
+  Compares a management declaration to a CalDAV integration or event feed.
   Only settings that differ enter the write plan. Omitted credentials stay
   bound to the saved HTTPS origin. Credentials needed for a comparison or
   probe are opened in memory and excluded from inspection.
@@ -22,6 +22,7 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   alias Tymeslot.Integrations.Calendar.ManagedAccount
   alias Tymeslot.Integrations.Calendar.Shared.PathUtils
   alias Tymeslot.Integrations.Shared.IntegrationNameValidator
+  alias Tymeslot.Provisioning.SubscriptionPlan
   alias Tymeslot.Security.{Encryption, InputProcessor}
   alias Tymeslot.Utils.UriUtils
 
@@ -37,9 +38,9 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   @type selection :: :all | [String.t()]
   @type t :: %__MODULE__{
           stored: row(),
-          account_id: String.t(),
+          account_id: ManagedAccount.target(),
           attrs: map(),
-          verify: {ProvisioningDiscovery.connection(), selection()} | nil
+          verify: {ProvisioningDiscovery.connection(), selection()} | :subscription | nil
         }
 
   @doc """
@@ -49,6 +50,11 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   """
   @spec prepare(row(), map()) ::
           {:ok, t()} | {:error, :invalid_manifest | :calendar_test_failed | :calendar_conflict}
+  def prepare(nil, %{"provider" => "ics_url"} = attrs), do: prepare_subscription(nil, attrs)
+
+  def prepare(%CalendarIntegrationSchema{provider: "ics_url"} = stored, attrs),
+    do: prepare_subscription(stored, attrs)
+
   def prepare(stored, attrs) when is_non_struct_map(attrs) do
     with true <- ProviderConfig.provider_enabled?(:caldav),
          true <- Enum.all?(Map.keys(attrs), &(&1 in @fields)),
@@ -63,6 +69,16 @@ defmodule Tymeslot.Provisioning.CalendarPlan do
   end
 
   def prepare(_stored, _attrs), do: {:error, :invalid_manifest}
+
+  defp prepare_subscription(stored, attrs) do
+    case SubscriptionPlan.prepare(stored, attrs) do
+      {:ok, account_id, changes, verify} ->
+        {:ok, %__MODULE__{stored: stored, account_id: account_id, attrs: changes, verify: verify}}
+
+      {:error, _code} = error ->
+        error
+    end
+  end
 
   defp validate_binding(stored) do
     if ManagedAccount.consistent?(stored), do: :ok, else: {:error, :calendar_conflict}

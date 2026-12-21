@@ -3,6 +3,7 @@
 import argparse
 import base64
 import binascii
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ DAV_PASSWORD = "provision-rpc-dav-secret"
 DAV_PRINCIPAL = "/principals/owner/"
 DAV_HOME = "/calendars/owner/"
 PROVIDER_CANARY = b"provision-rpc-provider-body-canary"
+FEED_TOKEN = "provision-rpc-feed-token-canary"
 
 
 class State:
@@ -34,6 +36,7 @@ class State:
         self.smtp_messages = []
         self.smtp_accepted = 0
         self.dav_methods = {}
+        self.feed_requests = 0
 
     def snapshot(self):
         """Returns counters without including submitted credentials or bodies."""
@@ -45,6 +48,7 @@ class State:
                 "smtp_accepted": self.smtp_accepted,
                 "dav_requests": sum(self.dav_methods.values()),
                 "dav_methods": self.dav_methods.copy(),
+                "feed_requests": self.feed_requests,
             }
 
     def apply(self, options):
@@ -200,8 +204,11 @@ class HttpFixture(BaseHTTPRequestHandler):
                 methods = self.server.state.dav_methods
                 # The diagnostics expose method counters only. An unknown
                 # method can be arbitrary client input, so do not store it.
-                method = self.command if self.command in {"PROPFIND", "REPORT"} else "other"
-                methods[method] = methods.get(method, 0) + 1
+                if self.command == "GET" and self.path.startswith("/feeds/"):
+                    self.server.state.feed_requests += 1
+                else:
+                    method = self.command if self.command in {"PROPFIND", "REPORT", "PUT"} else "other"
+                    methods[method] = methods.get(method, 0) + 1
         return parsed
 
     def log_message(self, _format, *_args):
@@ -216,7 +223,18 @@ class HttpFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        """Returns safe fixture counters only on the control listener."""
+        """Serves test feeds over TLS and counters on the control listener."""
+        if not self.server.control:
+            for name, hour in (("personal", 9), ("team", 11)):
+                if self.path == f"/feeds/{name}.ics?token={FEED_TOKEN}":
+                    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+                    body = "\r\n".join((
+                        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT",
+                        f"UID:rpc-feed-{name}@example.net", f"DTSTART:{day}T{hour:02}0000Z",
+                        f"DTEND:{day}T{hour+1:02}0000Z", "SUMMARY:Busy", "END:VEVENT",
+                        "END:VCALENDAR", "",
+                    ))
+                    return self.send(body.encode(), content_type="text/calendar")
         if not self.server.control or self.path != "/stats":
             return self.send(b"", 404)
         self.send(json.dumps(self.server.state.snapshot()).encode())
@@ -241,6 +259,21 @@ class HttpFixture(BaseHTTPRequestHandler):
     def do_REPORT(self):
         """Answer calendar queries with an empty set of events."""
         self.dav_reply(lambda: "")
+
+    def do_PUT(self):
+        """Accepts a test booking only into the authenticated writable DAV collection."""
+        state = self.server.state
+        with state.changed:
+            password = state.dav_password
+        auth = base64.b64encode(f"{DAV_LOGIN}:{password}".encode()).decode()
+        if self.server.control or self.headers.get("Authorization") != f"Basic {auth}":
+            return self.send(b"", 401)
+        if not self.path.startswith(DAV_HOME + "work/") or not self.path.endswith(".ics"):
+            return self.send(b"", 403)
+        length = int(self.headers.get("Content-Length", 0))
+        if not 0 < length <= 65_536 or b"BEGIN:VEVENT" not in self.rfile.read(length):
+            return self.send(b"", 400)
+        self.send(b"", 201)
 
     def dav_reply(self, build_responses):
         """Authenticate and consume a DAV request before sending a multistatus."""

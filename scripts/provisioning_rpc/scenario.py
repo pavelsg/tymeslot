@@ -34,6 +34,7 @@ DAV_LOGIN = "provision-rpc-dav-user"
 DAV_PASSWORD = "provision-rpc-dav-secret"
 BAD_DAV_PASSWORD = "provision-rpc-bad-dav-secret"
 PROVIDER_BODY = "provision-rpc-provider-body-canary"
+FEED_TOKEN = "provision-rpc-feed-token-canary"
 WORK = "/calendars/owner/work/"
 BUSY = "/calendars/owner/busy/"
 ASSETS = ROOT / "test/support/fixtures/media"
@@ -159,7 +160,7 @@ def redacted(*chunks: bytes) -> None:
     """Check streams and snapshots for synthetic inputs and common encodings."""
     for secret in (HASH, OTHER_HASH, LOGIN, SMTP_PASSWORD, SMTP_LOGIN, DAV_PASSWORD, BAD_DAV_PASSWORD,
                    f"{DAV_LOGIN}:{DAV_PASSWORD}", f"{DAV_LOGIN}:{BAD_DAV_PASSWORD}",
-                   f"{SMTP_LOGIN}:{SMTP_PASSWORD}", f"\0{SMTP_LOGIN}\0{SMTP_PASSWORD}", PROVIDER_BODY):
+                   f"{SMTP_LOGIN}:{SMTP_PASSWORD}", f"\0{SMTP_LOGIN}\0{SMTP_PASSWORD}", PROVIDER_BODY, FEED_TOKEN):
         raw = secret.encode()
         for encoded in (raw, base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
             require(all(encoded not in output for output in chunks), "fixture secret escaped redaction")
@@ -923,6 +924,63 @@ def logs_and_payloads(release: Release) -> None:
     redacted(release.sql("SELECT coalesce(json_agg(args)::text,'[]') FROM oban_jobs"))
 
 
+def provision_event_feeds(release: Release) -> None:
+    """Exercise the packaged RPC, native feed sync, and CalDAV destination together."""
+    email = "feeds@example.net"
+    feeds = {
+        name: {"provider": "ics_url", "name": name.title(), "enabled": True,
+               "subscription_url": f"https://dav.example.com/feeds/{name}.ics?token={FEED_TOKEN}"}
+        for name in ("personal", "team")
+    }
+    declaration = manifest(email, account("feed-owner") | {
+        "calendars": feeds | {"work": calendar() | {"calendar_paths": [WORK]}},
+    })
+
+    before = release.observe()
+    checked = release.apply(declaration, "check")
+    require(resource(checked, "calendars.personal", email) ==
+            {"status": "would_create", "verification": "deferred"}, "check did not defer subscription")
+    release.assert_no_effects(before, "feed check")
+
+    applied = release.apply(declaration)
+    for key in feeds:
+        require(resource(applied, f"calendars.{key}", email) == {"status": "created"}, "subscription not created")
+
+    put_before = release.stats()["dav_methods"].get("PUT", 0)
+    result = release.rpc(f'''
+    {{:ok, owner}} = Tymeslot.Auth.UserQueries.get_user_by_email({json.dumps(email)})
+    # The acceptance harness pauses Oban to keep side-effect measurements
+    # stable. Run the exact jobs enqueued by provisioning on the release node.
+    jobs = Oban.Job |> Tymeslot.Repo.all() |> Enum.filter(&(&1.worker == "Tymeslot.Workers.SyncIcsCalendarWorker"))
+    2 = length(jobs)
+    for job <- jobs, do: :ok = Tymeslot.Workers.SyncIcsCalendarWorker.perform(job)
+    target = Tymeslot.Integrations.Calendar.Runtime.BookingIntegrationResolver.resolve(owner.id)
+    today = Date.utc_today()
+    {{:ok, events}} = Tymeslot.Integrations.Calendar.Runtime.EventFetcher.get_events_for_range_fresh(owner.id, today, Date.add(today, 1))
+    busy = for event <- events, Tymeslot.Integrations.Calendar.CalendarEvent.blocking?(event), do: event.uid
+    {{:ok, start_time}} = DateTime.new(Date.add(today, 1), ~T[14:00:00], "Etc/UTC")
+    {{:ok, _event}} = Tymeslot.Integrations.Calendar.Runtime.Operations.create_event(%{{
+      summary: "RPC booking destination test", start_time: start_time, end_time: DateTime.add(start_time, 30, :minute)
+    }}, owner.id)
+    IO.puts("RPC_FEEDS_RESULT " <> JSON.encode!(%{{target: target.provider, destination: target.default_booking_calendar_id, busy: busy}}))
+    ''')
+    require(result.returncode == 0, "could not read synced availability")
+    expected_uids = {"rpc-feed-personal@example.net", "rpc-feed-team@example.net"}
+    prefix = b"RPC_FEEDS_RESULT "
+    result_lines = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
+    require(len(result_lines) == 1, "feed availability report was missing")
+    ready = json.loads(result_lines[0])
+    require(ready["target"] == "caldav" and ready["destination"] == WORK, "subscription replaced booking destination")
+    require(expected_uids <= set(ready["busy"]), "one or more subscribed events did not block availability")
+    require(release.stats()["dav_methods"].get("PUT", 0) == put_before + 1, "booking did not write to DAV")
+
+    before = release.observe()
+    unchanged = release.apply(declaration, "apply", "unchanged")
+    for key in feeds:
+        require(resource(unchanged, f"calendars.{key}", email) == {"status": "unchanged"}, "feed was rewritten")
+    release.assert_no_effects(before, "unchanged feed apply")
+
+
 def main() -> None:
     """Run the gates in order, keeping read-only measurements ahead of UI activity."""
     release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")))
@@ -930,7 +988,8 @@ def main() -> None:
     caller_fixtures()
     steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
              claims_race, partial_retry, calendar_reauthentication, smtp_failure_and_policy, concurrent_edit,
-             interrupt_rpc_client, browser_and_brand_isolation, preserve_deleted_meeting, logs_and_payloads)
+             interrupt_rpc_client, browser_and_brand_isolation, preserve_deleted_meeting, provision_event_feeds,
+             logs_and_payloads)
     for step in steps:
         name = step.__name__
         try:

@@ -255,12 +255,11 @@ defmodule Tymeslot.Integrations.Calendar.InputValidation do
 
     with {:ok, sanitized_name} <-
            InputValidators.validate_integration_name(params["name"], metadata),
-         {:ok, sanitized_url} <- validate_subscription_url(params["url"], metadata) do
+         {:ok, sanitized_url} <- validate_subscription_url(params["url"]) do
       SecurityLogger.log_security_event("calendar_subscription_form_validation_success", %{
         ip_address: metadata[:ip],
         user_agent: metadata[:user_agent],
-        user_id: metadata[:user_id],
-        url: CredentialFields.sanitize_url_for_logging(sanitized_url)
+        user_id: metadata[:user_id]
       })
 
       {:ok,
@@ -284,9 +283,9 @@ defmodule Tymeslot.Integrations.Calendar.InputValidation do
     end
   end
 
-  # Unlike a CalDAV server address, a feed URL is required: without it there
-  # is nothing at all to subscribe to.
-  defp validate_subscription_url(nil, _metadata) do
+  @doc "Validates and normalizes a required subscription URL without logging or contacting the feed."
+  @spec validate_subscription_url(term()) :: {:ok, String.t()} | {:error, map()}
+  def validate_subscription_url(nil) do
     {:error, %{url: "Enter the calendar feed URL"}}
   end
 
@@ -297,14 +296,14 @@ defmodule Tymeslot.Integrations.Calendar.InputValidation do
   # exact shapes as legitimate tokens (iCloud's `--` suffix, Google's `%40`
   # secret address, hex-looking path segments), so a feed URL is validated
   # directly against its raw bytes instead of through the text sanitiser.
-  defp validate_subscription_url(url, _metadata) when is_binary(url) do
+  def validate_subscription_url(url) when is_binary(url) do
     case Feed.normalise_url(url) do
       "" -> {:error, %{url: "Enter the calendar feed URL"}}
       normalised -> validate_subscription_url_format(normalised)
     end
   end
 
-  defp validate_subscription_url(_value, _metadata) do
+  def validate_subscription_url(_value) do
     {:error, %{url: "Server URL must be text"}}
   end
 

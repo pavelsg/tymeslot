@@ -64,7 +64,7 @@ defmodule Tymeslot.Provisioning do
 
   def reconcile_smtp_file(_path, _options), do: {:error, :invalid_options}
 
-  @doc "Reconciles the project including each owner's managed CalDAV integrations."
+  @doc "Reconciles the project including each owner's managed calendars."
   @spec reconcile_calendars_file(term(), term()) ::
           {:ok, Report.t()} | {:error, Report.t() | :invalid_options}
   def reconcile_calendars_file(path, check: check) when is_boolean(check) do

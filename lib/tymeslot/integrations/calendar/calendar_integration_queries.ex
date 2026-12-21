@@ -173,12 +173,12 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
     |> fetch_decrypted()
   end
 
-  @doc "Reads an executing CalDAV job's configuration behind a concurrent account replacement."
-  @spec get_for_caldav_sync(integer()) ::
+  @doc "Reads an executing calendar job's configuration behind a concurrent account replacement."
+  @spec get_for_managed_sync(integer()) ::
           {:ok, CalendarIntegrationSchema.t()}
           | {:error, :not_found}
           | {:error, :requires_reencryption, CalendarIntegrationSchema.t()}
-  def get_for_caldav_sync(id) do
+  def get_for_managed_sync(id) do
     # The job reaches the row lock only after Oban marked it executing.
     # Either the replacement sees the running job or this read waits and
     # opens the replacement credentials when the write commits.

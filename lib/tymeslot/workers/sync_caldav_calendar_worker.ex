@@ -141,7 +141,7 @@ defmodule Tymeslot.Workers.SyncCalDavCalendarWorker do
     CalendarSyncJob.run(job, &sync(&1, force_full_fetch?),
       max_snoozes: @max_circuit_open_snoozes,
       exhausted_reason: "CalDAV server's circuit breaker did not close within the maximum wait",
-      load: &CalendarIntegrationQueries.get_for_caldav_sync/1
+      load: &CalendarIntegrationQueries.get_for_managed_sync/1
     )
   end
 

@@ -57,9 +57,12 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
   end
 
   defp prediction(%CalendarPlan{stored: nil}), do: {:deferred, :would_create}
-  defp prediction(%CalendarPlan{verify: {_config, _paths}}), do: {:deferred, :would_update}
-  defp prediction(%CalendarPlan{attrs: attrs}) when map_size(attrs) == 0, do: :unchanged
-  defp prediction(%CalendarPlan{}), do: :would_update
+
+  defp prediction(%CalendarPlan{verify: nil, attrs: attrs}) when map_size(attrs) == 0,
+    do: :unchanged
+
+  defp prediction(%CalendarPlan{verify: nil}), do: :would_update
+  defp prediction(%CalendarPlan{}), do: {:deferred, :would_update}
 
   defp confirm_snapshot(user_id, key, plan) do
     rows = CalendarIntegrationQueries.list_all_for_user_encrypted(user_id)
@@ -79,6 +82,11 @@ defmodule Tymeslot.Provisioning.CalendarLifecycle do
   end
 
   defp verified_attrs(_user_id, %CalendarPlan{verify: nil, attrs: attrs}), do: {:ok, attrs}
+
+  defp verified_attrs(user_id, %CalendarPlan{verify: :subscription, attrs: attrs}) do
+    with :ok <- ProvisioningDiscovery.verify_subscription(user_id, attrs.subscription_url),
+         do: {:ok, attrs}
+  end
 
   defp verified_attrs(user_id, %CalendarPlan{verify: {connection, selection}} = plan) do
     with {:ok, discovered} <-

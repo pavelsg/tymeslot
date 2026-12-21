@@ -1,6 +1,6 @@
 defmodule Tymeslot.Provisioning.Integrations do
   @moduledoc """
-  Local validation of SMTP candidates and unattended CalDAV declarations.
+  Local validation of SMTP candidates and unattended calendar declarations.
   Connection tests, discovery and test budgets belong to the apply path.
   """
 
@@ -33,7 +33,7 @@ defmodule Tymeslot.Provisioning.Integrations do
   end
 
   @doc """
-  Plans the owner's managed CalDAV changes and checks both active and paused
+  Plans the owner's managed calendar changes and checks both active and paused
   rows for conflicts. An unmanaged integration can occupy a provider account
   but cannot satisfy a managed key.
   """

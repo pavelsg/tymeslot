@@ -222,11 +222,11 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationSchema do
   @spec account_index() :: String.t()
   def account_index, do: Atom.to_string(@account_index)
 
-  @doc "Builds a new operator-managed CalDAV row using native calendar validations."
+  @doc "Builds a new operator-managed calendar row using native calendar validations."
   @spec provisioned_changeset(map(), String.t()) :: Ecto.Changeset.t()
   def provisioned_changeset(attrs, key) do
     %__MODULE__{}
-    |> changeset(Map.put(attrs, :provider, "caldav"))
+    |> changeset(Map.put_new(attrs, :provider, "caldav"))
     |> put_change(:managed_key, key)
     |> validate_required([:managed_key])
     |> validate_length(:managed_key, max: 255, count: :bytes)

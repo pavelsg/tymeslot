@@ -16,6 +16,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningDiscovery do
   }
 
   alias Tymeslot.Integrations.Calendar.CalDAV.Provider
+  alias Tymeslot.Integrations.Calendar.Ics.Subscription
   alias Tymeslot.Integrations.Calendar.Orchestration.Workflows
   alias Tymeslot.Security.SsrfGuard
   alias Tymeslot.Utils.UriUtils
@@ -65,6 +66,24 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningDiscovery do
   end
 
   def verify(_user_id, _config, _requested, _existing), do: {:error, :calendar_test_failed}
+
+  @doc "Verifies a staged event feed outside the write transaction, returning safe report codes."
+  @spec verify_subscription(pos_integer(), String.t()) :: :ok | {:error, failure()}
+  def verify_subscription(user_id, url) do
+    with :ok <- outside_transaction(),
+         {:ok, _message} <- Subscription.probe(url, user_id) do
+      :ok
+    else
+      {:error, reason} -> {:error, failure_code(reason)}
+    end
+  rescue
+    exception ->
+      Logger.warning("Provisioned subscription verification failed unexpectedly",
+        error_type: exception.__struct__
+      )
+
+      {:error, :dependency_failed}
+  end
 
   defp outside_transaction do
     if CalendarIntegrationLockQueries.in_transaction?(),

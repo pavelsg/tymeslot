@@ -291,6 +291,13 @@ defmodule Tymeslot.Integrations.Calendar.Ics.Feed do
 
   defp parse(body) do
     case ICalParser.parse(body) do
+      {:ok, []} ->
+        # A free/busy-only export is not an empty event feed. Refuse it so
+        # setup does not report a conflict source that will block no time.
+        if Regex.match?(~r/^BEGIN:VFREEBUSY\r?$/im, body),
+          do: {:error, :invalid_ics},
+          else: {:ok, []}
+
       {:ok, events} ->
         {:ok, events}
 

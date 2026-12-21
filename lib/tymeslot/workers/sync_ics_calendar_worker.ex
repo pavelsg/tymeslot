@@ -75,7 +75,12 @@ defmodule Tymeslot.Workers.SyncIcsCalendarWorker do
   def backoff(%Oban.Job{attempt: attempt}), do: Backoff.ladder(attempt, [30, 90, 240, 480])
 
   @impl Oban.Worker
-  def perform(%Oban.Job{} = job), do: CalendarSyncJob.run(job, &sync(&1, job))
+  def perform(%Oban.Job{} = job) do
+    CalendarSyncJob.run(job, &sync(&1, job),
+      provider: "ics_url",
+      load: &CalendarIntegrationQueries.get_for_managed_sync/1
+    )
+  end
 
   defp sync(integration, job) do
     case SyncCycle.run(integration) do

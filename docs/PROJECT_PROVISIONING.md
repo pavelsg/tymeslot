@@ -66,6 +66,12 @@ This example uses placeholders for credentials and a source file digest. The ope
           "password": "<CalDAV app password>",
           "calendar_paths": ["/calendars/studio/work/"],
           "enabled": true
+        },
+        "gmail-personal": {
+          "provider": "ics_url",
+          "name": "Gmail Personal",
+          "subscription_url": "https://example.org/calendar.ics",
+          "enabled": true
         }
       }
     }
@@ -81,6 +87,14 @@ The project ID matches `^[a-z][a-z0-9-]{0,19}$`. `accounts` is a nonempty object
 | Booking brand and embeds | Top-level branding applies to each account's profile booking page. An account's optional `branding` uses the same shape. Preflight validates project settings independently of account overrides. An account logo replaces the inherited logo. With the same theme, account settings override project settings by key. A palette is a single choice. Supply either `color_scheme` or `custom_palette_seed` in a settings block. An account palette choice replaces the inherited palette. A named scheme clears any saved custom seed. If neither field is supplied or inherited, the saved palette is preserved. A different theme uses its own settings and any account overrides. A logo needs a compatible theme, such as Paper. Bookings use the deployment's shared hostname. `allowed_embed_domains` is the complete allowlist, and `[]` disables embedding. |
 | Custom SMTP | For changes that test or activate a sender, enable the instance setting through `CUSTOM_SENDER_ENABLED=true` or the admin UI and grant the owner access if a feature checker is configured. A changed candidate is tested only against the verified owner's address. `starttls` uses port 587 and `implicit_tls` uses port 465. On the same host and port, omitted credentials retain their stored values. Supply both credentials for a new host or port. An omitted `enabled` preserves activation on updates and defaults to `false` on creation. `{"enabled": false}` alone pauses the sender and keeps its settings. Owner change notices follow the native lifecycle. [Custom sender settings](CUSTOM_SENDER.md) |
 | CalDAV | Each managed key is an account-scoped lowercase slug of up to 255 bytes. New integrations require `provider: "caldav"`, a name, an explicit HTTPS URL, a username, and a password. They default to active. With no declared paths, a new integration selects the discovered collections. On update, an omitted list preserves selection. A supplied list selects exactly those collections and must retain any calendar already used as a booking target. Native CalDAV setup requires at least one selected collection. Read-only calendars can block time. A UI-created integration using the same account causes a conflict, including when paused. Before changing an existing integration's endpoint or username, pause it in a separate apply and wait for owner activity to settle. Supply both `username` and `password` explicitly when changing the connection origin (scheme, host, or effective port). Same-origin updates retain omitted credentials. Use a fresh key when the old integration has existing booking references, queued writes, or a running sync. Password rotation on the same account uses the usual connection and discovery checks. If the recorded account ID disagrees with the stored endpoint or username, provisioning reports `calendar_conflict`. Pause the integration in the dashboard and reconnect it with verified credentials to repair the binding. A successful account replacement or repair discards the old cached events and sync state. |
+
+### Read-only calendar subscriptions
+
+Add one `ics_url` entry per feed under the account's `calendars` map. A new entry requires `provider`, `name`, and `subscription_url`. It starts enabled unless `enabled` is `false`, and its busy events block availability after the initial sync. The feed can never receive bookings or replace the account's SOGo or other writable booking destination. The importer supports event feeds (`VEVENT`). A feed containing only `VFREEBUSY` is refused during verification.
+
+Check mode validates the URL and checks ownership and duplicates locally. Apply tests a new or changed URL before saving it, subject to the native per-user connection-test budget. The URL is encrypted, including its path and query, and is omitted from reports. `webcal://` URLs are normalized to `https://`. The native calendar network policy applies. Check and unchanged reapply make no feed requests or enqueue sync jobs. An enabled subscription is refreshed in the background on the native polling schedule, about every 30 minutes.
+
+Omitted fields keep their saved values. A URL may appear once per account, including in paused or dashboard-created subscriptions. Provisioning does not adopt existing dashboard subscriptions. Pause a managed subscription in a separate apply before replacing its URL, and wait for any active sync to finish. A successful replacement clears the old feed's cached events. A revoked URL flagged by the sync worker is reported as `calendar_reauth_required` when the declaration would leave it enabled without a changed URL.
 
 ## Deployment assumptions and limits
 

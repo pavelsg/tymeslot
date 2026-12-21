@@ -76,6 +76,7 @@ defmodule Tymeslot.Infrastructure.Logging.MetadataRedactor do
     calendar_id
     calendar_path
     feed_url
+    subscription_url
   )
 
   # Matched on the whole key or on a `_`-anchored suffix, never as a bare
