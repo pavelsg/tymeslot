@@ -12,6 +12,7 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.Connection
   alias Tymeslot.Integrations.Calendar.Ics.Feed
+  alias Tymeslot.Integrations.Calendar.Ics.Subscription
   alias Tymeslot.Integrations.Calendar.InputValidation, as: CalendarInputValidation
   alias Tymeslot.Integrations.Calendar.ManagedAccount
   alias Tymeslot.Integrations.Calendar.Management
@@ -219,7 +220,7 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
   # including the one used for duplicate detection. Matching on its digest
   # dedupes exactly as well without writing the secret twice.
   defp check_no_duplicate_subscription(user_id, url) do
-    account_id = subscription_account_id(url)
+    account_id = Subscription.account_id(url)
 
     case CalendarIntegrationQueries.get_any_by_account_for_user(user_id, "ics_url", account_id) do
       {:ok, _existing} -> {:error, :duplicate_integration}
@@ -227,57 +228,16 @@ defmodule Tymeslot.Integrations.Calendar.Creation do
     end
   end
 
-  defp subscription_account_id(url) do
-    :sha256 |> :crypto.hash(url) |> Base.encode16(case: :lower)
-  end
-
   defp subscription_attrs(user_id, %{"name" => name, "url" => url} = params) do
-    %{
-      user_id: user_id,
-      name: name,
-      provider: "ics_url",
-      # Only the origin is stored in the clear: enough for the dashboard to
-      # show where the feed comes from, useless to anyone who reads the row.
-      base_url: subscription_origin(url),
-      subscription_url: url,
-      provider_account_id: subscription_account_id(url),
-      calendar_paths: [],
-      calendar_list: [subscription_calendar(params)],
-      is_active: true,
-      all_events_busy: Map.get(params, "all_events_busy", false)
-    }
-  end
-
-  defp subscription_origin(url) do
-    case URI.parse(url) do
-      %URI{scheme: scheme, host: host, port: port} when is_binary(host) ->
-        port_suffix = if port && port not in [80, 443], do: ":#{port}", else: ""
-        "#{scheme}://#{host}#{port_suffix}"
-
-      _unparseable ->
-        nil
-    end
-  end
-
-  # The feed blocks availability unless the form said to show it only.
-  defp subscription_calendar(params) do
-    %CalendarEntry{
-      id: "subscription",
-      path: "subscription",
-      name: "Subscribed calendar",
-      type: "calendar",
-      selected: true,
-      read_only: true,
-      blocks_availability: Map.get(params, "blocks_availability", true)
-    }
+    name
+    |> Subscription.attributes(url, params["blocks_availability"], params["all_events_busy"])
+    |> Map.put(:user_id, user_id)
   end
 
   # Checks the feed is reachable and parses before the integration is saved,
   # through the same rate-limited choke point the CalDAV-family path uses.
   defp probe_subscription(attrs, user_id) do
-    config = %{subscription_url: attrs.subscription_url}
-
-    case Connection.probe(:ics_url, config, {:user, user_id}) do
+    case Subscription.probe(attrs.subscription_url, user_id) do
       {:ok, _message} ->
         {:ok, attrs}
 

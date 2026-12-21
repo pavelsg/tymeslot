@@ -1,6 +1,6 @@
 defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   @moduledoc """
-  Commits a verified CalDAV candidate under the native calendar locks.
+  Commits a verified calendar candidate under the native calendar locks.
 
   The caller supplies the operator's owner guard and preflight snapshot.
   Complete all provider requests before calling this module.
@@ -33,15 +33,19 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   alias Tymeslot.Integrations.Telemetry
   alias Tymeslot.Repo
   alias Tymeslot.Utils.UriUtils
+  alias Tymeslot.Workers.SyncIcsCalendarWorker
 
   # Ignore timestamps, appearance and sync bookkeeping: none affects the
   # candidate or the choices it must preserve. A ciphertext change can mean
   # an edit or a concurrent key rotation; either warrants a fresh read.
   @managed_fields ~w(id user_id managed_key provider provider_account_id name base_url
-                      username_encrypted password_encrypted is_active verify_ssl
+                      username_encrypted password_encrypted subscription_url_encrypted is_active verify_ssl
                       calendar_paths calendar_list default_booking_calendar_id)a
   @editable_fields ~w(name base_url username password is_active provider_account_id
                        calendar_paths calendar_list)a
+  @subscription_fields ~w(name base_url subscription_url is_active provider_account_id)a
+  @new_subscription_fields @subscription_fields ++
+                             ~w(provider calendar_list calendar_paths all_events_busy)a
   @connection_fields [:base_url, :username, :password]
   @max_id 9_223_372_036_854_775_807
   @typep row :: CalendarIntegrationSchema.t()
@@ -77,7 +81,9 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   @spec validate_reauthentication(row() | nil, map()) :: :ok | {:error, :calendar_reauth_required}
   def validate_reauthentication(%CalendarIntegrationSchema{needs_reauth: true} = row, attrs) do
     active? = Map.get(attrs, :is_active, row.is_active)
-    credential_changed? = Map.has_key?(attrs, :username) or Map.has_key?(attrs, :password)
+
+    credential_changed? =
+      Enum.any?([:username, :password, :subscription_url], &Map.has_key?(attrs, &1))
 
     if active? and not credential_changed?, do: {:error, :calendar_reauth_required}, else: :ok
   end
@@ -96,7 +102,8 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   end
 
   @doc "Allows a replacement only for a consistent, idle, paused integration."
-  @spec validate_account_move(row() | nil, String.t()) :: :ok | {:error, :calendar_conflict}
+  @spec validate_account_move(row() | nil, ManagedAccount.target()) ::
+          :ok | {:error, :calendar_conflict}
   def validate_account_move(row, account_id) do
     cond do
       not ManagedAccount.consistent?(row) ->
@@ -118,11 +125,18 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   revision check also guards an unchanged run. Run outside a transaction so
   cache invalidation and recovery jobs happen after the database commit.
   """
-  @spec apply(pos_integer(), String.t(), row() | nil, String.t(), guard_owner(), build()) ::
+  @spec apply(
+          pos_integer(),
+          String.t(),
+          row() | nil,
+          ManagedAccount.target(),
+          guard_owner(),
+          build()
+        ) ::
           {:ok, :created | :updated | :unchanged}
           | {:error, error() | {:committed, error()}}
   def apply(user_id, key, expected, account_id, owner_guard, build)
-      when user_id in 1..@max_id and is_binary(key) and is_binary(account_id) and
+      when user_id in 1..@max_id and is_binary(key) and
              is_function(owner_guard, 1) and is_function(build, 1) do
     cond do
       CalendarIntegrationLockQueries.in_transaction?() ->
@@ -141,11 +155,18 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
   def apply(_user_id, _key, _expected, _account_id, _guard, _build),
     do: {:error, :invalid_manifest}
 
-  defp valid_target?(key, account_id) do
-    byte_size(key) in 1..255 and Regex.match?(~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/, key) and
-      String.valid?(account_id) and String.length(account_id) in 1..255 and
+  defp valid_target?(key, {:ics_url, _digest} = target),
+    do: valid_key?(key) and ManagedAccount.identity(target) != nil
+
+  defp valid_target?(key, account_id) when is_binary(account_id) do
+    valid_key?(key) and String.valid?(account_id) and String.length(account_id) in 1..255 and
       ManagedAccount.identity(account_id) != nil
   end
+
+  defp valid_target?(_key, _account_id), do: false
+
+  defp valid_key?(key),
+    do: byte_size(key) in 1..255 and Regex.match?(~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/, key)
 
   defp write(user_id, key, expected, account_id, owner_guard, build) do
     Repo.transaction(fn ->
@@ -153,7 +174,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     end)
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] ->
-      log_failure("Managed CalDAV commit could not be confirmed", user_id, error)
+      log_failure("Managed calendar commit could not be confirmed", user_id, error)
       {:error, :outcome_unknown}
   end
 
@@ -174,7 +195,7 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     end
   rescue
     error in [DBConnection.ConnectionError, Ecto.ConstraintError, Postgrex.Error] ->
-      log_failure("Managed CalDAV write rolled back", user_id, error)
+      log_failure("Managed calendar write rolled back", user_id, error)
       Repo.rollback(:dependency_failed)
   end
 
@@ -186,7 +207,8 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
          {:ok, attrs} <- build.(current),
          :ok <- validate_attrs(current, attrs, account_id),
          :ok <- validate_reauthentication(current, attrs),
-         {:ok, result} <- persist(current, %{user_id: user_id, key: key, attrs: attrs}) do
+         {:ok, result} <-
+           persist(current, %{user_id: user_id, key: key, attrs: attrs, target: account_id}) do
       result
     else
       {:error, reason} -> Repo.rollback(write_error(reason))
@@ -206,7 +228,21 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
     end
   end
 
-  defp validate_attrs(current, attrs, account_id) when is_non_struct_map(attrs) do
+  defp validate_attrs(current, attrs, {:ics_url, digest} = target)
+       when is_non_struct_map(attrs) do
+    current_account_id = current && current.provider_account_id
+    fields = if current, do: @subscription_fields, else: @new_subscription_fields
+    provider = if current, do: current.provider, else: attrs[:provider]
+
+    if provider == "ics_url" and Enum.all?(Map.keys(attrs), &(&1 in fields)) and
+         Map.get(attrs, :provider_account_id, current_account_id) == digest and
+         ManagedAccount.connection_matches?(current, attrs, target),
+       do: :ok,
+       else: {:error, :invalid_manifest}
+  end
+
+  defp validate_attrs(current, attrs, account_id)
+       when is_non_struct_map(attrs) and is_binary(account_id) do
     current_account_id = current && current.provider_account_id
     supplied_id = Map.get(attrs, :provider_account_id, current_account_id)
 
@@ -225,6 +261,27 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
 
   defp persist(%CalendarIntegrationSchema{} = current, %{attrs: attrs}) when map_size(attrs) == 0,
     do: {:ok, {:unchanged, current, false, false}}
+
+  defp persist(nil, %{user_id: user_id, key: key, attrs: attrs, target: {:ics_url, _digest}}) do
+    with :ok <- AccountTotals.check(:calendar_integrations, user_id),
+         {:ok, saved} <-
+           CalendarManagedIntegrationQueries.insert(Map.put(attrs, :user_id, user_id), key) do
+      {:ok, {:created, saved, false, false}}
+    end
+  end
+
+  defp persist(%CalendarIntegrationSchema{} = current, %{
+         attrs: attrs,
+         target: {:ics_url, _digest} = target
+       }) do
+    replacement? = ManagedAccount.replacement?(current, target)
+
+    with :ok <- CalendarManagedIntegrationQueries.clear_events(current.id, replacement?),
+         {:ok, saved} <-
+           CalendarManagedIntegrationQueries.update(current, attrs, replacement?, replacement?) do
+      {:ok, {:updated, saved, replacement?, !current.is_active and saved.is_active}}
+    end
+  end
 
   defp persist(nil, %{user_id: user_id, key: key, attrs: attrs}) do
     with :ok <- AccountTotals.check(:calendar_integrations, user_id),
@@ -402,10 +459,17 @@ defmodule Tymeslot.Integrations.Calendar.ProvisioningWrites do
       UserRecovery.mark_user_recovered(:calendar, row.id)
     end
 
-    {:ok, status}
+    if row.provider == "ics_url" and row.is_active and (status == :created or resumed?) do
+      case SyncIcsCalendarWorker.enqueue(row.id) do
+        {:ok, _job} -> {:ok, status}
+        {:error, _reason} -> {:error, {:committed, :dependency_failed}}
+      end
+    else
+      {:ok, status}
+    end
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] ->
-      log_failure("Managed CalDAV follow-up failed after commit", row.user_id, error)
+      log_failure("Managed calendar follow-up failed after commit", row.user_id, error)
       {:error, {:committed, :dependency_failed}}
   end
 

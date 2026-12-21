@@ -45,6 +45,7 @@ defmodule Tymeslot.Provisioning.Manifest do
     "provider" => :string,
     "name" => :string,
     "base_url" => :string,
+    "subscription_url" => :string,
     "username" => :string,
     "password" => :string,
     "calendar_paths" => :strings,
