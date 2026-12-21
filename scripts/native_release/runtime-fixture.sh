@@ -25,6 +25,18 @@ done
 
 if [[ $phase == fresh ]]; then
   [[ $("${as_app[@]}" "$release/bin/tymeslot" version) == "tymeslot $RPC_NATIVE_VERSION" ]]
+  # Ecto treats an unreadable baseline as an empty migration set. Report
+  # staging permissions explicitly before evaluating the earlier schema.
+  # shellcheck disable=SC2016
+  if ! "${as_app[@]}" bash -ec '
+    shopt -s nullglob
+    files=(/rpc-baseline/*.exs)
+    test "${#files[@]}" -gt 0
+    for file in "${files[@]}"; do test -r "$file"; done
+  '; then
+    echo 'Native baseline migrations are unreadable.' >&2
+    exit 1
+  fi
   # Migrate an independent database first with only the exact migration set
   # shipped by the selected earlier upstream revision, then upgrade it.
   DATABASE_URL="$RPC_UPGRADE_DATABASE_URL" "${as_app[@]}" "$release/bin/tymeslot" eval '

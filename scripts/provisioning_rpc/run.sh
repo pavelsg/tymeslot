@@ -43,7 +43,10 @@ if [[ -n $archive ]]; then
   native_version=${BASH_REMATCH[1]}
   mkdir "$stage/baseline" "$stage/first" "$stage/replacement"
   baseline=a908171766b340604a750bb05633deb22a3e3b58
-  git archive "$baseline" priv/repo/migrations | tar -xf - -C "$stage/baseline"
+  # The app user reads the baseline inside the container. GNU tar otherwise
+  # applies this harness's private umask to the mounted migration directory.
+  git archive "$baseline" priv/repo/migrations |
+    tar -xf - -C "$stage/baseline" --same-permissions
   for release in first replacement; do
     # Do not let the private staging umask make extracted files unreadable to
     # the fixture's application user. The parent stays private on the host.
@@ -169,7 +172,7 @@ wait_ready() {
   if [[ -n $archive ]]; then
     # The fixture emits only fixed stage names on errors before the release
     # starts. Never dump unfiltered application logs.
-    docker logs "$app" 2>&1 | grep -Ex 'Baseline migrations or fixture data failed\.|Upgrade from the earlier upstream schema failed\.|Upgraded schema or fixture data could not be verified\.|Fresh native migrations failed\.|Unexpected development tool in native release fixture\.' >&2 || true
+    docker logs "$app" 2>&1 | grep -Ex 'Baseline migrations or fixture data failed\.|Upgrade from the earlier upstream schema failed\.|Upgraded schema or fixture data could not be verified\.|Fresh native migrations failed\.|Native baseline migrations are unreadable\.|Unexpected development tool in native release fixture\.' >&2 || true
   fi
   echo 'Disposable Tymeslot release failed its readiness check.' >&2
   return 1

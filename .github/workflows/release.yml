@@ -46,6 +46,7 @@ jobs:
     name: Qualify native Linux ${{ matrix.arch }}
     if: github.server_url == 'https://github.com' && (github.event_name != 'push' || !github.event.deleted)
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
