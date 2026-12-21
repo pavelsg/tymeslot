@@ -107,6 +107,14 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls.read_text(), "draft\n")
 
+    def test_rejects_internal_tag_even_with_publication_approval(self):
+        tag = self.version + "-fork.1"
+        self.version = tag
+        result = self.publish(GITHUB_REF_NAME=tag, GITHUB_REF=f"refs/tags/{tag}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"invalid distribution prefix or version", result.stderr)
+        self.assertFalse(self.calls.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

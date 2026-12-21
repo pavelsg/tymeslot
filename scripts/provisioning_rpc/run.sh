@@ -32,15 +32,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [[ -n $archive ]]; then
-  python3 scripts/native_release/archive.py verify "$archive"
+  archive_metadata=$(python3 scripts/native_release/archive.py verify "$archive")
+  printf '%s\n' "$archive_metadata"
+  native_version=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["release_version"])' <<< "$archive_metadata")
   native_image=${RPC_NATIVE_TEST_IMAGE:-tymeslot-native-release-test:ubuntu-26.04}
   if [[ -z ${RPC_NATIVE_TEST_IMAGE:-} ]]; then
     docker build -f scripts/native_release/Dockerfile.runtime -t "$native_image" scripts/native_release
   fi
-  # The allowlisted distribution prefix may change independently of the
-  # application's name and version.
-  [[ $(basename -- "$archive") =~ ^[a-z][a-z0-9-]*_v([0-9]+\.[0-9]+\.[0-9]+)_linux_(amd64|arm64)\.tar\.gz$ ]]
-  native_version=${BASH_REMATCH[1]}
   mkdir "$stage/baseline" "$stage/first" "$stage/replacement"
   baseline=a908171766b340604a750bb05633deb22a3e3b58
   # The app user reads the baseline inside the container. GNU tar otherwise

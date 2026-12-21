@@ -24,11 +24,11 @@ class ArchiveTest(unittest.TestCase):
         self.path = self.directory / "tymeslot_v1.2.3_linux_arm64.tar.gz"
         self.release = Path(__file__).parent
 
-    def make_archive(self, *, extra=(), machine=183, skip=()):
+    def make_archive(self, *, extra=(), machine=183, skip=(), release_version="1.2.3"):
         """Build a fixture with explicit member names, types and executable modes."""
         tree = {
-            "bin/tymeslot": b"launcher", "releases/start_erl.data": b"17.1.2 1.2.3",
-            "releases/1.2.3/env.sh": b"env", "releases/1.2.3/start.boot": b"boot",
+            "bin/tymeslot": b"launcher", "releases/start_erl.data": f"17.1.2 {release_version}".encode(),
+            f"releases/{release_version}/env.sh": b"env", f"releases/{release_version}/start.boot": b"boot",
             "lib/tymeslot-1.2.3/ebin/tymeslot.app": b"app",
             "lib/tymeslot-1.2.3/priv/static/cache_manifest.json": b"{}",
             "lib/tymeslot-1.2.3/priv/static/assets/app.css": b"css",
@@ -69,6 +69,14 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(info["compressed_bytes"], self.path.stat().st_size)
         self.assertEqual(info["expanded_tar_bytes"], len(gzip.decompress(self.path.read_bytes())))
         self.assertIn("bin/tymeslot", info["required_executables"])
+
+    def test_internal_tag_has_its_own_release_version_and_keeps_base_app_version(self):
+        self.path = self.directory / "tymeslot_v1.2.3-fork.1_linux_arm64.tar.gz"
+        self.make_archive(release_version="1.2.3-fork.1")
+        self.assertEqual(native.verify(self.path)["release_version"], "1.2.3-fork.1")
+        self.make_archive()
+        with self.assertRaisesRegex(ValueError, "required content"):
+            native.verify(self.path)
 
     def test_rejects_archive_damage_and_wrong_sidecar_basename(self):
         self.make_archive()
@@ -123,13 +131,17 @@ class ArchiveTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
             native.bundle(self.directory, "v1.2.3", "tymeslot", check=True)
 
-    def test_invalid_stable_tags_fail_before_build_or_bundle(self):
-        for tag in ("1.2.3", "v01.2.3", "v1.2.3-beta", "v1.2", "v1.2.3\n"):
+    def test_invalid_tags_fail_before_build_or_bundle(self):
+        for tag in ("1.2.3", "v01.2.3", "v1.2.3-beta", "v1.2", "v1.2.3\n",
+                    "v1.2.3-fork.0", "v1.2.3-fork.01", "v1.2.3-fork.1000000000"):
             with self.subTest(tag=tag):
                 result = subprocess.run([self.release / "package.sh", tag, self.directory], capture_output=True)
                 self.assertEqual(result.returncode, 2)
                 with self.assertRaisesRegex(ValueError, "version"):
                     native.bundle(self.directory, tag, "tymeslot", check=False)
+                path = self.directory / f"tymeslot_{tag}_linux_arm64.tar.gz"
+                with self.assertRaisesRegex(ValueError, "archive name"):
+                    native.verify(path)
 
 
 if __name__ == "__main__":

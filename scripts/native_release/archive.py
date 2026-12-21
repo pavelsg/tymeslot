@@ -13,9 +13,10 @@ import tarfile
 
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 VERSION = rf"v{NUMBER}\.{NUMBER}\.{NUMBER}"
+NATIVE_VERSION = rf"{VERSION}(?:-fork\.[1-9][0-9]{{0,8}})?"
 PREFIX = r"[a-z][a-z0-9-]{0,47}"
 MACHINES = {"amd64": 62, "arm64": 183}
-ARCHIVE_NAME = re.compile(rf"(?P<prefix>{PREFIX})_(?P<version>{VERSION})_linux_(?P<arch>amd64|arm64)\.tar\.gz")
+ARCHIVE_NAME = re.compile(rf"{PREFIX}_(?P<version>{NATIVE_VERSION})_linux_(?P<arch>amd64|arm64)\.tar\.gz")
 TOP_FILES = {"LICENSE", "COPYRIGHT", "TRADEMARK.md"}
 FORBIDDEN = {
     ".env", ".erlang.cookie", ".postgres_password", ".secret_key_base", ".data_encryption_key",
@@ -87,7 +88,7 @@ def verify(path: Path) -> dict:
     require_checksum(path)
     version, arch = parsed.group("version", "arch")
     release_dir = f"releases/{version[1:]}"
-    tyme_dir = f"lib/tymeslot-{version[1:]}"
+    tyme_dir = f"lib/tymeslot-{version[1:].partition('-fork.')[0]}"
     seen, directories, executables, erts_dirs = set(), set(), set(), set()
     roots = {"bin", "lib", "releases"} | TOP_FILES
     binary_machines = {}
@@ -130,6 +131,7 @@ def verify(path: Path) -> dict:
     return {
         "architecture": arch, "archive": path.name, "compressed_bytes": path.stat().st_size,
         "expanded_tar_bytes": source.size, "members": len(seen), "required_executables": sorted(required_exec),
+        "release_version": version[1:],
     }
 
 

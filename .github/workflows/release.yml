@@ -97,7 +97,8 @@ jobs:
       - name: Stage qualified archive and checksum
         if: >-
           github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
-          github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+          github.ref_type == 'tag' && !contains(github.ref_name, '-fork.') &&
+          vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-linux-${{ matrix.arch }}
@@ -113,7 +114,8 @@ jobs:
     needs: build
     if: >-
       github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
-      github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+      github.ref_type == 'tag' && !contains(github.ref_name, '-fork.') &&
+      vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
@@ -145,7 +147,8 @@ jobs:
     needs: bundle
     if: >-
       github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
-      github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+      github.ref_type == 'tag' && !contains(github.ref_name, '-fork.') &&
+      vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: native-release

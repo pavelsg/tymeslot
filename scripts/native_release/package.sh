@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s vMAJOR.MINOR.PATCH OUTPUT_DIRECTORY\n' "$0" >&2
+  printf 'Usage: %s vMAJOR.MINOR.PATCH[-fork.N] OUTPUT_DIRECTORY\n' "$0" >&2
   exit 2
 }
 
@@ -23,7 +23,7 @@ fi
 [[ $# -eq 2 && -n $2 ]] || usage
 version=$1
 number='(0|[1-9][0-9]{0,8})'
-[[ $version =~ ^v${number}\.${number}\.${number}$ ]] || usage
+[[ $version =~ ^v${number}\.${number}\.${number}(-fork\.[1-9][0-9]{0,8})?$ ]] || usage
 prefix=${NATIVE_RELEASE_PACKAGE_PREFIX:-tymeslot}
 if [[ ! $prefix =~ ^[a-z][a-z0-9-]{0,47}$ ]]; then
   echo 'Invalid native distribution asset prefix.' >&2
@@ -52,8 +52,8 @@ if [[ $actual_otp != "$otp" || $actual_elixir != "$elixir_pin" ]]; then
   echo 'Install the Erlang and Elixir versions pinned in .tool-versions.' >&2
   exit 1
 fi
-if [[ v$(app_version) != "$version" ]]; then
-  echo 'Release tag must match the application version in mix.exs.' >&2
+if [[ v$(app_version) != "${version%-fork.*}" ]]; then
+  echo 'Release tag base version must match the application version in mix.exs.' >&2
   exit 1
 fi
 
@@ -74,7 +74,8 @@ mix deps.get --only prod --check-locked
 mix compile
 mix assets.setup
 mix assets.deploy
-mix release tymeslot
+# Give the native release its own identity without changing upstream's application version.
+mix release tymeslot --version "${version#v}"
 
 release=_build/prod/rel/tymeslot
 # A distribution cookie belongs to the installation. env.sh handles both
