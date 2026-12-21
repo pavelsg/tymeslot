@@ -1,15 +1,179 @@
-name: Create GitHub Release
+name: Qualify native release and publish
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.tool-versions'
+      - 'mix.*'
+      - 'config/**'
+      - 'rel/**'
+      - 'lib/**'
+      - 'priv/**'
+      - 'assets/**'
+      - 'scripts/native_release/**'
+      - 'scripts/provisioning_rpc/**'
+      - 'test/support/fixtures/media/**'
+      - 'LICENSE'
+      - 'COPYRIGHT'
+      - 'TRADEMARK.md'
   push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/release.yml'
+      - '.tool-versions'
+      - 'mix.*'
+      - 'config/**'
+      - 'rel/**'
+      - 'lib/**'
+      - 'priv/**'
+      - 'assets/**'
+      - 'scripts/native_release/**'
+      - 'scripts/provisioning_rpc/**'
+      - 'test/support/fixtures/media/**'
+      - 'LICENSE'
+      - 'COPYRIGHT'
+      - 'TRADEMARK.md'
     tags:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  release:
+  build:
+    name: Qualify native Linux ${{ matrix.arch }}
+    if: github.server_url == 'https://github.com' && (github.event_name != 'push' || !github.event.deleted)
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      MIX_ENV: prod
+      ERL_FLAGS: '+S 4:4'
+      NATIVE_RELEASE_PACKAGE_PREFIX: ${{ vars.NATIVE_RELEASE_APPROVED_PREFIX || 'tymeslot' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: assets/package-lock.json
+      - name: Install browser fixture dependencies
+        working-directory: assets
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Test release packaging and checksum validation
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/native_release -v
+      - name: Build and verify the native archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          RPC_BROWSER: '1'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          version="v$(scripts/native_release/package.sh --version)"
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            version=$GITHUB_REF_NAME
+          fi
+          scripts/native_release/package.sh "$version" "$RUNNER_TEMP/native-artifacts"
+          archive="$RUNNER_TEMP/native-artifacts/${NATIVE_RELEASE_PACKAGE_PREFIX}_${version}_linux_${ARCH}.tar.gz"
+          scripts/native_release/qualify.sh "$archive"
+      - name: Stage qualified archive and checksum
+        if: >-
+          github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
+          github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-linux-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/native-artifacts/${{ env.NATIVE_RELEASE_PACKAGE_PREFIX }}_${{ github.ref_name }}_linux_${{ matrix.arch }}.tar.gz
+            ${{ runner.temp }}/native-artifacts/${{ env.NATIVE_RELEASE_PACKAGE_PREFIX }}_${{ github.ref_name }}_linux_${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  bundle:
+    name: Verify the two-architecture release bundle
+    needs: build
+    if: >-
+      github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
+      github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      PREFIX: ${{ vars.NATIVE_RELEASE_APPROVED_PREFIX }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Assemble SHA256SUMS from the two producer checksums
+        run: python3 scripts/native_release/archive.py bundle dist "$GITHUB_REF_NAME" "$PREFIX"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-release-bundle
+          path: |
+            dist/${{ env.PREFIX }}_${{ github.ref_name }}_linux_amd64.tar.gz
+            dist/${{ env.PREFIX }}_${{ github.ref_name }}_linux_arm64.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    name: Publish the qualified fork release
+    needs: bundle
+    if: >-
+      github.repository == 'pavelsg/tymeslot' && github.event_name == 'push' &&
+      github.ref_type == 'tag' && vars.NATIVE_RELEASE_APPROVED_PREFIX != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: native-release
+    concurrency: native-release-${{ github.ref }}
+    permissions:
+      contents: write
+    env:
+      PREFIX: ${{ vars.NATIVE_RELEASE_APPROVED_PREFIX }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-release-bundle
+          path: dist
+      - name: Verify source and publish the qualified artifacts
+        env:
+          PUBLISH_APPROVAL: ${{ vars.NATIVE_RELEASE_PUBLISH_APPROVAL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/native_release/publish.sh dist "$GITHUB_REF_NAME" "$PREFIX"
+
+  upstream-release:
     runs-on: ubuntu-latest
-    if: github.server_url == 'https://github.com'
+    if: >-
+      github.server_url == 'https://github.com' && github.repository == 'Tymeslot/tymeslot' &&
+      github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag')
     permissions:
       contents: write
 

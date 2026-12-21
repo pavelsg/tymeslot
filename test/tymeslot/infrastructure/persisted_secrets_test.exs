@@ -13,7 +13,8 @@ defmodule Tymeslot.Infrastructure.PersistedSecretsTest do
     with_scoped_system_env(%{
       "SECRET_KEY_BASE" => nil,
       "DATA_ENCRYPTION_KEY" => nil,
-      "DATA_ENCRYPTION_KEYS" => nil
+      "DATA_ENCRYPTION_KEYS" => nil,
+      "TYMESLOT_DATA_DIR" => nil
     })
 
     File.write!(Path.join(tmp_dir, ".secret_key_base"), "kept-secret")
@@ -29,6 +30,13 @@ defmodule Tymeslot.Infrastructure.PersistedSecretsTest do
 
     assert PersistedSecrets.secret_key_base(tmp_dir) == "kept-secret"
     assert PersistedSecrets.data_encryption_key(tmp_dir) == "kept-key"
+  end
+
+  test "the default lookup follows the configured persistent directory", %{tmp_dir: tmp_dir} do
+    with_scoped_system_env(%{"TYMESLOT_DATA_DIR" => tmp_dir})
+
+    assert PersistedSecrets.secret_key_base() == "kept-secret"
+    assert PersistedSecrets.data_encryption_key() == "kept-key"
   end
 
   test "the environment wins over the volume", %{tmp_dir: tmp_dir} do

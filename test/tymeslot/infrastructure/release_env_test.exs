@@ -37,6 +37,68 @@ defmodule Tymeslot.Infrastructure.ReleaseEnvTest do
 
       assert env["ELIXIR_ERL_OPTIONS"] == "-kernel inet_dist_use_interface {127,0,0,1}"
     end
+
+    test "only the server reserves the configured loopback distribution port", %{tmp_dir: tmp_dir} do
+      for command <- ~w(start start_iex daemon daemon_iex rpc remote restart stop eval version) do
+        env = source!(tmp_dir, [{"RELEASE_COMMAND", command}, {"TYMESLOT_DIST_PORT", "65000"}])
+        interface = "-kernel inet_dist_use_interface {127,0,0,1}"
+
+        expected =
+          if command in ~w(start start_iex daemon daemon_iex) do
+            interface <> " -kernel inet_dist_listen_min 65000 inet_dist_listen_max 65000"
+          else
+            interface
+          end
+
+        assert env["ELIXIR_ERL_OPTIONS"] == expected
+      end
+    end
+
+    test "malformed ports are refused before Erlang reads its options", %{tmp_dir: tmp_dir} do
+      for port <- [
+            "0",
+            "01234",
+            "65536",
+            "-1",
+            "12.0",
+            "12345 -kernel x y",
+            "12345678901234567890"
+          ] do
+        {output, status} = source(tmp_dir, [{"TYMESLOT_DIST_PORT", port}])
+
+        assert status != 0
+        assert output =~ "TYMESLOT_DIST_PORT must be a decimal port from 1 to 65535"
+      end
+    end
+  end
+
+  describe "release paths" do
+    test "places crash dumps in the configured transient directory", %{tmp_dir: tmp_dir} do
+      transient = Path.join(tmp_dir, "native runtime")
+      env = source!(tmp_dir, [{"RELEASE_TMP", transient}])
+
+      assert env["ERL_CRASH_DUMP"] == Path.join(transient, "erl_crash.dump")
+    end
+
+    test "an operator-supplied crash dump path wins", %{tmp_dir: tmp_dir} do
+      env = source!(tmp_dir, [{"RELEASE_TMP", tmp_dir}, {"ERL_CRASH_DUMP", "/dev/null"}])
+
+      assert env["ERL_CRASH_DUMP"] == "/dev/null"
+    end
+
+    test "uses the Docker default for a blank data directory", %{tmp_dir: tmp_dir} do
+      env = source!(tmp_dir, [{"TYMESLOT_DATA_DIR", ""}])
+
+      assert env["TYMESLOT_DATA_DIR"] == "/app/data"
+    end
+
+    test "a relative data directory is refused before cookie creation", %{tmp_dir: tmp_dir} do
+      {output, status} = source(tmp_dir, [{"TYMESLOT_DATA_DIR", "relative"}])
+
+      assert status != 0
+      assert output =~ "TYMESLOT_DATA_DIR must be an absolute path"
+      refute File.exists?(cookie_file(tmp_dir))
+    end
   end
 
   describe "cookie" do
@@ -137,7 +199,9 @@ defmodule Tymeslot.Infrastructure.ReleaseEnvTest do
       assert env["RELEASE_COOKIE"] == "from-the-volume"
     end
 
-    test "is neither needed nor written for eval and version", %{tmp_dir: tmp_dir} do
+    test "non-distributed eval and version need neither a built nor persisted cookie", %{
+      tmp_dir: tmp_dir
+    } do
       locked = Path.join(tmp_dir, "locked")
       File.mkdir_p!(locked)
       File.chmod!(locked, 0o500)
@@ -150,10 +214,20 @@ defmodule Tymeslot.Infrastructure.ReleaseEnvTest do
             {"TYMESLOT_COOKIE_FILE", Path.join(locked, ".erlang.cookie")}
           ])
 
-        assert env["RELEASE_COOKIE"] == ""
+        assert env["RELEASE_COOKIE"] == "tymeslot-non-distributed"
       end
 
       refute File.exists?(Path.join(locked, ".erlang.cookie"))
+    end
+
+    test "the non-distributed placeholder can never start distribution", %{tmp_dir: tmp_dir} do
+      for env <- [[{"RELEASE_COOKIE", "tymeslot-non-distributed"}], []] do
+        File.write!(cookie_file(tmp_dir), "tymeslot-non-distributed")
+        {output, status} = source(tmp_dir, env)
+
+        assert status != 0
+        assert output =~ "cannot be used as a distribution cookie"
+      end
     end
 
     test "is still required for rpc", %{tmp_dir: tmp_dir} do
@@ -228,7 +302,7 @@ defmodule Tymeslot.Infrastructure.ReleaseEnvTest do
     script = """
     set -e
     . "#{env_sh}"
-    for key in RELEASE_COOKIE RELEASE_NODE RELEASE_DISTRIBUTION ERL_EPMD_ADDRESS ELIXIR_ERL_OPTIONS POSTGRES_PASSWORD; do
+    for key in RELEASE_COOKIE RELEASE_NODE RELEASE_DISTRIBUTION ERL_EPMD_ADDRESS ELIXIR_ERL_OPTIONS POSTGRES_PASSWORD ERL_CRASH_DUMP TYMESLOT_DATA_DIR; do
       eval "printf '%s=%s\\n' \\"$key\\" \\"\\${$key:-}\\""
     done
     """
@@ -236,6 +310,8 @@ defmodule Tymeslot.Infrastructure.ReleaseEnvTest do
     base_env = [
       {"RELEASE_ROOT", tmp_dir},
       {"RELEASE_TMP", nil},
+      {"ERL_CRASH_DUMP", nil},
+      {"TYMESLOT_DIST_PORT", nil},
       {"RELEASE_COOKIE", nil},
       {"ELIXIR_ERL_OPTIONS", nil},
       {"RELEASE_COMMAND", nil},

@@ -20,7 +20,7 @@ permissions:
 jobs:
   build:
     # Only run on GitHub, not Gitea
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && github.repository == 'Tymeslot/tymeslot'
     strategy:
       fail-fast: true
       matrix:
@@ -99,7 +99,7 @@ jobs:
           retention-days: 1
 
   merge:
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && github.repository == 'Tymeslot/tymeslot'
     needs: build
     runs-on: ubuntu-latest
 

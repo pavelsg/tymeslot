@@ -12,9 +12,6 @@ config :tymeslot, TymeslotWeb.Endpoint,
       "vrKFWytjf6InteaiLuJFILgS9NNY0IZMK+lQtcE5qWV+OfEkgiZGGaSmYwwNfmUcCWcCAnKxNu6gmDRz+Mb7/Q=="
   ]
 
-# Upload directory
-config :tymeslot, :upload_directory, "/app/data/uploads"
-
 # Disable Swoosh Local Memory Storage
 config :swoosh, local: false
 

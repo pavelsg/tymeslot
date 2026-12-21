@@ -16,12 +16,11 @@ defmodule Tymeslot.Infrastructure.PersistedSecrets do
   """
 
   alias Tymeslot.AppEnv
-
-  @data_dir "/app/data"
+  alias Tymeslot.Infrastructure.DataDirectory
 
   @doc "The secret key base, or nil when neither the environment nor the volume has one."
   @spec secret_key_base(Path.t()) :: String.t() | nil
-  def secret_key_base(data_dir \\ @data_dir) do
+  def secret_key_base(data_dir \\ DataDirectory.path!()) do
     from_env("SECRET_KEY_BASE") || from_file(data_dir, ".secret_key_base")
   end
 
@@ -32,7 +31,7 @@ defmodule Tymeslot.Infrastructure.PersistedSecrets do
   every key in use, and once a rotation has retired key 1 it must stay retired.
   """
   @spec data_encryption_key(Path.t()) :: String.t() | nil
-  def data_encryption_key(data_dir \\ @data_dir) do
+  def data_encryption_key(data_dir \\ DataDirectory.path!()) do
     cond do
       key = from_env("DATA_ENCRYPTION_KEY") -> key
       from_env("DATA_ENCRYPTION_KEYS") -> nil

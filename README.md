@@ -156,6 +156,8 @@ Open <http://localhost:4000> once `docker logs -f tymeslot` shows `Running Tymes
 
 The container generates its own secrets on first start and keeps them on the `tymeslot_data` volume, so to update, run `docker pull luka1thb/tymeslot:latest`, then `docker rm -f tymeslot` and the same command again. If your original command passed `SECRET_KEY_BASE` with `-e`, [save it first](README-Docker.md#updating-a-docker-run-install). SMTP, TLS, Compose and external Postgres: **[Docker guide →](README-Docker.md)**
 
+For the fork’s Ubuntu 26.04 archive and systemd service, see the [native deployment guide](docs/NATIVE_DEPLOYMENT.md).
+
 <p>
   <a href="https://www.cloudron.io/store/tymeslot.html"><img src="https://img.shields.io/badge/Install_on-Cloudron-1F6FEB?style=for-the-badge" alt="Install on Cloudron" /></a>
   <a href="https://railway.com/deploy/tymeslot"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="28" /></a>

@@ -263,13 +263,21 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointSecretsTest do
     File.write!(path, "x")
   end
 
+  test "the Docker entrypoint refuses a filesystem-root alias before writing secrets",
+       %{tmp_dir: tmp_dir} do
+    alias_to_root = Path.join(tmp_dir, "state")
+    File.ln_s!("/", alias_to_root)
+
+    assert {:error, output} = start(tmp_dir, [{"TYMESLOT_DATA_DIR", alias_to_root}])
+    assert output =~ "TYMESLOT_DATA_DIR cannot point at the filesystem root"
+  end
+
   # Runs the script's section 2 with the container's environment. Returns the
   # secrets it resolved and what it printed, or the output of a refused start.
   defp start(tmp_dir, container_env \\ []) do
     File.mkdir_p!(data_dir(tmp_dir))
     [_before, rest] = String.split(File.read!(@script), "# ==================== SECTION 2: ")
     [section_2, _after] = String.split(rest, "# ==================== SECTION 2B:")
-    assert section_2 =~ "/app/data/.secret_key_base"
 
     result_file = Path.join(tmp_dir, "result")
     harness = Path.join(tmp_dir, "harness.sh")
@@ -278,7 +286,8 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointSecretsTest do
     set -eu
     PG_MOUNT="$VOLUMES/pg"
     PGDATA="$PG_MOUNT/pgdata"
-    ##{String.replace(section_2, "/app/data/", ~S|"$VOLUMES"/data/|)}
+    TYMESLOT_DATA_DIR="${TYMESLOT_DATA_DIR:-$VOLUMES/data}"
+    ##{section_2}
     printf '%s\\0%s' "$SECRET_KEY_BASE" "${DATA_ENCRYPTION_KEY:-}" >"$VOLUMES/result"
     """)
 

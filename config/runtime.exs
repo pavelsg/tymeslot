@@ -3,18 +3,18 @@ require Logger
 
 # Load `.env` before any `System.get_env/1` so it populates unset vars. Shell
 # vars always win. On Cloudron `/app` is read-only and reset on every upgrade,
-# so `.env` lives on the persistent `/app/data` volume.
+# so `.env` lives in the persistent data directory (normally `/app/data`).
 if config_env() != :test do
-  # `/app/data` is the volume both container images persist, so it is where an
-  # operator's file survives an image update; the release root is where a
-  # release unpacked on a host keeps its own. Both are offered, first match per
-  # key, so no deployment has to be told which one it is.
+  # Check the persistent directory first so settings survive release replacement.
+  # The release-root fallback preserves existing bare-release and dev setups.
+  persisted_env = Path.join(Tymeslot.Infrastructure.DataDirectory.path!(), ".env")
+
   dotenv_paths =
     if System.get_env("DEPLOYMENT_TYPE") == "cloudron" do
-      ["/app/data/.env"]
+      [persisted_env]
     else
       [
-        "/app/data/.env",
+        persisted_env,
         Path.join(System.get_env("RELEASE_ROOT") || Path.expand("..", __DIR__), ".env")
       ]
     end
@@ -121,14 +121,11 @@ if config_env() == :prod do
   # Do not print debug messages in production
   config :logger, level: :info
 
-  # Disable tzdata auto-updates: the release filesystem is read-only in containers.
-  # Timezone data is bundled at build time; redeploy to pick up tz updates.
-  config :tzdata, :autoupdate, :disabled
-
-  # Point tzdata at a writable directory so it doesn't crash trying to write
-  # poll timestamps to the read-only release filesystem. The start script
-  # seeds this directory with the bundled release_ets data on first boot.
-  config :tzdata, :data_dir, "/app/data/tzdata"
+  # Tz compiles the vendored IANA rules into the release (see config.exs).
+  # Running instances neither download nor write timezone data.
+  data_dir = Tymeslot.Infrastructure.DataDirectory.path!()
+  config :tymeslot, :upload_directory, Path.join(data_dir, "uploads")
+  config :tymeslot, :cloudron_log_file_path, Path.join(data_dir, "logs/app.log")
 
   # Structured JSON logging for production containers.
   #
@@ -164,7 +161,7 @@ if config_env() == :prod do
   # variable instead. The Docker image generates one when none is set and keeps
   # it on the data volume, which PersistedSecrets reads.
   secret_key_base =
-    Tymeslot.Infrastructure.PersistedSecrets.secret_key_base() ||
+    Tymeslot.Infrastructure.PersistedSecrets.secret_key_base(data_dir) ||
       raise """
       environment variable SECRET_KEY_BASE is missing.
       You can generate one by calling: mix phx.gen.secret
@@ -178,7 +175,7 @@ if config_env() == :prod do
   # old format), so existing deployments upgrade with no change; a malformed
   # value stops the boot (see Tymeslot.Security.Encryption.Keyring). Once a key
   # is set, run the re-encryption sweep (see README, "Data-at-rest encryption").
-  data_encryption_key = Tymeslot.Infrastructure.PersistedSecrets.data_encryption_key()
+  data_encryption_key = Tymeslot.Infrastructure.PersistedSecrets.data_encryption_key(data_dir)
   data_encryption_keys = System.get_env("DATA_ENCRYPTION_KEYS")
 
   # Blank counts as unset, as it does for the keyring: Compose passes an unset

@@ -183,14 +183,18 @@ class Release:
     db: str
     fixture: str
     base_url: str
+    working_directory: str = "/app"
+    cli: str = "bin/tymeslot"
+    data_directory: str = "/app/data"
 
     def app_exec(self, *args: str, stdin: bool = False) -> list[str]:
         """Address the release container as its unprivileged application user."""
-        return ["docker", "exec", *(["-i"] if stdin else []), "--user", "app", self.app, *args]
+        return ["docker", "exec", *(["-i"] if stdin else []), "--user", "app",
+                "--workdir", self.working_directory, self.app, *args]
 
     def rpc_cmd(self, script: str, verb: str = "rpc") -> list[str]:
         """Invoke the packaged release CLI without a TTY."""
-        return self.app_exec("bin/tymeslot", verb, script)
+        return self.app_exec(self.cli, verb, script)
 
     def rpc(self, script: str, verb: str = "rpc") -> subprocess.CompletedProcess[bytes]:
         """Run a release term and check both captured streams for secret leakage."""
@@ -267,9 +271,9 @@ SELECT json_build_array(
         # Include change times and inodes so a same-byte rewrite or a
         # temporary file created and removed in this tree is observable.
         files = command(self.app_exec("sh", "-ec", """
-find /app/data/uploads -type f -exec sha256sum {} +
-find /app/data/uploads -exec stat --format='%n %i %s %y %z' {} +
-"""), "failed to observe uploads")
+find "$1" -type f -exec sha256sum {} +
+find "$1" -exec stat --format='%n %i %s %y %z' {} +
+""", "sh", f"{self.data_directory}/uploads"), "failed to observe uploads")
         return Observation(database, jobs, self.stats(), b"\n".join(sorted(files.splitlines())))
 
     def assert_no_effects(self, before: Observation, label: str) -> None:
@@ -314,6 +318,11 @@ BEGIN
     ELSIF TG_OP = 'DELETE' THEN
       IF OLD.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL; END IF;
     ELSIF NEW.args->>'action' IS DISTINCT FROM 'send_custom_sender_changed' THEN RETURN NULL;
+    ELSIF OLD.state IN ('scheduled', 'retryable') AND NEW.state = 'available' AND
+          (to_jsonb(OLD) - 'state') = (to_jsonb(NEW) - 'state') THEN
+      -- Even when dispatch is paused, Oban's autonomous Stager promotes due
+      -- jobs. No args or other row data can change on this transition.
+      RETURN NULL;
     END IF;
   END IF;
   INSERT INTO rpc_fixture_writes VALUES (TG_TABLE_NAME, TG_OP);
@@ -923,9 +932,54 @@ def logs_and_payloads(release: Release) -> None:
     redacted(release.sql("SELECT coalesce(json_agg(args)::text,'[]') FROM oban_jobs"))
 
 
+def persisted_logo(release: Release) -> tuple[str, str]:
+    """Fingerprint the served logo after its native metadata-stripping pipeline."""
+    path = "/uploads/" + state(release)["logos"][USERNAME]["path"]
+    with urllib.request.urlopen(release.base_url + path, timeout=10) as response:
+        return path, hashlib.sha256(response.read()).hexdigest()
+
+
+def verify_persistence(release: Release) -> None:
+    """Verify native replacement kept the booking page and decryptable credentials."""
+    logo, digest = persisted_logo(release)
+    expected_logo = json.loads((Path(os.environ["RPC_STAGE"]) / "logo.json").read_bytes())
+    require([logo, digest] == expected_logo, "native restart changed the uploaded brand")
+    with urllib.request.urlopen(release.base_url + "/embed.js", timeout=10) as response:
+        require(b"TymeslotBooking" in response.read(), "compiled embed asset is missing")
+    browser("direct", USERNAME, logo, accent="#075985")
+    assert_login(release, True)
+
+    expected = json.dumps({"smtp": SMTP_PASSWORD, "dav": DAV_PASSWORD}).encode()
+    with release.stage(expected) as path:
+        result = release.rpc(f'''
+          expected = File.read!({json.dumps(path)}) |> Jason.decode!()
+          {{:ok, user}} = Tymeslot.Auth.UserQueries.get_user_by_email({json.dumps(OWNER)})
+          sender = Tymeslot.EmailSending.SendingIdentityQueries.get_for_user(user.id)
+          {{:ok, smtp}} = Tymeslot.EmailSending.SendingIdentitySchema.decrypt_credential(sender, :password)
+          calendar = Tymeslot.Integrations.Calendar.CalendarIntegrationQueries.list_all_for_user_encrypted(user.id)
+            |> Enum.find(&(&1.managed_key == "work"))
+            |> Tymeslot.Integrations.Calendar.CalendarIntegrationSchema.decrypt_credentials()
+          unless smtp == expected["smtp"] and calendar.password == expected["dav"], do: raise("credential mismatch")
+        ''')
+    require(result.returncode == 0, "native restart did not preserve decryptable credentials")
+    release.apply(manifest(OWNER, {"profile": {"username": USERNAME}}), "check", "unchanged")
+    release.apply(manifest(OWNER, {"profile": {"username": USERNAME}}), "apply", "unchanged")
+    logs_and_payloads(release)
+    print("passed native_persistent_state", flush=True)
+
+
 def main() -> None:
     """Run the gates in order, keeping read-only measurements ahead of UI activity."""
-    release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")))
+    release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")),
+                      working_directory=os.environ.get("RPC_APP_WORKDIR", "/app"),
+                      cli=os.environ.get("RPC_APP_CLI", "bin/tymeslot"),
+                      data_directory=os.environ.get("RPC_APP_DATA_DIR", "/app/data"))
+    if sys.argv[1:] == ["--verify-stopped-logs"]:
+        logs_and_payloads(release)
+        return
+    if sys.argv[1:] == ["--verify-persistence"]:
+        verify_persistence(release)
+        return
     install_write_probe(release)
     caller_fixtures()
     steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
@@ -942,6 +996,8 @@ def main() -> None:
             # bytes, request bodies, or SQL results.
             raise Failure(f"{name}: unexpected {type(error).__name__}") from None
         print(f"passed {name}", flush=True)
+    if release.cli != "bin/tymeslot":
+        (Path(os.environ["RPC_STAGE"]) / "logo.json").write_text(json.dumps(persisted_logo(release)), encoding="utf-8")
 
 
 if __name__ == "__main__":

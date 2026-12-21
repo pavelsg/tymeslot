@@ -45,6 +45,19 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
     assert env["SMTP_PASSWORD"] == "from_docker"
   end
 
+  test "an explicit state directory selects the dotenv file and survives loading",
+       %{tmp_dir: tmp_dir} do
+    custom_dir = Path.join(tmp_dir, "custom path")
+    File.mkdir!(custom_dir)
+    File.write!(Path.join(custom_dir, ".env"), "SMTP_PASSWORD=custom_file\n")
+
+    {env, _output} =
+      run(tmp_dir, "SMTP_PASSWORD=default_file\n", [{"TYMESLOT_DATA_DIR", custom_dir}])
+
+    assert env["SMTP_PASSWORD"] == "custom_file"
+    assert env["TYMESLOT_DATA_DIR"] == custom_dir
+  end
+
   test "defaults still apply to keys neither sets", %{tmp_dir: tmp_dir} do
     {env, _output} = run(tmp_dir, "SMTP_PASSWORD=from_file\n")
 
@@ -275,11 +288,6 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
   # given, and returns the password it hands on.
   defp resolve_password(data_dir, opts) do
     section_2c = section(File.read!(@script), "SECTION 2C:", "SECTION 3:")
-    file_line = "PG_PASSWORD_FILE=/app/data/.postgres_password"
-    assert section_2c =~ file_line
-
-    body =
-      String.replace(section_2c, file_line, ~S|PG_PASSWORD_FILE="$DATA_DIR/.postgres_password"|)
 
     harness = """
     set -eu
@@ -288,7 +296,7 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
     # As section 1 leaves it: set, and empty when the operator gave none.
     POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
     USING_EXTERNAL_DB=#{not Keyword.fetch!(opts, :embedded)}
-    ##{body}
+    ##{section_2c}
     printf '%s' "$POSTGRES_PASSWORD" >&3
     """
 
@@ -296,7 +304,7 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
     File.write!(path, harness)
 
     # An empty value would unset the variable rather than pass it on.
-    env = [{"DATA_DIR", data_dir}, {"POSTGRES_PASSWORD", Keyword.get(opts, :password)}]
+    env = [{"TYMESLOT_DATA_DIR", data_dir}, {"POSTGRES_PASSWORD", Keyword.get(opts, :password)}]
 
     {password, 0} = System.cmd("/bin/bash", [path], env: env)
     password
@@ -325,12 +333,12 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
     sections_0_and_1 = section(script, "SECTION 0:", "SECTION 2:")
 
     load_line = ~S|. "$(dirname "$0")/dotenv-reader.sh"|
-    assert sections_0_and_1 =~ "ENV_FILE=/app/data/.env"
+    assert sections_0_and_1 =~ ~S|ENV_FILE="$TYMESLOT_DATA_DIR/.env"|
     assert sections_0_and_1 =~ load_line
 
     head =
       ("#" <> sections_0_and_1)
-      |> String.replace("ENV_FILE=/app/data/.env", "ENV_FILE=#{env_file}")
+      |> String.replace(~S|${TYMESLOT_DATA_DIR:-/app/data}|, "${TYMESLOT_DATA_DIR:-#{tmp_dir}}")
       |> String.replace(load_line, ". #{@reader}")
 
     exports =
@@ -350,7 +358,7 @@ defmodule Tymeslot.Infrastructure.DockerEntrypointEnvTest do
     #{head}
     #{Enum.join(exports, "\n")}
     for key in SMTP_PASSWORD SMTP_HOST SMTP_PORT EMAIL_ADAPTER EMAIL_FROM_NAME EMAIL_FROM_ADDRESS \\
-      DATABASE_POOL_SIZE POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL; do
+      DATABASE_POOL_SIZE POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL TYMESLOT_DATA_DIR; do
       printf '%s\\0%s\\0' "$key" "${!key-<unset>}" >&3
     done
     """)

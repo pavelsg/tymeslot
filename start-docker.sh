@@ -40,7 +40,13 @@ set -eu  # Exit on error and on undefined variables
 # database (POSTGRES_DB) or flip the container to an unreachable external one
 # (DATABASE_URL). POSTGRES_PASSWORD is honoured, and section 6 keeps the
 # embedded cluster's role in step with it.
-ENV_FILE=/app/data/.env
+TYMESLOT_DATA_DIR="${TYMESLOT_DATA_DIR:-/app/data}"
+case "$TYMESLOT_DATA_DIR" in
+    /*) ;;
+    *) echo "ERROR: TYMESLOT_DATA_DIR must be an absolute path." >&2; exit 1 ;;
+esac
+export TYMESLOT_DATA_DIR
+ENV_FILE="$TYMESLOT_DATA_DIR/.env"
 # shellcheck source=scripts/dotenv-reader.sh
 . "$(dirname "$0")/dotenv-reader.sh"
 
@@ -111,8 +117,15 @@ PGDATA=$PG_MOUNT/pgdata
 # reads them back. A value the operator sets always wins and is never written
 # here. The release reads the same files (Tymeslot.Infrastructure.PersistedSecrets)
 # for a `docker exec` shell, which never sees this script's environment.
-SECRET_KEY_FILE=/app/data/.secret_key_base
-DATA_KEY_FILE=/app/data/.data_encryption_key
+mkdir -p "$TYMESLOT_DATA_DIR"
+# This container takes ownership of its state volume. Reject an alias for the
+# filesystem root before setting up any state files or changing ownership.
+if [ "$(cd -- "$TYMESLOT_DATA_DIR" && pwd -P)" = / ]; then
+    echo "ERROR: TYMESLOT_DATA_DIR cannot point at the filesystem root." >&2
+    exit 1
+fi
+SECRET_KEY_FILE="$TYMESLOT_DATA_DIR/.secret_key_base"
+DATA_KEY_FILE="$TYMESLOT_DATA_DIR/.data_encryption_key"
 
 is_blank() {
     [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]
@@ -125,7 +138,7 @@ is_blank() {
 is_new_install() {
     local marker
     for marker in "$PG_MOUNT/postgresql.conf" "$PGDATA/postgresql.conf" \
-        /app/data/tzdata /app/data/.postgres_password /app/data/.erlang.cookie; do
+        "$TYMESLOT_DATA_DIR/tzdata" "$TYMESLOT_DATA_DIR/.postgres_password" "$TYMESLOT_DATA_DIR/.erlang.cookie"; do
         if [ -e "$marker" ]; then
             return 1
         fi
@@ -294,7 +307,7 @@ fi
 # existing install off the old fixed default. An operator-set password always
 # wins. An external database keeps the old `tymeslot` fallback: its password
 # is whatever that server was created with.
-PG_PASSWORD_FILE=/app/data/.postgres_password
+PG_PASSWORD_FILE="$TYMESLOT_DATA_DIR/.postgres_password"
 if [ -z "$POSTGRES_PASSWORD" ] && [ "$USING_EXTERNAL_DB" = false ]; then
     if [ -s "$PG_PASSWORD_FILE" ]; then
         POSTGRES_PASSWORD=$(cat "$PG_PASSWORD_FILE")
@@ -508,11 +521,23 @@ else
 fi
 
 # ==================== SECTION 7: Application Data Directory Setup ====================
-# Create required directories for timezone data and user uploads
+# Keep the tzdata directory as the historical marker of an initialized volume.
+# Timezone rules now ship precompiled in the application.
 echo "Setting up application data directories..."
-mkdir -p /app/data/tzdata /app/data/uploads
-# Set proper ownership so the 'app' user can write to these directories
-chown -R app:app /app/data
+mkdir -p "$TYMESLOT_DATA_DIR/tzdata" "$TYMESLOT_DATA_DIR/uploads"
+# Existing Docker volumes can contain old root-owned uploads. Preserve that
+# migration only on the historical mount. For an explicit directory, set
+# ownership on the state paths the entrypoint itself creates.
+if [ "$TYMESLOT_DATA_DIR" = /app/data ]; then
+    chown -R app:app "$TYMESLOT_DATA_DIR"
+else
+    chown -h app:app "$TYMESLOT_DATA_DIR" "$TYMESLOT_DATA_DIR/tzdata" "$TYMESLOT_DATA_DIR/uploads"
+    for state_file in "$SECRET_KEY_FILE" "$DATA_KEY_FILE" "$PG_PASSWORD_FILE"; do
+        if [ -f "$state_file" ] && [ ! -L "$state_file" ]; then
+            chown app:app "$state_file"
+        fi
+    done
+fi
 echo "✓ Data directories ready"
 
 # ==================== SECTION 8: Log Configuration (Non-Sensitive) ====================

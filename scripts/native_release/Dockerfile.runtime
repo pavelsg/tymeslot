@@ -1,0 +1,10 @@
+FROM ubuntu:26.04
+
+# Qualify without a compiler, SDK, browser, or language runtimes outside the
+# archive. iproute2 is test instrumentation for checking what the node binds.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates ffmpeg iproute2 libncurses6 libsctp1 libssl3t64 tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --no-create-home --home-dir /var/lib/tymeslot app
+
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
