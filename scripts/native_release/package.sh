@@ -68,6 +68,9 @@ mkdir -- "$stage/source"
 # files, uploads, downloads, build output or private Mix release overrides.
 git ls-files --cached -z -- mix.exs mix.lock config assets lib priv rel LICENSE COPYRIGHT TRADEMARK.md |
   tar --null -T - -cf - | tar -xf - -C "$stage/source"
+if [[ $prefix == dayrill ]]; then
+  python3 "$repo/scripts/native_release/branding.py" "$stage/source"
+fi
 cd "$stage/source"
 export MIX_ENV=prod
 mix deps.get --only prod --check-locked

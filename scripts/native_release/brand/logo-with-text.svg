@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 200" role="img">
+  <title>Dayrill</title>
+  <rect x="8" y="8" width="184" height="184" rx="48" fill="#24132f"/>
+  <path d="M52 112a48 48 0 0 1 96 0Z" fill="#ffb84d"/>
+  <path d="M47 132h106m-85 20h64" fill="none" stroke="#ffe0a6" stroke-width="9" stroke-linecap="round"/>
+  <path d="M100 48v-9M60 60l-6-7m86 7 6-7" fill="none" stroke="#ffb84d" stroke-width="7" stroke-linecap="round"/>
+  <path d="M235 135V60h24c24 0 39 15 39 37s-15 38-39 38Zm132-26a21 25 0 1 0-42 0 21 25 0 1 0 42 0Zm0-25v51m31-51 23 48m23-48-36 77m65-77v51m0-31c5-14 14-20 27-20m28 0v51m26-75v75m26-75v75"
+        fill="none" stroke="#3d1a42" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="528" cy="65" r="6" fill="#3d1a42"/>
+</svg>

@@ -43,7 +43,7 @@ set -eu
 if [[ $1 == -C ]]; then shift 2; fi
 case $1 in
   rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
-  merge-base) exit 0 ;;
+  merge-base) [[ $4 == "${APPROVED_BRANCH:-refs/remotes/origin/main}" ]] ;;
   ls-remote) printf '%s\\trefs/tags/%s\\n' "${REMOTE_SHA:-$GITHUB_SHA}" "$GITHUB_REF_NAME" ;;
   *) exit 88 ;;
 esac
@@ -53,6 +53,9 @@ set -eu
 if [[ $1 == release && $2 == view ]]; then
   exit "${RELEASE_VIEW_EXIT:-1}"
 elif [[ $1 == release && $2 == create ]]; then
+  if [[ ${EXPECT_PRERELEASE:-} == yes ]]; then
+    case " $* " in *' --prerelease '*) ;; *) exit 89 ;; esac
+  fi
   printf '%s\\n' draft >> "$TEST_CALLS"
   printf '%s\\n' "$DRAFT_URL"
 elif [[ $1 == api && $2 == --paginate ]]; then
@@ -107,13 +110,26 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls.read_text(), "draft\n")
 
-    def test_rejects_internal_tag_even_with_publication_approval(self):
-        tag = self.version + "-fork.1"
+    def test_publishes_fork_version_from_base_maintenance_branch(self):
+        base = self.version
+        tag = base + "-fork.2"
+        for path in self.dist.glob("*.tar.gz"):
+            renamed = path.rename(path.with_name(path.name.replace(base, tag)))
+            renamed.with_name(renamed.name + ".sha256").write_bytes(native.checksum_line(renamed))
+        native.bundle(self.dist, tag, self.prefix, check=False)
+        digests = [native.checksum_line(path).decode().split() for path in (
+            *sorted(self.dist.glob("*.tar.gz")), self.dist / "SHA256SUMS"
+        )]
+        assets = [{"digest": f"sha256:{digest}", "name": name, "state": "uploaded"}
+                  for digest, name in digests]
         self.version = tag
-        result = self.publish(GITHUB_REF_NAME=tag, GITHUB_REF=f"refs/tags/{tag}")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"invalid distribution prefix or version", result.stderr)
-        self.assertFalse(self.calls.exists())
+        result = self.publish(
+            GITHUB_REF_NAME=tag, GITHUB_REF=f"refs/tags/{tag}", EXPECT_PRERELEASE="yes",
+            APPROVED_BRANCH="refs/remotes/origin/release/v1.2",
+            DRAFT_JSON=self.env["DRAFT_JSON"].replace(base, tag), ASSET_JSON=json.dumps(assets),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(self.calls.read_text(), "draft\npublish\n")
 
 
 if __name__ == "__main__":

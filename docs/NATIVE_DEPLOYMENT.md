@@ -1,20 +1,20 @@
-# Native Linux releases for this fork
+# Dayrill native Linux releases
 
 This distribution targets Ubuntu Server 26.04 LTS on Linux amd64 and arm64. The native archive includes ERTS, Elixir, runtime dependencies and digested browser assets. The host supplies PostgreSQL, HTTPS termination and systemd. The existing [Docker deployment](../README-Docker.md) is supported independently.
 
 ## Release assets and verification
 
-A stable public tag has the form `vMAJOR.MINOR.PATCH`, with no leading zeroes, and matches the application version in `mix.exs`. Each immutable GitHub Release contains two archives and one `SHA256SUMS` manifest. The examples below use `tymeslot` as a provisional prefix and `v1.2.3` as an example tag.
+Dayrill is a fork of Tymeslot. Its release tags use `vMAJOR.MINOR.PATCH-fork.N`, where `N` starts at 1 for each upstream base version and increases for successive fork builds. The base version matches `mix.exs`. The release tag is the version reported by `bin/tymeslot version`, without the leading `v`. Each immutable GitHub Release contains two archives and a `SHA256SUMS` manifest.
 
 ```text
-tymeslot_v1.2.3_linux_amd64.tar.gz
-tymeslot_v1.2.3_linux_arm64.tar.gz
+dayrill_v1.63.0-fork.2_linux_amd64.tar.gz
+dayrill_v1.63.0-fork.2_linux_arm64.tar.gz
 SHA256SUMS
 ```
 
-Internal tags use `vMAJOR.MINOR.PATCH-fork.N`, where `N` starts at 1 for each upstream base version and increases for successive internal builds. For example, `v1.63.0-fork.1` packages application version `1.63.0` and reports `1.63.0-fork.1` from `bin/tymeslot version`. Its archive name includes the full tag. Fork tags and CI results are visible on GitHub. CI qualifies both architectures for an internal tag and leaves the binaries on the runners. To deploy internally, build the same tag on each target architecture and transfer the archive and its `.sha256` sidecar through a private channel.
+Pin a specific tag from the [fork's public GitHub Releases](https://github.com/pavelsg/tymeslot/releases). GitHub lists fork versions as prereleases. The initial `v1.63.0-fork.1` tag was qualification-only.
 
-Pin a reviewed fork tag. For a public build, resolve its GitHub Release once and fetch the matching architecture asset and `SHA256SUMS` from that release over HTTPS. The manifest uses standard `sha256sum` records in amd64, arm64 order. Verify the digest and exact filename before inspecting or extracting the selected archive. To verify both downloads locally, run `sha256sum --strict --check SHA256SUMS` in their directory. An installer downloading one archive should require exactly one record for its basename and check that record.
+Fetch the matching architecture asset and `SHA256SUMS` from that release over HTTPS. The manifest uses standard `sha256sum` records in amd64, arm64 order. Verify the digest and exact filename before inspecting or extracting the selected archive. To verify both downloads locally, run `sha256sum --strict --check SHA256SUMS` in their directory. An installer downloading one archive should require exactly one record for its basename and check that record.
 
 The archive root contains `bin/`, `releases/`, `lib/`, one `erts-*` directory and the `LICENSE`, `COPYRIGHT` and `TRADEMARK.md` notices. Entrypoints include `bin/tymeslot` and `erts-*/bin/{erl,erlexec,beam.smp,epmd}`. Keep the executable mode bits and the full release tree. Archives use ordinary ustar directories and regular files with normalized ownership and times. The archive has no `releases/COOKIE`. The launcher obtains the per-installation cookie at runtime.
 
@@ -124,7 +124,7 @@ WantedBy=multi-user.target
 2. Stop the service and run the new release’s `eval 'Tymeslot.Release.migrate()'` with the same persistent data path and secrets. Point `current` at the new release and start it. Check `/healthcheck` and the provisioning preview before using apply.
 3. For rollback, stop the service and restore the previous `current` target only if that binary supports the current database schema. Otherwise restore a compatible database and matching persistent data from backup. The release workflow tests replacement and switching back between separate installed trees on the same schema. The initial workflow has no previously published native binary to use for cross-version rollback.
 
-For a toolchain or library fix, start from the deployed fork tag on `release/vMAJOR.MINOR`. Apply only the maintenance changes and increment the `-fork.N` suffix for an internal build. For an approved public release, bump the patch version in `mix.exs` and choose an unused stable tag. Update `.tool-versions` for Elixir or OTP, `mix.lock` for BEAM dependencies, or the asset pins/lockfiles for affected frontend dependencies. Keep coordinated toolchain pins such as `Dockerfile.docker` and CI setup aligned when the patch applies to those builds too. The qualification workflow inspects and runs the new artifacts on both architectures. Check both the fork and upstream immediately before tagging, since these Git remotes share a tag namespace in a checkout. For example, `v1.63.0` is already an upstream tag. Fetch upstream branch updates with `git fetch --no-tags upstream main` when you only need the branch. Keep deployed tags and archives immutable.
+For a toolchain or library fix, start from the deployed fork tag on `release/vMAJOR.MINOR`. Apply only the maintenance changes and increment the `-fork.N` suffix. Update `.tool-versions` for Elixir or OTP, `mix.lock` for BEAM dependencies, or the asset pins/lockfiles for affected frontend dependencies. Keep coordinated toolchain pins such as `Dockerfile.docker` and CI setup aligned when the patch applies to those builds too. The qualification workflow inspects and runs the new artifacts on both architectures. Check both the fork and upstream immediately before tagging, since these Git remotes share a tag namespace in a checkout. Fetch upstream branch updates with `git fetch --no-tags upstream main` when you only need the branch. Keep deployed tags and archives immutable.
 
 The installer’s Ubuntu security updates cover host libraries, CA bundles and tools such as OpenSSL runtime libraries and `ffmpeg`. A release rebuild is needed for bundled ERTS, Elixir, BEAM libraries, NIFs and other native libraries shipped in `lib/`, timezone rules, and compiled frontend assets. Patch review should consider both sets.
 
@@ -133,19 +133,19 @@ The installer’s Ubuntu security updates cover host libraries, CA bundles and t
 Use the pinned `.tool-versions` BEAM toolchain on Ubuntu 26.04 with the standard C build tools, development SSL and ncurses libraries, Git and Python 3. The workflow uses native GitHub runners for each architecture and `mix.lock` for dependencies. The Playwright gate also uses Node 22 and `assets/package-lock.json`. The packaging and qualification commands are separate so qualification can test the actual archive published by its build job.
 
 ```sh
-version="v$(scripts/native_release/package.sh --version)"
-scripts/native_release/package.sh "$version" dist
-RPC_BROWSER=1 scripts/native_release/qualify.sh "dist/tymeslot_${version}_linux_arm64.tar.gz"
+version=v1.63.0-fork.2
+NATIVE_RELEASE_PACKAGE_PREFIX=dayrill scripts/native_release/package.sh "$version" dist
+RPC_BROWSER=1 scripts/native_release/qualify.sh "dist/dayrill_${version}_linux_arm64.tar.gz"
 ```
 
 For amd64 substitute the `linux_amd64` archive built on the matching runner. The qualification uses containers for disposable Ubuntu, PostgreSQL and provider fixtures. It does not use this deployment host or production credentials.
 
-For an internal build, check out the pinned tag and set `version` to that tag, including `-fork.N`, before running the build and qualification commands.
+Check out the pinned tag and set `version` to that tag before building. The `dayrill` prefix applies the Dayrill artwork and display name to the isolated native build source before compilation. The pinned source, launcher `bin/tymeslot`, and provisioning RPC use the original technical identifiers.
 
-Before the first public fork tag, agree the distribution name and logo (or obtain written permission for retention of the upstream marks). Keep the internal executable `bin/tymeslot` for the established RPC contract. Set `NATIVE_RELEASE_APPROVED_PREFIX` to the approved distribution’s asset prefix. Enable [GitHub release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases), protect stable tags and the release source branches, and configure the `native-release` environment for selected `v*` tags with deployment review. Set the environment variable `NATIVE_RELEASE_PUBLISH_APPROVAL` there to `immutable:<approved-prefix>` once those settings and distribution branding have been reviewed. The workflow uses the environment review to verify those settings before publication. The release asset workflow token can write release contents. Repository administration stays with the owner. The publish job checks that GitHub reports the published release immutable.
+Set `NATIVE_RELEASE_APPROVED_PREFIX=dayrill`. Enable [GitHub release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) and configure the `native-release` environment for approved fork tags with deployment review. Set the environment variable `NATIVE_RELEASE_PUBLISH_APPROVAL=immutable:dayrill` after checking the repository and distribution settings. Approve deployment after qualification passes. The publish job checks that GitHub reports the published release immutable.
 
 Publish only a tag pointing into fork `main` or its protected `release/vMAJOR.MINOR` maintenance line. The publishing job verifies the tag resolves to the same qualified commit before creating a draft and before publication. The bundle preserves the original two compressed artifacts, with independently verified checksums. A failed interrupted publish can leave a draft. Inspect its source and checksums before removing the draft and rerunning the same workflow. Never overwrite a published version.
 
 ### Source availability and trademarks
 
-The release includes the upstream AGPL and copyright notices. Release notes identify the exact fork source revision corresponding to the binaries. Make the complete corresponding source and build scripts available to recipients and provide the required source offer to remote users where applicable. Review the [license](../LICENSE) and [trademark policy](../TRADEMARK.md) before distributing a modified build. Public asset renaming alone does not rebrand the bundled application and logos. The provisional prefix describes qualification artifacts while distribution identity is under review.
+The release includes the upstream AGPL and copyright notices. Release notes identify the exact fork source revision corresponding to the binaries. Make the complete corresponding source and build scripts available to recipients and provide the required source offer to remote users where applicable. See the [license](../LICENSE) and [upstream trademark policy](../TRADEMARK.md).

@@ -35,6 +35,9 @@ if [[ -n $archive ]]; then
   archive_metadata=$(python3 scripts/native_release/archive.py verify "$archive")
   printf '%s\n' "$archive_metadata"
   native_version=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["release_version"])' <<< "$archive_metadata")
+  if [[ $(python3 -c 'import json, sys; print(json.load(sys.stdin)["package_prefix"])' <<< "$archive_metadata") == dayrill ]]; then
+    export RPC_BROWSER_BRAND=Dayrill
+  fi
   native_image=${RPC_NATIVE_TEST_IMAGE:-tymeslot-native-release-test:ubuntu-26.04}
   if [[ -z ${RPC_NATIVE_TEST_IMAGE:-} ]]; then
     docker build -f scripts/native_release/Dockerfile.runtime -t "$native_image" scripts/native_release

@@ -74,6 +74,11 @@ class ArchiveTest(unittest.TestCase):
         self.path = self.directory / "tymeslot_v1.2.3-fork.1_linux_arm64.tar.gz"
         self.make_archive(release_version="1.2.3-fork.1")
         self.assertEqual(native.verify(self.path)["release_version"], "1.2.3-fork.1")
+        other = self.path.with_name(self.path.name.replace("arm64", "amd64"))
+        other.write_bytes(b"first builder archive")
+        self.sidecar(other)
+        native.bundle(self.directory, "v1.2.3-fork.1", "tymeslot", check=False)
+        native.bundle(self.directory, "v1.2.3-fork.1", "tymeslot", check=True)
         self.make_archive()
         with self.assertRaisesRegex(ValueError, "required content"):
             native.verify(self.path)

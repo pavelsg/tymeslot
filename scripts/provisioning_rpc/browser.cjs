@@ -14,6 +14,10 @@ async function checkBrand(document, release, username, theme, expectedLogo, prim
   const pageUrl = new URL(await root.evaluate(() => window.location.href));
   assert.equal(pageUrl.origin, release.origin);
   assert.equal(pageUrl.pathname, `/${username}`);
+  if (process.env.RPC_BROWSER_BRAND) {
+    const meta = document.locator('meta[property="og:site_name"]');
+    assert.equal(await meta.getAttribute('content'), process.env.RPC_BROWSER_BRAND);
+  }
 
   if (primary) {
     const color = await root.evaluate(element => getComputedStyle(element).getPropertyValue('--theme-primary').trim());
@@ -52,6 +56,20 @@ async function visitFixture(page, origin, release, username) {
 async function saveDashboardPalette(page, release) {
   await page.goto(new URL('/auth/login', release).href, { timeout });
   await page.locator('[data-phx-main].phx-connected').waitFor({ timeout });
+  if (process.env.RPC_BROWSER_BRAND) {
+    const brand = process.env.RPC_BROWSER_BRAND;
+    assert((await page.title()).endsWith(` · ${brand}`));
+    const wordmark = page.getByRole('img', { name: brand, exact: true });
+    await wordmark.evaluate(element => element.decode());
+    const asset = await page.request.get(new URL('/images/brand/logo-with-text.svg', release).href);
+    assert(asset.ok());
+    assert((await asset.text()).includes(`<title>${brand}</title>`));
+    const favicon = await page.locator('link[rel="icon"]').getAttribute('href');
+    assert(favicon);
+    const icon = await page.request.get(new URL(favicon, release).href);
+    assert(icon.ok());
+    assert((await icon.text()).includes(`<title>${brand}</title>`));
+  }
   await page.locator('input[name="email"]').fill(process.env.RPC_BROWSER_OWNER);
   await page.locator('#password-input').fill(process.env.RPC_BROWSER_PASSWORD);
   await page.locator('button[type="submit"]').click({ timeout });

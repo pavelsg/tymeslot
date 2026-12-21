@@ -20,9 +20,9 @@ python3 scripts/native_release/archive.py bundle "$asset_dir" "$version" "$prefi
 revision=$(git rev-parse HEAD)
 [[ $revision == "$GITHUB_SHA" && $revision == "$(git rev-parse "refs/tags/$version^{commit}")" ]]
 
-# A fork release normally comes from main. A maintenance release can come
-# from the protected release/vMAJOR.MINOR branch for its own version series.
-series=${version%.*}
+# Resolve maintenance branches using the upstream version series.
+base_version=${version%-fork.*}
+series=${base_version%.*}
 if ! git merge-base --is-ancestor "$revision" refs/remotes/origin/main &&
     ! git merge-base --is-ancestor "$revision" "refs/remotes/origin/release/$series"; then
   echo 'The selected revision is outside the fork release branches.' >&2
@@ -37,14 +37,24 @@ assert_remote_tag() {
 assert_remote_tag
 archives=("${prefix}_${version}_linux_amd64.tar.gz" "${prefix}_${version}_linux_arm64.tar.gz")
 notes="Corresponding source for these binaries: https://github.com/${GITHUB_REPOSITORY}/tree/${revision}"
+release_name="$prefix $version"
+if [[ $prefix == dayrill ]]; then
+  release_name="Dayrill $version"
+  notes="Dayrill is a fork of Tymeslot for self-hosted scheduling. Install the Linux archive for your architecture after verifying SHA256SUMS.
+
+$notes"
+fi
 (
   cd "$asset_dir"
   if gh release view "$version" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null 2>&1; then
     echo 'A release or draft already uses this tag.' >&2
     exit 1
   fi
-  draft_url=$(gh release create "$version" "${archives[@]}" SHA256SUMS \
-    --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$prefix $version" --generate-notes --notes "$notes")
+  set -- --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$release_name" --generate-notes --notes "$notes"
+  if [[ $version == *-fork.* ]]; then
+    set -- "$@" --prerelease
+  fi
+  draft_url=$(gh release create "$version" "${archives[@]}" SHA256SUMS "$@")
   # The CLI returns the draft's HTML URL with its opaque tag or concrete ID.
   # Fetch the recorded draft with the release list and match that exact URL.
   release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |

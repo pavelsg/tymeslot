@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img">
+  <title>Dayrill</title>
+  <rect x="8" y="8" width="184" height="184" rx="48" fill="#24132f"/>
+  <path d="M52 112a48 48 0 0 1 96 0Z" fill="#ffb84d"/>
+  <path d="M47 132h106m-85 20h64" fill="none" stroke="#ffe0a6" stroke-width="9" stroke-linecap="round"/>
+  <path d="M100 48v-9M60 60l-6-7m86 7 6-7" fill="none" stroke="#ffb84d" stroke-width="7" stroke-linecap="round"/>
+</svg>
