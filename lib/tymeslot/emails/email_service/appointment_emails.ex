@@ -36,7 +36,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_appointment_confirmation_to_organizer(organizer_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentConfirmation.render(:organizer, organizer_email, appointment_details)
     end)
   end
@@ -50,7 +50,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_appointment_confirmation_to_attendee(attendee_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentConfirmation.render(:attendee, attendee_email, appointment_details)
     end)
   end
@@ -114,7 +114,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_reschedule_request_expired(Meeting.t(), String.t()) ::
           {:ok, any()} | {:error, any()}
   def send_reschedule_request_expired(%Meeting{} = meeting, locale) do
-    BookingDelivery.deliver(meeting, fn meeting ->
+    BookingDelivery.deliver_lifecycle(meeting, fn meeting ->
       RescheduleRequestExpired.render(meeting, locale)
     end)
   end
@@ -149,7 +149,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_guest_confirmation(guest_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentConfirmation.render(:guest, guest_email, appointment_details)
     end)
   end
@@ -175,7 +175,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_seat_reschedule_to_participant(String.t(), map(), map()) ::
           {:ok, any()} | {:error, any()}
   def send_seat_reschedule_to_participant(participant_email, appointment_details, old_event) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       locale = RecipientLocale.attendee_locale(appointment_details)
 
       old_event_details =
@@ -218,7 +218,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
           Tymeslot.Emails.EmailService.appointment_details()
         ) :: {:ok, any()} | {:error, any()}
   def send_seat_update_to_organizer(variant, organizer_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       SeatUpdateForOrganizer.render(variant, organizer_email, appointment_details)
     end)
   end
@@ -247,7 +247,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_guest_reschedule(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
           {:ok, any()} | {:error, any()}
   def send_guest_reschedule(guest_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentRescheduled.render(:guest, guest_email, appointment_details)
     end)
   end
@@ -259,7 +259,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_guest_cancellation(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
           {:ok, any()} | {:error, any()}
   def send_guest_cancellation(guest_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentCancellation.render(:guest, guest_email, appointment_details)
     end)
   end
@@ -273,7 +273,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_reschedule_email_to_organizer(organizer_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentRescheduled.render(:organizer, organizer_email, appointment_details)
     end)
   end
@@ -314,7 +314,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
           Tymeslot.Emails.EmailService.appointment_details()
         ) :: {:ok, any()} | {:error, any()}
   def send_end_change_to_attendee(attendee_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       MeetingEndChanged.render(:attendee, attendee_email, appointment_details)
     end)
   end
@@ -326,7 +326,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_guest_end_change(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
           {:ok, any()} | {:error, any()}
   def send_guest_end_change(guest_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       MeetingEndChanged.render(:guest, guest_email, appointment_details)
     end)
   end
@@ -340,7 +340,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_reschedule_email_to_attendee(attendee_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentRescheduled.render(:attendee, attendee_email, appointment_details)
     end)
   end
@@ -354,7 +354,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_appointment_reminder_to_organizer(organizer_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentReminder.render(:organizer, organizer_email, appointment_details)
     end)
   end
@@ -368,7 +368,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) ::
           {:ok, any()} | {:error, any()}
   def send_appointment_reminder_to_attendee(attendee_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentReminder.render(:attendee, attendee_email, appointment_details)
     end)
   end
@@ -380,7 +380,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_guest_reminder(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::
           {:ok, any()} | {:error, any()}
   def send_guest_reminder(guest_email, appointment_details) do
-    BookingDelivery.deliver(appointment_details, fn appointment_details ->
+    BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
       AppointmentReminder.render(:guest, guest_email, appointment_details)
     end)
   end
@@ -397,7 +397,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     Logger.info("Sending appointment cancellation to attendee")
 
     result =
-      BookingDelivery.deliver(appointment_details, fn appointment_details ->
+      BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
         AppointmentCancellation.render(:attendee, attendee_email, appointment_details)
       end)
 
@@ -420,7 +420,7 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     Logger.info("Sending appointment cancellation to organizer")
 
     result =
-      BookingDelivery.deliver(appointment_details, fn appointment_details ->
+      BookingDelivery.deliver_lifecycle(appointment_details, fn appointment_details ->
         AppointmentCancellation.render(:organizer, organizer_email, appointment_details)
       end)
 

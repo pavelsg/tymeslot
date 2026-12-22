@@ -87,6 +87,7 @@ defmodule Tymeslot.Emails.Shared.Layouts do
       background-color="#{Styles.canvas_soft()}"
       border-radius="0 0 20px 20px"
       padding="20px 28px"
+      #{MjmlEmail.booking_footer_border()}
     >
       <mj-column>
         <mj-text

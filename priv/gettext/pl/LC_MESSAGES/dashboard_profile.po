@@ -325,3 +325,143 @@ msgstr "Wyświetlane w małej stopce na twoich stronach rezerwacji i na stronach
 #, elixir-autogen, elixir-format
 msgid "This name will appear to visitors when they book meetings with you."
 msgstr "Tę nazwę zobaczą goście rezerwujący u ciebie spotkania."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Accent colour"
+msgstr "Kolor akcentu"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking confirmation preview"
+msgstr "Podgląd potwierdzenia rezerwacji"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking email branding"
+msgstr "Wygląd e-maili o rezerwacjach"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking email branding could not be saved. Try again."
+msgstr "Nie udało się zapisać wyglądu e-maili o rezerwacjach. Spróbuj ponownie."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking email branding saved."
+msgstr "Zapisano wygląd e-maili o rezerwacjach."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking email logo"
+msgstr "Logo w e-mailach o rezerwacjach"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Choose a readable PNG, JPEG or WebP image."
+msgstr "Wybierz prawidłowy obraz w formacie PNG, JPEG lub WebP."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Choose one image."
+msgstr "Wybierz jeden obraz."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Customize booking confirmations, reminders, cancellations and rescheduling emails."
+msgstr "Dostosuj e-maile z potwierdzeniami, przypomnieniami, odwołaniami i zmianami terminów rezerwacji."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Email display name"
+msgstr "Nazwa wyświetlana w e-mailu"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Enter a valid name and accent colour."
+msgstr "Wprowadź prawidłową nazwę i kolor akcentu."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Logo"
+msgstr "Logo"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Pick a colour"
+msgstr "Wybierz kolor"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Preview confirmation"
+msgstr "Wyświetl podgląd potwierdzenia"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Reload branding"
+msgstr "Wczytaj ponownie ustawienia wyglądu"
+
+#: lib/tymeslot/emails/booking_branding_preview.ex
+#, elixir-autogen, elixir-format
+msgid "Sample appointment"
+msgstr "Przykładowe spotkanie"
+
+#: lib/tymeslot/emails/booking_branding_preview.ex
+#, elixir-autogen, elixir-format
+msgid "Sample attendee"
+msgstr "Przykładowy uczestnik"
+
+#: lib/tymeslot/emails/booking_branding_preview.ex
+#, elixir-autogen, elixir-format
+msgid "Sample organizer"
+msgstr "Przykładowy organizator"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Save branding"
+msgstr "Zapisz wygląd"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "The confirmation preview is unavailable. Try again."
+msgstr "Podgląd potwierdzenia jest niedostępny. Spróbuj ponownie."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "The logo must be 1 MB or smaller."
+msgstr "Logo nie może przekraczać 1 MB."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "These settings changed in another session. Reload them before saving."
+msgstr "Te ustawienia zmieniono w innej sesji. Wczytaj je ponownie przed zapisaniem."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Uploading logo…"
+msgstr "Przesyłanie logo…"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Use default colour"
+msgstr "Użyj domyślnego koloru"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Use default logo"
+msgstr "Użyj domyślnego logo"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Use default name"
+msgstr "Użyj domyślnej nazwy"
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Using the platform logo."
+msgstr "Używane jest logo platformy."
+
+#: lib/tymeslot_web/live/dashboard/profile_settings/booking_email_branding_component.ex
+#, elixir-autogen, elixir-format
+msgid "Wait for the logo upload to finish."
+msgstr "Poczekaj na zakończenie przesyłania logo."

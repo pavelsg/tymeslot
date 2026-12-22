@@ -22,13 +22,21 @@ defmodule Tymeslot.Emails.EmailService.SeriesEmails do
   @spec send_series_confirmation(:attendee | :organizer, String.t(), map()) ::
           {:ok, any()} | {:error, any()}
   def send_series_confirmation(role, email, series_details),
-    do: BookingDelivery.deliver(series_details, &SeriesConfirmation.render(role, email, &1))
+    do:
+      BookingDelivery.deliver_lifecycle(
+        series_details,
+        &SeriesConfirmation.render(role, email, &1)
+      )
 
   @doc "Sends the cancellation of several series sessions to the booker or the organiser."
   @spec send_series_cancellation(:attendee | :organizer, String.t(), map()) ::
           {:ok, any()} | {:error, any()}
   def send_series_cancellation(role, email, series_details),
-    do: BookingDelivery.deliver(series_details, &SeriesCancellation.render(role, email, &1))
+    do:
+      BookingDelivery.deliver_lifecycle(
+        series_details,
+        &SeriesCancellation.render(role, email, &1)
+      )
 
   @doc "Sends a series request to the organiser, or its acknowledgement to the booker."
   @spec send_series_request(:attendee | :organizer, String.t(), map()) ::

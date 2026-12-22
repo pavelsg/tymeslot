@@ -16,6 +16,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsComponent do
 
   alias TymeslotWeb.Dashboard.ProfileSettings.{
     AvatarUploadComponent,
+    BookingEmailBrandingComponent,
     DisplayNameFormComponent,
     EmailSendingComponent,
     IntroFormComponent,
@@ -164,6 +165,12 @@ defmodule TymeslotWeb.Dashboard.ProfileSettingsComponent do
           available={@custom_sender_available}
           smtp_settings={Map.get(@shared_data, :smtp_settings)}
           smtp_settings_loaded={true}
+        />
+
+        <.live_component
+          module={BookingEmailBrandingComponent}
+          id="booking-email-branding"
+          current_user={@current_user}
         />
 
         <%!-- Delete Avatar Modal (rendered outside card to avoid z-index stacking issues) --%>

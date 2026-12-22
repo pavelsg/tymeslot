@@ -80,7 +80,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
 
   @doc """
   Creates a base Swoosh email pre-configured for the given tracking category
-  and with the Tymeslot logo attached inline (CID `tymeslot-logo.png`) so the
+  and with the effective logo attached inline (CID `tymeslot-logo.png`) so the
   system layout's logo header renders identically in every email client
   without needing an external URL.
 
@@ -183,8 +183,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   def logo_cid, do: @logo_cid
 
   @doc """
-  Attaches the instance logo as an inline image — the custom logo when a
-  self-hosted instance has uploaded one, the stock Tymeslot logo otherwise.
+  Attaches the effective email logo as an inline image.
   Swallowed silently if neither PNG can be read: the email still sends, the
   logo simply won't render.
 
@@ -300,8 +299,26 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
           border="0"
           css-class="#{CSS.logo_plate_class()}"
         />
+        #{booking_brand_label(Branding.booking_brand_name())}
       </mj-column>
     </mj-section>
+    """
+  end
+
+  defp booking_brand_label(nil), do: ""
+
+  defp booking_brand_label(name) do
+    """
+    <mj-text
+      align="center"
+      color="#{Styles.ink()}"
+      padding="8px 0 0"
+      font-size="16px"
+      font-weight="700"
+      css-class="email-ink"
+    >
+      #{Sanitise.sanitize_for_email(name)}
+    </mj-text>
     """
   end
 
@@ -353,6 +370,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
       border-radius="0 0 20px 20px"
       padding="18px 28px"
       css-class="email-canvas-soft"
+      #{booking_footer_border()}
     >
       <mj-column>
         <mj-text
@@ -371,5 +389,14 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
       </mj-column>
     </mj-section>
     """
+  end
+
+  @doc "Shows an organizer accent while keeping the message's semantic stage colour."
+  @spec booking_footer_border() :: String.t()
+  def booking_footer_border do
+    case Branding.booking_accent() do
+      nil -> ""
+      _accent -> ~s(border-top="3px solid #{Tokens.intent_accent(:confirmed)}")
+    end
   end
 end

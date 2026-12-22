@@ -110,6 +110,38 @@ defmodule Tymeslot.Media.ImageMetadata do
     end)
   end
 
+  @doc """
+  Normalizes the first frame of an allowed raster format to an 8-bit PNG
+  inside a square of `max_side` pixels. Small images keep their size.
+  Decoding uses the upload pixel and frame bounds and the same memory slot
+  as metadata stripping. Only the ICC profile survives re-encoding.
+  """
+  @spec png_thumbnail(binary(), [String.t()], pos_integer()) ::
+          {:ok, binary()} | {:error, error()}
+  def png_thumbnail(bytes, allowed_extensions, max_side)
+      when is_binary(bytes) and is_list(allowed_extensions) and is_integer(max_side) and
+             max_side > 0 do
+    with {:ok, extension} <- detected_extension(bytes),
+         true <- extension in allowed_extensions do
+      Lock.with_slot(@lock_key, @lock_wait_ms, fn ->
+        with {:ok, image} <- open_binary(bytes, extension, n: 1, "fail-on": :VIPS_FAIL_ON_ERROR),
+             {:ok, rotated} <- orient(image),
+             {:ok, thumbnail} <-
+               Operation.thumbnail_image(rotated, max_side,
+                 height: max_side,
+                 size: :VIPS_SIZE_DOWN
+               ) do
+          encode(thumbnail, ".png", bitdepth: 8)
+        else
+          {:error, {:image_too_large, _size}} = error -> error
+          _invalid -> {:error, :invalid_image_format}
+        end
+      end)
+    else
+      _invalid -> {:error, :invalid_image_format}
+    end
+  end
+
   defp do_strip(source_path, dest_path, extension) do
     with {:ok, binary} <- read(source_path),
          {:ok, image} <- open_binary(binary, extension),
@@ -126,11 +158,16 @@ defmodule Tymeslot.Media.ImageMetadata do
   """
   @spec extension(Path.t()) :: {:ok, String.t()} | {:error, :invalid_image_format}
   def extension(path) do
-    with {:ok, header} <- read_header(path),
-         {:ok, extension} <- Map.fetch(@extensions, ExImageInfo.seems?(header)) do
-      {:ok, extension}
-    else
-      _unrecognised -> {:error, :invalid_image_format}
+    with {:ok, header} <- read_header(path), do: detected_extension(header)
+  end
+
+  defp detected_extension(header) do
+    case Map.fetch(@extensions, ExImageInfo.seems?(header)) do
+      {:ok, extension} ->
+        {:ok, extension}
+
+      :error ->
+        {:error, :invalid_image_format}
     end
   end
 
@@ -177,10 +214,10 @@ defmodule Tymeslot.Media.ImageMetadata do
 
   # `n: -1` loads every frame of an animation; loaders of still formats
   # ignore it.
-  defp open_binary(binary, extension) do
+  defp open_binary(binary, extension, opts \\ [n: -1]) do
     # A WebP's frames are counted first: opening one already visits them all.
     with true <- webp_frames(binary) <= @max_frames,
-         {:ok, image} <- VipsImage.new_from_buffer(binary, n: -1),
+         {:ok, image} <- VipsImage.new_from_buffer(binary, opts),
          true <- frames(image) <= @max_frames do
       check_size(image, max_pixels(binary, extension))
     else
@@ -211,13 +248,13 @@ defmodule Tymeslot.Media.ImageMetadata do
   end
 
   defp upright(image) do
-    if animated?(image) do
-      {:ok, image}
-    else
-      case Operation.autorot(image) do
-        {:ok, {rotated, _flags}} -> {:ok, rotated}
-        {:error, _reason} -> {:error, :invalid_image_format}
-      end
+    if animated?(image), do: {:ok, image}, else: orient(image)
+  end
+
+  defp orient(image) do
+    case Operation.autorot(image) do
+      {:ok, {rotated, _flags}} -> {:ok, rotated}
+      {:error, _reason} -> {:error, :invalid_image_format}
     end
   end
 

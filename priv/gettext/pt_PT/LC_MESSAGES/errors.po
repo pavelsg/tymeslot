@@ -51,6 +51,7 @@ msgstr "tem um valor inválido"
 msgid "has invalid format"
 msgstr "tem um formato inválido"
 
+#: lib/tymeslot/emails/booking_brand_schema.ex
 #: lib/tymeslot/slack/input_validation.ex
 #: lib/tymeslot/telegram/input_validation.ex
 #: lib/tymeslot_web/gettext/ecto_error_msgids.ex
@@ -573,6 +574,7 @@ msgid "must be a Slack webhook URL (https://hooks.slack.com/services/...)"
 msgstr "tem de ser um URL de webhook do Slack (https://hooks.slack.com/services/...)"
 
 #: lib/tymeslot/app_settings/app_settings_schema.ex
+#: lib/tymeslot/emails/booking_brand_schema.ex
 #: lib/tymeslot/theme_customizations/options/accent.ex
 #: lib/tymeslot/theme_customizations/options/background.ex
 #: lib/tymeslot/theme_customizations/options/palette.ex

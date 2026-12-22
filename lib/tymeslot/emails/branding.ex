@@ -1,11 +1,14 @@
 defmodule Tymeslot.Emails.Branding do
   @moduledoc """
-  Instance-level branding applied to outgoing transactional email.
+  The instance brand and optional organizer overrides for booking emails.
 
   A self-hosted instance can replace the logo that heads every email, the
   name substituted into user-facing copy, and the brand accent. All three are
   admin-editable settings (see `Tymeslot.AppSettings`), written only through
   the admin UI, which requires an admin role.
+
+  Booking renders can override individual attributes for one message. The
+  instance settings remain the defaults for all other emails.
 
   The footer attribution is deliberately not configurable here.
 
@@ -59,6 +62,45 @@ defmodule Tymeslot.Emails.Branding do
   # band text; it colours the default stage band and button.
   @stock_family %{accent: "#14b8a6", deep: "#0d786c", ink: "#0f5954", tint: "#e1f7f3"}
 
+  @booking_brand_key {__MODULE__, :booking_brand}
+
+  @type booking_brand :: %{
+          required(:name) => String.t() | nil,
+          required(:accent_color) => String.t() | nil,
+          required(:logo_bytes) => binary() | nil,
+          optional(atom()) => term()
+        }
+
+  @doc """
+  Renders with organizer overrides for the duration of a synchronous render.
+  Restores any outer scope before delivery or subsequent messages.
+  """
+  @spec with_booking_brand(booking_brand() | nil, (-> result)) :: result when result: term()
+  def with_booking_brand(brand, render)
+      when (is_map(brand) or is_nil(brand)) and is_function(render, 0) do
+    previous = Process.put(@booking_brand_key, brand || %{})
+
+    try do
+      render.()
+    after
+      if is_nil(previous) do
+        Process.delete(@booking_brand_key)
+      else
+        Process.put(@booking_brand_key, previous)
+      end
+    end
+  end
+
+  @doc "The explicitly set organizer name for the current booking render."
+  @spec booking_brand_name() :: String.t() | nil
+  def booking_brand_name, do: booking_value(:name)
+
+  @doc "The explicitly set organizer accent, if any, for the current booking render."
+  @spec booking_accent() :: String.t() | nil
+  def booking_accent, do: booking_value(:accent_color)
+
+  defp booking_value(key), do: Map.get(Process.get(@booking_brand_key, %{}), key)
+
   @doc """
   The brand name substituted into email copy: the logo's alt text, the inbox
   preview line, the document title, and the organiser strip's fallback title.
@@ -66,7 +108,7 @@ defmodule Tymeslot.Emails.Branding do
   Never returns nil — an instance that has not set one gets "Tymeslot".
   """
   @spec brand_name() :: String.t()
-  def brand_name, do: AppSettings.get(:email_brand_name)
+  def brand_name, do: booking_brand_name() || AppSettings.get(:email_brand_name)
 
   @doc """
   The configured brand accent as a normalised hex string, or `nil` when the
@@ -180,12 +222,19 @@ defmodule Tymeslot.Emails.Branding do
   end
 
   @doc """
-  Bytes of the logo to attach to an email: the custom logo when one is
-  configured and readable, the stock Tymeslot logo otherwise, and `:error`
-  when neither can be read.
+  Bytes of the logo to attach: the organizer's logo within a booking render,
+  or the instance's configured or stock logo. Returns `:error` if no
+  logo can be read.
   """
   @spec logo_bytes() :: {:ok, binary()} | :error
   def logo_bytes do
+    case booking_value(:logo_bytes) do
+      nil -> instance_logo_bytes()
+      bytes -> {:ok, bytes}
+    end
+  end
+
+  defp instance_logo_bytes do
     case custom_logo_path() do
       nil -> read_logo(stock_logo_path())
       path -> read_custom_logo(path)
