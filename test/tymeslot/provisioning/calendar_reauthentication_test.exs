@@ -117,7 +117,7 @@ defmodule Tymeslot.Provisioning.CalendarReauthenticationTest do
     assert drain_requests() != []
 
     assert {:ok, %Manifest{} = manifest} = path |> File.read!() |> Manifest.decode()
-    assert {:ok, snapshots} = Preflight.prepare(manifest, path, :apply)
+    assert {:ok, %{accounts: snapshots}} = Preflight.prepare(manifest, path, :apply)
     plan = snapshots[owner.email].calendars["work"]
 
     assert {:ok, _flagged, true} =

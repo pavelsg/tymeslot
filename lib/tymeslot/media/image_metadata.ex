@@ -100,6 +100,31 @@ defmodule Tymeslot.Media.ImageMetadata do
     with_decode_lock(fn -> do_strip(source_path, dest_path, String.downcase(extension)) end)
   end
 
+  @doc """
+  Encodes the first frame of a validated image as an 8-bit PNG within a
+  square of `max_side` pixels. Keeps the aspect ratio and ICC profile, and
+  removes other metadata. Small images are kept at their original size.
+  """
+  @spec png_thumbnail(binary(), pos_integer()) :: {:ok, binary()} | {:error, error()}
+  def png_thumbnail(bytes, max_side)
+      when is_binary(bytes) and is_integer(max_side) and max_side > 0 do
+    with {:ok, extension} <- detected_extension(bytes) do
+      with_decode_lock(fn ->
+        with {:ok, image} <- open_binary(bytes, extension, n: 1, "fail-on": :VIPS_FAIL_ON_ERROR),
+             {:ok, upright} <- orient(image),
+             {:ok, thumbnail} <-
+               Operation.thumbnail_image(upright, max_side,
+                 height: max_side,
+                 size: :VIPS_SIZE_DOWN
+               ) do
+          encode(thumbnail, ".png", bitdepth: 8)
+        else
+          _invalid -> {:error, :invalid_image_format}
+        end
+      end)
+    end
+  end
+
   defp with_decode_lock(run) do
     case Lock.with_lock(@lock_key, run, mode: :blocking, timeout: @lock_wait_ms) do
       {:error, :lock_timeout} -> {:error, :busy}
@@ -221,7 +246,7 @@ defmodule Tymeslot.Media.ImageMetadata do
   # `n: -1` loads every frame of an animation; loaders of still formats
   # ignore it.
   defp open_binary(binary, extension, opts \\ []) do
-    case VipsImage.new_from_buffer(binary, [n: -1] ++ opts) do
+    case VipsImage.new_from_buffer(binary, Keyword.put_new(opts, :n, -1)) do
       {:ok, image} -> check_size(image, max_pixels(binary, extension))
       {:error, _reason} -> {:error, :invalid_image_format}
     end
@@ -250,13 +275,13 @@ defmodule Tymeslot.Media.ImageMetadata do
   end
 
   defp upright(image) do
-    if animated?(image) do
-      {:ok, image}
-    else
-      case Operation.autorot(image) do
-        {:ok, {rotated, _flags}} -> {:ok, rotated}
-        {:error, _reason} -> {:error, :invalid_image_format}
-      end
+    if animated?(image), do: {:ok, image}, else: orient(image)
+  end
+
+  defp orient(image) do
+    case Operation.autorot(image) do
+      {:ok, {rotated, _flags}} -> {:ok, rotated}
+      {:error, _reason} -> {:error, :invalid_image_format}
     end
   end
 

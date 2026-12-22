@@ -467,7 +467,7 @@ defmodule Tymeslot.Provisioning.IdentityRaceTest do
   defp prepare(project, email, declaration) do
     manifest = %Manifest{project_id: project, accounts: %{email => declaration}}
 
-    {:ok, snapshots} =
+    {:ok, %{accounts: snapshots}} =
       unboxed(fn -> Preflight.prepare(manifest, "/unused/manifest.json", :apply) end)
 
     {project, email, declaration, Map.fetch!(snapshots, email)}

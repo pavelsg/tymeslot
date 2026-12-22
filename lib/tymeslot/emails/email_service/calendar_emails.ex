@@ -83,7 +83,7 @@ defmodule Tymeslot.Emails.EmailService.CalendarEmails do
   def send_end_change_to_organizer(meeting, organizer_email, notice) do
     Logger.info("Sending external end change notice", meeting_id: meeting.id)
 
-    BookingDelivery.deliver(meeting, fn meeting ->
+    BookingDelivery.deliver_lifecycle(meeting, fn meeting ->
       ExternalBookingChange.render_end_followed(
         meeting,
         organizer_email,
@@ -129,7 +129,7 @@ defmodule Tymeslot.Emails.EmailService.CalendarEmails do
   def send_reschedule_request(meeting) do
     Logger.info("Sending reschedule request", meeting_id: meeting.id)
 
-    BookingDelivery.deliver(meeting, &RescheduleRequest.render/1)
+    BookingDelivery.deliver_lifecycle(meeting, &RescheduleRequest.render/1)
   end
 
   @doc """
@@ -138,7 +138,8 @@ defmodule Tymeslot.Emails.EmailService.CalendarEmails do
   """
   @spec send_reschedule_request_unanswered(map(), String.t()) :: {:ok, any()} | {:error, any()}
   def send_reschedule_request_unanswered(meeting, locale),
-    do: BookingDelivery.deliver(meeting, &RescheduleRequestUnanswered.render(&1, locale))
+    do:
+      BookingDelivery.deliver_lifecycle(meeting, &RescheduleRequestUnanswered.render(&1, locale))
 
   @doc """
   Tells the attendee the host's request to pick a new time has lapsed, with
@@ -146,5 +147,5 @@ defmodule Tymeslot.Emails.EmailService.CalendarEmails do
   """
   @spec send_reschedule_request_lapsed(map()) :: {:ok, any()} | {:error, any()}
   def send_reschedule_request_lapsed(meeting),
-    do: BookingDelivery.deliver(meeting, &RescheduleRequestLapsed.render/1)
+    do: BookingDelivery.deliver_lifecycle(meeting, &RescheduleRequestLapsed.render/1)
 end
