@@ -87,6 +87,7 @@ defmodule Tymeslot.Emails.Shared.Layouts do
       background-color="#{Styles.canvas_soft()}"
       border-radius="0 0 20px 20px"
       padding="20px 28px"
+      #{MjmlEmail.project_footer_border()}
     >
       <mj-column>
         <mj-text
@@ -96,7 +97,7 @@ defmodule Tymeslot.Emails.Shared.Layouts do
           line-height="1.7"
           letter-spacing="0.02em"
         >
-          © #{Date.utc_today().year} <a href="#{Urls.get_app_url()}" class="wordmark" style="color: #{Styles.ink()}; text-decoration: none; font-weight: 800;">Tymeslot</a> · #{dgettext("emails", "scheduling that respects your time")}
+          © #{Date.utc_today().year} <a href="#{Urls.get_app_url()}" class="wordmark" style="color: #{Styles.ink()}; text-decoration: none; font-weight: 800;">#{Sanitise.sanitize_for_email(Branding.footer_name())}</a> · #{dgettext("emails", "scheduling that respects your time")}
         </mj-text>
         #{ReportLine.mjml(report_url)}
       </mj-column>

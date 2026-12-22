@@ -2,12 +2,11 @@ defmodule Tymeslot.Emails.Shared.Styles.BrandPalette do
   @moduledoc """
   Derives the email brand colour family from a single seed colour.
 
-  The seed is the first of these that is set: the colour a host picked for
-  their booking page, in the emails about their bookings (`with_seed/2`); the
-  instance's accent (see `Tymeslot.AppSettings`); the stock turquoise. One hex
-  value is supplied; the remaining three tokens of the family — `deep`, `ink`,
-  and `tint` — are derived here so the family stays internally consistent
-  whatever the seed.
+  The seed can come from the project brand or the host's booking page, as
+  selected by `Tymeslot.Emails.BookingDelivery`. It falls back to the
+  instance's accent (see `Tymeslot.AppSettings`) and then to stock turquoise.
+  The remaining three tokens — `deep`, `ink`, and `tint` — are derived here
+  so the family stays internally consistent whatever the seed.
 
   Only the `:confirmed` family is derivable. Amber and rose are semantic
   signals rather than decoration: recolouring `:cancelled` to a brand colour
@@ -90,7 +89,7 @@ defmodule Tymeslot.Emails.Shared.Styles.BrandPalette do
   @ink_min_contrast 4.5
   @band_min_contrast 4.5
 
-  # The process dictionary key `with_seed/2` holds the host's family under.
+  # The key `with_seed/2` uses to hold the current render's derived family.
   @scoped_family {__MODULE__, :scoped_family}
 
   @doc "The near-white text colour drawn on a stage band."
@@ -118,9 +117,9 @@ defmodule Tymeslot.Emails.Shared.Styles.BrandPalette do
   end
 
   @doc """
-  The brand colour family emails render with: the host's inside `with_seed/2`,
-  otherwise derived from the configured accent when one is set and parses, and
-  the stock turquoise when neither applies.
+  The brand colour family emails render with: the family inside
+  `with_seed/2`, otherwise derived from the effective accent when one is set
+  and parses, and the stock turquoise when neither applies.
 
   This is a branding question — what family backs an email — rather than a
   styling one. It is resolved here, against `Emails.Branding`, rather than the

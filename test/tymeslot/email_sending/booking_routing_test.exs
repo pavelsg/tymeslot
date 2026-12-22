@@ -18,6 +18,7 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
   alias Tymeslot.EmailSending.{Breakers, SendingIdentitySchema}
   alias Tymeslot.EmailSendingTestHelpers
   alias Tymeslot.Infrastructure.CircuitBreaker
+  alias Tymeslot.Provisioning.{ClaimSchema, EmailBrandSchema}
   alias Tymeslot.Test.FakeSmtpRelay
   alias Tymeslot.Workers.EmailWorker
 
@@ -74,6 +75,29 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
     assert :ok = run(job(second))
     assert_from(message(), "bookings@other.example.com")
     assert_from(message(), "bookings@other.example.com")
+  end
+
+  test "project email branding preserves the organizer's custom SMTP identity", context do
+    name = "Project Studio"
+    accent = "#2563eb"
+    owner = context.owner
+
+    Repo.insert!(ClaimSchema.create_changeset("studio", owner.email, owner.id))
+    Repo.insert!(%EmailBrandSchema{project_id: "studio", name: name, accent_color: accent})
+
+    use_relay(context.certificates, auth_users: %{"owner-account" => "owner-secret"})
+
+    assert :ok = run(job(meeting(owner)))
+
+    for _recipient <- 1..2 do
+      body = message()
+      assert_from(body, "bookings@owner.example.com")
+      assert body =~ ~r/^From:.*Booking brand/m
+
+      html = body |> :mimemail.decode(encoding: :none) |> html_body()
+      assert html =~ name
+      assert html =~ ~r/border-top:\s*3px solid #{accent}/
+    end
   end
 
   test "a queued legacy job uses settings tested after it was queued", context do
@@ -234,4 +258,10 @@ defmodule Tymeslot.EmailSending.BookingRoutingTest do
   end
 
   defp assert_from(body, address), do: assert(body =~ ~r/^From:.*#{Regex.escape(address)}/m)
+
+  defp html_body({"multipart", _subtype, _headers, _parameters, parts}),
+    do: Enum.find_value(parts, &html_body/1)
+
+  defp html_body({"text", "html", _headers, _parameters, body}), do: body
+  defp html_body(_part), do: nil
 end

@@ -3,6 +3,9 @@ defmodule Tymeslot.Emails.BookingDelivery do
   Resolves a scheduling owner's sending identity before rendering or delivery,
   and renders in the colour of their booking page (`Tymeslot.Emails.HostAccent`).
 
+  Booking lifecycle messages can use project branding instead. The organizer's
+  current project binding selects the brand independently of the sender.
+
   The nonsecret context remains on the in-memory details so every
   recipient in a batch uses the same identity. SMTP credentials are resolved
   only by the transport boundary and never enter template data.
@@ -13,11 +16,13 @@ defmodule Tymeslot.Emails.BookingDelivery do
   """
 
   alias Swoosh.Email
+  alias Tymeslot.Emails.Branding
   alias Tymeslot.Emails.Delivery
   alias Tymeslot.Emails.HostAccent
   alias Tymeslot.Emails.Shared.Styles.BrandPalette
   alias Tymeslot.EmailSending
   alias Tymeslot.EmailSending.Sender
+  alias Tymeslot.Provisioning.EmailBranding
 
   @doc "Prepares a scheduling resource for one execution's recipient copies."
   @spec prepare(map()) :: {:ok, map(), Sender.t()} | {:error, term()}
@@ -34,12 +39,37 @@ defmodule Tymeslot.Emails.BookingDelivery do
   and booking-page colour.
   """
   @spec deliver(map(), (map() -> Email.t())) :: {:ok, term()} | {:error, term()}
-  def deliver(resource, render) when is_function(render, 1) do
+  def deliver(resource, render) when is_function(render, 1),
+    do: deliver_with_brand(resource, render, :booking_page)
+
+  @doc """
+  Delivers a booking lifecycle message with its organizer's current project
+  brand when configured. Unbranded bookings retain their booking-page accent.
+  """
+  @spec deliver_lifecycle(map(), (map() -> Email.t())) :: {:ok, term()} | {:error, term()}
+  def deliver_lifecycle(resource, render) when is_function(render, 1),
+    do: deliver_with_brand(resource, render, :project)
+
+  defp deliver_with_brand(resource, render, brand_scope) do
     with {:ok, prepared, sender} <- prepare(resource) do
-      prepared
-      |> HostAccent.for_resource()
-      |> BrandPalette.with_seed(fn -> render.(prepared) end)
-      |> Delivery.deliver(sender: sender)
+      brand = if brand_scope == :project, do: project_brand(prepared)
+      email = render_with_brand(prepared, render, brand)
+      Delivery.deliver(email, sender: sender)
     end
+  end
+
+  defp project_brand(%{organizer_user_id: id}) when is_integer(id),
+    do: EmailBranding.for_organizer(id)
+
+  defp project_brand(_resource), do: nil
+
+  defp render_with_brand(resource, render, nil) do
+    BrandPalette.with_seed(HostAccent.for_resource(resource), fn -> render.(resource) end)
+  end
+
+  defp render_with_brand(resource, render, brand) do
+    Branding.with_project(brand, fn ->
+      BrandPalette.with_seed(Branding.accent(), fn -> render.(resource) end)
+    end)
   end
 end

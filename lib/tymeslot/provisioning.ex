@@ -7,6 +7,7 @@ defmodule Tymeslot.Provisioning do
     AccountLifecycle,
     BrandingLifecycle,
     CalendarLifecycle,
+    EmailBranding,
     Manifest,
     Preflight,
     PreflightQueries,
@@ -76,13 +77,21 @@ defmodule Tymeslot.Provisioning do
   defp reconcile_file(path, check, phase) do
     with {:ok, manifest, mode} <- read_manifest(path, check),
          :ok <- allow_invocation(manifest, mode, phase),
-         {:ok, snapshots} <- Preflight.prepare(manifest, path, mode) do
-      results =
-        Map.new(manifest.accounts, fn {email, declaration} ->
-          snapshot = Map.fetch!(snapshots, email)
+         {:ok, preflight} <- Preflight.prepare(manifest, path, mode) do
+      {results, owner} =
+        manifest.accounts
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.map_reduce(nil, fn {email, declaration}, owner ->
+          snapshot = Map.fetch!(preflight.accounts, email)
           key = {manifest.project_id, email}
-          {email, account_result(key, declaration, snapshot, mode, phase, path)}
+          {result, user_id} = account_result(key, declaration, snapshot, mode, phase, path)
+          {{email, result}, owner || (user_id && {email, user_id})}
         end)
+
+      results =
+        results
+        |> Map.new()
+        |> reconcile_email_brand(manifest.project_id, owner, preflight.email_brand, mode, phase)
 
       {:ok, Report.build(manifest.project_id, mode, results)}
     end
@@ -100,11 +109,25 @@ defmodule Tymeslot.Provisioning do
     {result, user_id} =
       AccountLifecycle.reconcile_with_owner(project, email, declaration, snapshot, mode)
 
-    result
-    |> reconcile_branding({project, email, user_id}, snapshot.brand, mode, phase, path)
-    |> reconcile_smtp({project, email, user_id}, snapshot.smtp, mode, phase)
-    |> reconcile_calendars({project, email, user_id}, snapshot.calendars, mode, phase)
+    owner = {project, email, user_id}
+
+    result =
+      result
+      |> reconcile_branding(owner, snapshot.brand, mode, phase, path)
+      |> reconcile_smtp(owner, snapshot.smtp, mode, phase)
+      |> reconcile_calendars(owner, snapshot.calendars, mode, phase)
+
+    {result, user_id}
   end
+
+  defp reconcile_email_brand(results, project, owner, plan, mode, phase)
+       when is_map(plan) and phase in [:branding, :smtp, :calendars] do
+    email = if mode == :apply and owner, do: elem(owner, 0), else: Enum.min(Map.keys(results))
+    outcome = EmailBranding.reconcile(project, owner, plan, mode)
+    put_in(results[email].resources["email_branding"], outcome)
+  end
+
+  defp reconcile_email_brand(results, _project, _owner, _plan, _mode, _phase), do: results
 
   defp reconcile_branding(result, {project, email, user_id}, plan, mode, phase, path)
        when is_map(plan) and phase in [:branding, :smtp, :calendars] do

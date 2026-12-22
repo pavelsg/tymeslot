@@ -107,6 +107,7 @@ defmodule Tymeslot.Provisioning.Manifest do
 
   defp schema do
     branding = %{"logo" => :logo, "theme" => %{"name" => :string, "settings" => theme_fields()}}
+    email_branding = %{"name" => :string, "accent_color" => :string, "logo" => :logo}
 
     resources = %{
       "account" => @account,
@@ -119,7 +120,7 @@ defmodule Tymeslot.Provisioning.Manifest do
     %{
       "schema_version" => :integer,
       "project_id" => :string,
-      "branding" => branding,
+      "branding" => Map.put(branding, "email", email_branding),
       "accounts" => {:accounts, resources}
     }
   end

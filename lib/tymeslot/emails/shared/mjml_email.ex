@@ -80,7 +80,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
 
   @doc """
   Creates a base Swoosh email pre-configured for the given tracking category
-  and with the Tymeslot logo attached inline (CID `tymeslot-logo.png`) so the
+  and with the effective brand logo attached inline (CID `tymeslot-logo.png`) so the
   system layout's logo header renders identically in every email client
   without needing an external URL.
 
@@ -183,8 +183,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
   def logo_cid, do: @logo_cid
 
   @doc """
-  Attaches the instance logo as an inline image — the custom logo when a
-  self-hosted instance has uploaded one, the stock Tymeslot logo otherwise.
+  Attaches the effective email logo as an inline image.
   Swallowed silently if neither PNG can be read: the email still sends, the
   logo simply won't render.
 
@@ -353,6 +352,7 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
       border-radius="0 0 20px 20px"
       padding="18px 28px"
       css-class="email-canvas-soft"
+      #{project_footer_border()}
     >
       <mj-column>
         <mj-text
@@ -364,12 +364,23 @@ defmodule Tymeslot.Emails.Shared.MjmlEmail do
           css-class="email-ink-muted"
         >
           #{dgettext("emails", "Sent with care by")}
-          <a href="#{Urls.get_app_url()}" class="wordmark email-ink-link" style="color: #{Styles.ink()}; text-decoration: none; font-weight: 800;">Tymeslot</a>
+          <a href="#{Urls.get_app_url()}" class="wordmark email-ink-link" style="color: #{Styles.ink()}; text-decoration: none; font-weight: 800;">#{Sanitise.sanitize_for_email(Branding.footer_name())}</a>
           · #{dgettext("emails", "scheduling that respects your time")}
         </mj-text>
         #{ReportLine.mjml(report_url)}
       </mj-column>
     </mj-section>
     """
+  end
+
+  @doc """
+  MJML footer border for a project-branded booking. It carries the brand
+  accent even when the stage band uses an alert or cancellation colour.
+  """
+  @spec project_footer_border() :: String.t()
+  def project_footer_border do
+    if Branding.project_brand?(),
+      do: ~s(border-top="3px solid #{Tokens.intent_accent(:confirmed)}"),
+      else: ""
   end
 end

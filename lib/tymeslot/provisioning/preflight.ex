@@ -11,6 +11,7 @@ defmodule Tymeslot.Provisioning.Preflight do
   alias Tymeslot.Provisioning.{
     Branding,
     CalendarPlan,
+    EmailBranding,
     Identity,
     Integrations,
     Manifest,
@@ -41,12 +42,17 @@ defmodule Tymeslot.Provisioning.Preflight do
   the account state and resource plans used by lifecycle reconciliation.
   """
   @spec prepare(Manifest.t(), Path.t(), Report.mode()) ::
-          {:ok, %{String.t() => snapshot()}} | {:error, Report.t()}
+          {:ok, %{accounts: %{String.t() => snapshot()}, email_brand: EmailBranding.plan() | nil}}
+          | {:error, Report.t()}
   def prepare(%Manifest{} = manifest, path, mode) do
-    if Branding.valid_project_theme?(manifest.branding) do
-      prepare_accounts(manifest, path, mode)
+    {email_branding, booking_branding} = split_branding(manifest.branding)
+    manifest = %{manifest | branding: booking_branding}
+
+    with :ok <- validate_project_theme(booking_branding),
+         {:ok, email_brand} <- EmailBranding.prepare(manifest.project_id, email_branding, path) do
+      prepare_accounts(manifest, path, mode, email_brand)
     else
-      {:error, Report.manifest_error(manifest.project_id, mode, :unsupported_theme_option)}
+      {:error, code} -> {:error, Report.manifest_error(manifest.project_id, mode, code)}
     end
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] ->
@@ -54,7 +60,18 @@ defmodule Tymeslot.Provisioning.Preflight do
       {:error, Report.manifest_error(manifest.project_id, mode, :dependency_failed)}
   end
 
-  defp prepare_accounts(manifest, path, mode) do
+  defp split_branding(%{"email" => email} = branding) do
+    booking = Map.delete(branding, "email")
+    {email, if(map_size(booking) > 0, do: booking)}
+  end
+
+  defp split_branding(branding), do: {nil, branding}
+
+  defp validate_project_theme(branding) do
+    if Branding.valid_project_theme?(branding), do: :ok, else: {:error, :unsupported_theme_option}
+  end
+
+  defp prepare_accounts(manifest, path, mode, email_brand) do
     logos = check_logos(manifest, path)
 
     requested_usernames =
@@ -66,7 +83,19 @@ defmodule Tymeslot.Provisioning.Preflight do
     usernames = username_counts(Map.values(requested_usernames))
     {accounts, errors} = inspect_accounts(manifest, identity, logos, usernames)
 
-    verdict(manifest, mode, Map.new(accounts), errors, logos)
+    accounts = Map.new(accounts)
+
+    accounts =
+      if email_brand != nil and errors != [] do
+        email = accounts |> Map.keys() |> Enum.min()
+        update_in(accounts[email].resources, &["email_branding" | &1])
+      else
+        accounts
+      end
+
+    with {:ok, accounts} <- verdict(manifest, mode, accounts, errors, logos) do
+      {:ok, %{accounts: accounts, email_brand: email_brand}}
+    end
   end
 
   defp inspect_accounts(manifest, identity, logos, usernames) do

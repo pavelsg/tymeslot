@@ -151,7 +151,7 @@ def validate_report(result: dict[str, Any], project: str, mode: str) -> None:
 
 def valid_resource(name: str) -> bool:
     """Check a v1 resource key without interpreting arbitrary report data."""
-    return name in {"account", "profile", "branding", "smtp"} or bool(
+    return name in {"account", "profile", "branding", "email_branding", "smtp"} or bool(
         re.fullmatch(r"calendars\.[a-z0-9]+(?:-[a-z0-9]+)*", name)
     )
 
@@ -981,6 +981,115 @@ def provision_event_feeds(release: Release) -> None:
     release.assert_no_effects(before, "unchanged feed apply")
 
 
+def provision_email_branding(release: Release) -> None:
+    """Verify project email brands through the packaged RPC and organizer lookup."""
+    logo = paper()["logo"]
+    email_brand = {"name": "Studio Mail", "accent_color": "#2563EB", "logo": logo}
+    declaration = manifest(OWNER, {}) | {"branding": {"email": email_brand}}
+    first_owner = "inherit@example.net"
+    declaration["accounts"][first_owner] = {}
+    assets = {"logo.png": LOGO}
+
+    before = release.observe()
+    checked = release.apply(declaration, "check", assets=assets)
+    require(resource(checked, "email_branding", first_owner) == {"status": "would_create"},
+            "check did not predict a shared email brand")
+    release.assert_no_effects(before, "email branding check")
+
+    applied = release.apply(declaration, assets=assets)
+    require(resource(applied, "email_branding", first_owner) == {"status": "created"},
+            "apply did not create an email brand")
+    require(set(applied["accounts"][OWNER]["resources"]) == {"account", "profile"},
+            "email-only branding altered the booking brand or duplicated the shared outcome")
+    created = release.observe()
+    require(created.database == before.database | {"provisioning_email_brands INSERT": 1},
+            "brand-only apply did not insert exactly one shared row")
+    require((created.jobs, created.providers, created.uploads) == (before.jobs, before.providers, before.uploads),
+            "brand-only apply enqueued work, contacted a provider, or wrote to uploads")
+
+    unchanged = release.apply(declaration, expected="unchanged", assets=assets)
+    require(resource(unchanged, "email_branding", first_owner) == {"status": "unchanged"},
+            "identical staged logo did not converge")
+    release.apply(manifest(OWNER, {}), expected="unchanged")
+    release.assert_no_effects(created, "unchanged email branding apply")
+
+    renamed = manifest(OWNER, {}) | {"branding": {"email": {"name": "Updated Studio Mail"}}}
+    require(resource(release.apply(renamed), "email_branding") == {"status": "updated"},
+            "partial email branding update did not persist")
+    other_owner = "separate@example.net"
+    other = manifest(other_owner, {}, "second-project") | {"branding": {"email": {"name": "Separate Mail"}}}
+    require(resource(release.apply(other), "email_branding", other_owner) == {"status": "created"},
+            "second project did not receive its own email brand")
+
+    rows = json.loads(release.sql("""
+SELECT json_object_agg(project_id, json_build_object(
+  'name', name, 'accent', accent_color, 'source', logo_sha256,
+  'png', encode(substring(logo_bytes from 1 for 8), 'hex') = '89504e470d0a1a0a'
+)) FROM provisioning_email_brands;
+"""))
+    require(rows == {
+        PROJECT: {"name": "Updated Studio Mail", "accent": "#2563eb", "source": logo["sha256"], "png": True},
+        "second-project": {"name": "Separate Mail", "accent": None, "source": None, "png": None},
+    }, "email brands leaked across projects or omitted values were replaced")
+
+    looked_up = release.rpc(f'''
+    lookup = fn email ->
+      {{:ok, owner}} = Tymeslot.Auth.UserQueries.get_user_by_email(email)
+      brand = Tymeslot.Provisioning.EmailBranding.for_organizer(owner.id)
+      {{brand.name, brand.accent_color, is_binary(brand.logo_bytes)}}
+    end
+    {{"Updated Studio Mail", "#2563eb", true}} = lookup.({json.dumps(OWNER)})
+    {{"Updated Studio Mail", "#2563eb", true}} = lookup.({json.dumps(first_owner)})
+    {{"Separate Mail", nil, false}} = lookup.({json.dumps(other_owner)})
+    ''')
+    require(looked_up.returncode == 0, "organizer lookup returned the wrong project brand")
+    verify_email_brand_confirmation(release, first_owner)
+
+    before_refusal = release.observe()
+    invalid_logos = (logo | {"file": "../logo.png"}, logo | {"sha256": "0" * 64})
+    for invalid_logo in invalid_logos:
+        invalid = manifest(OWNER, {"account": {"name": "Must not be written"}}) | {
+            "branding": {"email": {"logo": invalid_logo}},
+        }
+        for mode in ("check", "apply"):
+            expect_error(release.apply(invalid, mode, "refused", assets), "manifest", "invalid_logo", None)
+    hijack = manifest(other_owner, {}) | {"branding": {"email": {"name": "Must not be written"}}}
+    expect_error(release.apply(hijack, expected="refused"), "account", "account_claim_conflict", other_owner)
+    release.assert_no_effects(before_refusal, "email branding refusals")
+
+
+def verify_email_brand_confirmation(release: Release, owner_email: str) -> None:
+    """Capture the packaged confirmation in the disposable platform mail adapter."""
+    result = release.rpc(f'''
+    alias Tymeslot.Emails.{{AppointmentBuilder, Delivery, EmailService}}
+    alias Tymeslot.Meetings.MeetingSchema
+
+    {{:ok, owner}} = Tymeslot.Auth.UserQueries.get_user_by_email({json.dumps(owner_email)})
+    details = AppointmentBuilder.from_meeting(%MeetingSchema{{
+      uid: "rpc-email-brand-meeting", calendar_uid: "rpc-email-brand@example.net",
+      title: "Intro call", meeting_type: "Intro call", duration: 30,
+      start_time: ~U[2030-01-15 14:00:00Z], end_time: ~U[2030-01-15 14:30:00Z],
+      organizer_user_id: owner.id, organizer_name: owner.name, organizer_email: owner.email,
+      attendee_name: "Fixture Booker", attendee_email: "booker@example.net", attendee_timezone: "Etc/UTC"
+    }})
+    {{:ok, _response}} = Delivery.allow_outside_job(fn ->
+      EmailService.send_appointment_confirmation_to_attendee(details.attendee_email, details)
+    end)
+    receive do
+      {{:email, email}} ->
+        project_logo = Tymeslot.Provisioning.EmailBranding.for_organizer(owner.id).logo_bytes
+        true = email.html_body =~ ~s(alt="Updated Studio Mail")
+        true = email.html_body =~ ~r/>\\s*Updated Studio Mail\\s*</
+        true = email.html_body =~ ~r/border-top:\\s*3px solid #2563eb/
+        false = email.html_body =~ "Separate Mail"
+        true = Enum.any?(email.attachments, &(&1.type == :inline and &1.data == project_logo))
+    after
+      0 -> raise "confirmation missing from test adapter"
+    end
+    ''')
+    require(result.returncode == 0, "packaged confirmation omitted the resolved email brand")
+
+
 def main() -> None:
     """Run the gates in order, keeping read-only measurements ahead of UI activity."""
     release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")))
@@ -989,6 +1098,7 @@ def main() -> None:
     steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
              claims_race, partial_retry, calendar_reauthentication, smtp_failure_and_policy, concurrent_edit,
              interrupt_rpc_client, browser_and_brand_isolation, preserve_deleted_meeting, provision_event_feeds,
+             provision_email_branding,
              logs_and_payloads)
     for step in steps:
         name = step.__name__

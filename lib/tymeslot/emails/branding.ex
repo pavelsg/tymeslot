@@ -1,13 +1,15 @@
 defmodule Tymeslot.Emails.Branding do
   @moduledoc """
-  Instance-level branding applied to outgoing transactional email.
+  Branding applied to outgoing email.
 
   A self-hosted instance can replace the logo that heads every email, the
   name substituted into user-facing copy, and the brand accent. All three are
   admin-editable settings (see `Tymeslot.AppSettings`), written only through
   the admin UI, which requires an admin role.
 
-  The footer attribution is deliberately not configurable here.
+  Booking lifecycle renders may also carry a project brand. A project
+  overrides only the settings it supplies and leaves the platform's
+  settings in force for all other messages.
 
   ## Logo storage
 
@@ -59,6 +61,43 @@ defmodule Tymeslot.Emails.Branding do
   # band text; it colours the default stage band and button.
   @stock_family %{accent: "#14b8a6", deep: "#0d786c", ink: "#0f5954", tint: "#e1f7f3"}
 
+  @project_brand_key {__MODULE__, :project_brand}
+
+  @type project_brand :: %{
+          name: String.t() | nil,
+          accent_color: String.t() | nil,
+          logo_bytes: binary() | nil
+        }
+
+  @doc """
+  Renders a booking email with a project brand for this process only.
+
+  The scope covers the whole synchronous render, including its palette and
+  inline logo. It is restored before delivery or any subsequent message.
+  """
+  @spec with_project(project_brand(), (-> result)) :: result when result: term()
+  def with_project(brand, render) when is_map(brand) and is_function(render, 0) do
+    previous = Process.put(@project_brand_key, brand)
+
+    try do
+      render.()
+    after
+      if is_nil(previous) do
+        Process.delete(@project_brand_key)
+      else
+        Process.put(@project_brand_key, previous)
+      end
+    end
+  end
+
+  @doc "Whether the current message is rendering inside a project brand scope."
+  @spec project_brand?() :: boolean()
+  def project_brand?, do: is_map(Process.get(@project_brand_key))
+
+  @doc "The project attribution for a branded booking, or the distribution wordmark."
+  @spec footer_name() :: String.t()
+  def footer_name, do: if(project_brand?(), do: brand_name(), else: "Tymeslot")
+
   @doc """
   The brand name substituted into email copy: the logo's alt text, the inbox
   preview line, the document title, and the organiser strip's fallback title.
@@ -66,14 +105,16 @@ defmodule Tymeslot.Emails.Branding do
   Never returns nil — an instance that has not set one gets "Tymeslot".
   """
   @spec brand_name() :: String.t()
-  def brand_name, do: AppSettings.get(:email_brand_name)
+  def brand_name, do: project_value(:name) || AppSettings.get(:email_brand_name)
 
   @doc """
-  The configured brand accent as a normalised hex string, or `nil` when the
-  instance has not set one and the stock turquoise applies.
+  The effective brand accent as a normalised hex string, or `nil` when
+  neither the project nor the instance has set one.
   """
   @spec accent() :: String.t() | nil
-  def accent, do: AppSettings.get(:email_brand_accent)
+  def accent, do: project_value(:accent_color) || AppSettings.get(:email_brand_accent)
+
+  defp project_value(key), do: Map.get(Process.get(@project_brand_key, %{}), key)
 
   @doc """
   The hand-tuned turquoise family emails fall back to when no accent is
@@ -180,12 +221,19 @@ defmodule Tymeslot.Emails.Branding do
   end
 
   @doc """
-  Bytes of the logo to attach to an email: the custom logo when one is
-  configured and readable, the stock Tymeslot logo otherwise, and `:error`
-  when neither can be read.
+  Bytes of the inline logo. An active project's logo takes precedence over
+  the configurable instance logo and the stock logo. Returns `:error`
+  when the message has no project logo and neither fallback can be read.
   """
   @spec logo_bytes() :: {:ok, binary()} | :error
   def logo_bytes do
+    case project_value(:logo_bytes) do
+      nil -> instance_logo_bytes()
+      bytes -> {:ok, bytes}
+    end
+  end
+
+  defp instance_logo_bytes do
     case custom_logo_path() do
       nil -> read_logo(stock_logo_path())
       path -> read_custom_logo(path)
