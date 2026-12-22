@@ -151,7 +151,7 @@ def validate_report(result: dict[str, Any], project: str, mode: str) -> None:
 
 def valid_resource(name: str) -> bool:
     """Check a v1 resource key without interpreting arbitrary report data."""
-    return name in {"account", "profile", "branding", "email_branding", "smtp"} or bool(
+    return name in {"account", "profile", "availability", "branding", "email_branding", "smtp"} or bool(
         re.fullmatch(r"calendars\.[a-z0-9]+(?:-[a-z0-9]+)*", name)
     )
 
@@ -1135,6 +1135,118 @@ def verify_email_brand_confirmation(release: Release, owner_email: str) -> None:
     require(result.returncode == 0, "packaged confirmation omitted the resolved email brand")
 
 
+def provision_availability(release: Release) -> None:
+    """Reconcile default hours and policy through the release without touching other schedules."""
+    email = "availability@example.net"
+    first = account("studio-availability")
+    first["profile"]["timezone"] = "Europe/Madrid"
+    first["availability"] = {"weekly": {"friday": ["10:00-14:00"]}}
+    declaration = manifest(email, first)
+
+    before = release.observe()
+    checked = release.apply(declaration, "check")
+    require(resource(checked, "availability", email) == {"status": "would_create"},
+            "check did not predict the new account's custom hours")
+    release.assert_no_effects(before, "new availability check")
+    applied = release.apply(declaration)
+    require(resource(applied, "availability", email) == {"status": "created"},
+            "apply did not report the new account's custom hours")
+
+    fixtures = release.rpc(f'''
+    alias Tymeslot.Availability.{{AvailabilityOverrideQueries, Schedules}}
+    alias Tymeslot.{{Profiles, Auth.UserQueries}}
+
+    {{:ok, owner}} = UserQueries.get_user_by_email({json.dumps(email)})
+    profile = Profiles.get_profile(owner.id)
+    schedule = Schedules.get_default(profile.id)
+    {{:ok, _other}} = Schedules.create(profile.id, %{{name: "Additional schedule"}})
+    {{:ok, _override}} = AvailabilityOverrideQueries.create_override(%{{
+      schedule_id: schedule.id, date: ~D[2030-07-08], override_type: :unavailable
+    }})
+    ''')
+    require(fixtures.returncode == 0, "could not prepare an additional schedule and date override")
+    meetings = state(release)["intro"]
+    require(any(meeting["owner"] == email and meeting["duration"] == 30 for meeting in meetings),
+            "new account did not get its native meeting type")
+
+    before = release.observe()
+    update = manifest(email, {"availability": {
+        "weekly": {"monday": ["14:00-17:00", "09:00-13:00"], "tuesday": []},
+        "buffer_before_minutes": 5, "min_advance_hours": 7, "advance_booking_days": 60,
+    }})
+    checked = release.apply(update, "check")
+    require(resource(checked, "availability", email) == {"status": "would_update"},
+            "check did not predict changed weekly hours and policy")
+    release.assert_no_effects(before, "availability update check")
+
+    applied = release.apply(update)
+    require(resource(applied, "availability", email) == {"status": "updated"},
+            "apply did not update existing availability")
+    after_apply = release.observe()
+    writes = {operation for operation, count in after_apply.database.items()
+              if count != before.database.get(operation)}
+    require(writes == {"weekly_availability UPDATE", "availability_breaks INSERT",
+                       "availability_schedules UPDATE"}, "availability touched unrelated tables")
+    require((after_apply.jobs, after_apply.providers, after_apply.uploads) ==
+            (before.jobs, before.providers, before.uploads), "availability apply had external effects")
+    require(state(release)["intro"] == meetings, "availability apply changed meeting types")
+    verify_provisioned_availability(release, email)
+
+    update["accounts"][email]["availability"]["weekly"]["monday"].reverse()
+    for mode in ("check", "apply"):
+        unchanged = release.apply(update, mode, "unchanged")
+        require(resource(unchanged, "availability", email) == {"status": "unchanged"},
+                "reordered intervals did not converge")
+        release.assert_no_effects(after_apply, f"availability {mode} reapply")
+
+    invalid_values = (
+        {"weekly": {"monday": ["09:00-14:00", "13:00-17:00"]}},
+        {"weekly": {"monday": ["17:00-09:00"]}},
+        {"weekly": {"monday": ["9:00-17:00"]}},
+        {"buffer_after_minutes": 121},
+    )
+    for values in invalid_values:
+        invalid = manifest(email, {"availability": values, "account": {"name": "Must not be written"}})
+        for mode in ("check", "apply"):
+            expect_error(release.apply(invalid, mode, "refused"), "availability", "invalid_manifest", email)
+    malformed = manifest(email, {"availability": {"weekly": {"monday": "09:00-17:00"}}})
+    expect_error(release.apply(malformed, "check", "refused"), "manifest", "invalid_manifest", None)
+    release.assert_no_effects(after_apply, "availability refusals")
+
+
+def verify_provisioned_availability(release: Release, email: str) -> None:
+    """Read the persisted default through Tymeslot's native slot grid."""
+    result = release.rpc(f'''
+    alias Tymeslot.Availability.{{Schedules, SlotGrid, WeeklySchedule}}
+    alias Tymeslot.{{Profiles, Auth.UserQueries}}
+
+    {{:ok, owner}} = UserQueries.get_user_by_email({json.dumps(email)})
+    profile = Profiles.get_profile(owner.id)
+    "Europe/Madrid" = Profiles.timezone(profile)
+    default = Schedules.get_default(profile.id)
+    %{{buffer_before_minutes: 5, buffer_after_minutes: 15, min_advance_hours: 7,
+      advance_booking_days: 60}} = default
+    %{{start_time: ~T[10:00:00], end_time: ~T[14:00:00], breaks: []}} =
+      WeeklySchedule.get_day_availability(default.id, 5)
+
+    starts = fn schedule, date ->
+      config = %{{schedule_id: schedule.id, slot_interval_minutes: 30}}
+      {{:ok, slots}} = SlotGrid.starts_for_date(date, 30, Profiles.timezone(profile), "Etc/UTC", config)
+      Enum.map(slots, &DateTime.to_time/1)
+    end
+    [~T[07:00:00], ~T[07:30:00], ~T[08:00:00], ~T[08:30:00], ~T[09:00:00], ~T[09:30:00],
+     ~T[10:00:00], ~T[10:30:00], ~T[12:00:00], ~T[12:30:00], ~T[13:00:00], ~T[13:30:00],
+     ~T[14:00:00], ~T[14:30:00]] = starts.(default, ~D[2030-07-01])
+    [] = starts.(default, ~D[2030-07-02])
+    [] = starts.(default, ~D[2030-07-08])
+    [additional] = Enum.reject(Schedules.list_for_profile(profile.id), & &1.is_default)
+    %{{buffer_before_minutes: 15, min_advance_hours: 3, advance_booking_days: 90}} = additional
+    true = ~T[11:00:00] in starts.(additional, ~D[2030-07-01])
+    true = ~T[07:00:00] in starts.(additional, ~D[2030-07-02])
+    ''')
+    require(result.returncode == 0, "native slot grid or preserved schedule data did not match provisioning")
+
+
 def main() -> None:
     """Run the gates in order, keeping read-only measurements ahead of UI activity."""
     release = Release(*(os.environ[name] for name in ("RPC_APP", "RPC_DB", "RPC_FIXTURE", "RPC_BASE_URL")),
@@ -1152,7 +1264,7 @@ def main() -> None:
     steps = (creation_and_noop, preserve_native_state, local_refusals, username_quota_refusal,
              claims_race, partial_retry, calendar_reauthentication, smtp_failure_and_policy, concurrent_edit,
              interrupt_rpc_client, browser_and_brand_isolation, preserve_deleted_meeting, provision_event_feeds,
-             provision_email_branding,
+             provision_email_branding, provision_availability,
              logs_and_payloads)
     for step in steps:
         name = step.__name__

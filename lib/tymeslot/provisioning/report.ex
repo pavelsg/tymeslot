@@ -300,8 +300,9 @@ defmodule Tymeslot.Provisioning.Report do
 
   defp valid_email?(_other), do: false
 
-  defp valid_resource?(name) when name in ~w(account profile branding email_branding smtp),
-    do: true
+  defp valid_resource?(name)
+       when name in ~w(account profile availability branding email_branding smtp),
+       do: true
 
   defp valid_resource?("calendars." <> key), do: Manifest.valid_calendar_key?(key)
   defp valid_resource?(_name), do: false

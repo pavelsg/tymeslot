@@ -9,6 +9,7 @@ defmodule Tymeslot.Provisioning.Preflight do
   alias Tymeslot.EmailSending.ProvisioningCandidate
 
   alias Tymeslot.Provisioning.{
+    Availability,
     Branding,
     CalendarPlan,
     EmailBranding,
@@ -21,6 +22,7 @@ defmodule Tymeslot.Provisioning.Preflight do
   }
 
   @type snapshot :: %{
+          required(:availability) => Availability.plan() | nil,
           required(:brand) => map() | nil,
           required(:smtp) => ProvisioningCandidate.t() | nil,
           required(:calendars) => %{String.t() => CalendarPlan.t()},
@@ -113,13 +115,14 @@ defmodule Tymeslot.Provisioning.Preflight do
     brands = {brand, manifest.branding}
     ownership = Identity.ownership(manifest.project_id, email, user, claims)
 
-    {brand_plan, smtp_plan, calendar_plans, results} =
+    {availability_plan, brand_plan, smtp_plan, calendar_plans, results} =
       checks(declaration, user, brands, logos, {usernames, available?}, ownership)
 
     booking = user && not is_nil(profile && profile.booking_page_published_at)
 
     %{
       user: user,
+      availability: availability_plan,
       brand: brand_plan,
       smtp: smtp_plan,
       calendars: calendar_plans,
@@ -184,13 +187,26 @@ defmodule Tymeslot.Provisioning.Preflight do
     }
 
     profile = user && user.profile
+
+    {availability_plan, resources} =
+      check_availability(resources, profile, declaration["availability"], profile_attrs)
+
     {brand_plan, resources} = check_brand(resources, brands, profile, logos)
     {smtp_plan, resources} = check_smtp(resources, user, declaration["smtp"])
 
     {calendar_plans, results} =
       check_calendars(resources, user, Map.get(declaration, "calendars", %{}))
 
-    {brand_plan, smtp_plan, calendar_plans, results}
+    {availability_plan, brand_plan, smtp_plan, calendar_plans, results}
+  end
+
+  defp check_availability(resources, _profile, nil, _profile_attrs), do: {nil, resources}
+
+  defp check_availability(resources, profile, attrs, profile_attrs) do
+    case Availability.prepare(profile, attrs, profile_attrs) do
+      {:ok, plan} -> {plan, Map.put(resources, "availability", :ok)}
+      {:error, code} -> {nil, Map.put(resources, "availability", {:error, code})}
+    end
   end
 
   defp check_calendars(resources, user, calendars) do

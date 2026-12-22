@@ -56,6 +56,18 @@ This example uses placeholders for credentials and a source file digest. The ope
         "content_locale": "en",
         "allowed_embed_domains": ["studio.example.com"]
       },
+      "availability": {
+        "weekly": {
+          "monday": ["09:00-13:00", "14:00-17:00"],
+          "tuesday": ["09:00-17:00"],
+          "saturday": [],
+          "sunday": []
+        },
+        "buffer_before_minutes": 15,
+        "buffer_after_minutes": 15,
+        "min_advance_hours": 3,
+        "advance_booking_days": 90
+      },
       "smtp": {
         "host": "smtp.example.com",
         "security": "starttls",
@@ -92,10 +104,21 @@ The project ID matches `^[a-z][a-z0-9-]{0,19}$`. `accounts` is a nonempty object
 | Resource | What apply does |
 | --- | --- |
 | Account and profile | A new account requires a canonical 60-character `$2a$` or `$2b$` bcrypt hash with a two-digit cost from `04` through `31`. Tymeslot stores it as supplied and creates a verified ordinary user, including on an empty installation. The existing account keeps its password, authentication methods, verification and roles. Apply claims a named account for the project by email and native user ID. Another project's claim or a stale binding is a conflict. Profile creation seeds the native 30-minute Intro call once. Later meeting-type edits and deletions are preserved. Preflight checks the existing owner's username-change quota without using an attempt. Apply enforces the same quota. An unchanged username uses no quota. |
+| Default availability | An account's optional `availability` manages its default schedule's weekly hours and booking policy. See [Default availability](#default-availability). |
 | Booking brand and embeds | Top-level `branding.logo` and `branding.theme` apply to each account's profile booking page. An account's optional `branding` accepts its own logo and theme. Preflight validates project settings independently of account overrides. An account logo replaces the inherited logo. With the same theme, account settings override project settings by key. A palette is a single choice. Supply either `color_scheme` or `custom_palette_seed` in a settings block. An account palette choice replaces the inherited palette. A named scheme clears any saved custom seed. If neither field is supplied or inherited, the saved palette is preserved. A different theme uses its own settings and any account overrides. A logo needs a compatible theme, such as Paper. Bookings use the deployment's shared hostname. `allowed_embed_domains` is the complete allowlist, and `[]` disables embedding. |
 | Booking email brand | Top-level `branding.email` sets the shared email brand for the project. See [Booking email branding](#booking-email-branding). |
 | Custom SMTP | For changes that test or activate a sender, enable the instance setting through `CUSTOM_SENDER_ENABLED=true` or the admin UI and grant the owner access if a feature checker is configured. A changed candidate is tested only against the verified owner's address. `starttls` uses port 587 and `implicit_tls` uses port 465. On the same host and port, omitted credentials retain their stored values. Supply both credentials for a new host or port. An omitted `enabled` preserves activation on updates and defaults to `false` on creation. `{"enabled": false}` alone pauses the sender and keeps its settings. Owner change notices follow the native lifecycle. [Custom sender settings](CUSTOM_SENDER.md) |
 | CalDAV | Each managed key is an account-scoped lowercase slug of up to 255 bytes. New integrations require `provider: "caldav"`, a name, an explicit HTTPS URL, a username, and a password. They default to active. With no declared paths, a new integration selects the discovered collections. On update, an omitted list preserves selection. A supplied list selects exactly those collections and must retain any calendar already used as a booking target. Native CalDAV setup requires at least one selected collection. Read-only calendars can block time. A UI-created integration using the same account causes a conflict, including when paused. Before changing an existing integration's endpoint or username, pause it in a separate apply and wait for owner activity to settle. Supply both `username` and `password` explicitly when changing the connection origin (scheme, host, or effective port). Same-origin updates retain omitted credentials. Use a fresh key when the old integration has existing booking references, queued writes, or a running sync. Password rotation on the same account uses the usual connection and discovery checks. If the recorded account ID disagrees with the stored endpoint or username, provisioning reports `calendar_conflict`. Pause the integration in the dashboard and reconnect it with verified credentials to repair the binding. A successful account replacement or repair discards the old cached events and sync state. |
+
+### Default availability
+
+Each key in `weekly` is a lowercase weekday name from `monday` through `sunday`. A supplied array replaces that day's recurring hours and breaks. Use same-day `HH:MM-HH:MM` intervals from `00:00` through `23:59` in the profile's timezone. The timezone can be set in the same manifest under `profile.timezone`. Invalid times, reversed or zero-length intervals, and overlaps are refused. Interval order is immaterial, and touching intervals form one continuous window. An empty array closes the weekday's recurring hours.
+
+Omitted weekdays and policy fields keep their saved values. A new profile starts with native defaults, including working hours of 09:00–17:00 Monday through Friday. Both buffers accept 0–120 minutes, minimum notice accepts 0–168 hours, and the advance booking window accepts 1–365 days. An empty `availability` or `weekly` object manages no settings by itself.
+
+Split hours use native weekly breaks for the gaps. Booking slot alignment and date-specific overrides keep their native behavior. A date override, extra availability, or overnight hours on an omitted preceding weekday can still offer time on a weekday whose recurring hours were closed. A date with custom hours retains those hours and still uses the applicable weekly breaks. Additional schedules, explicit meeting-type schedule and policy overrides, and date-specific records are preserved.
+
+Check and apply validate every account before any write. Availability changes commit together for the account after profile reconciliation. The availability resource can report `would_create` or `created` when customizing a newly bootstrapped schedule, and `would_update` or `updated` for changes to an existing one. An equivalent reapply is `unchanged`, including when the supplied intervals are reordered. An existing profile without a default schedule reports `dependency_failed` for nonempty declarations. If the default schedule or a managed field changes to a conflicting value between preflight and apply, the resource reports `concurrent_change`. The report retains the outcomes of any other resources already committed.
 
 ### Booking email branding
 
@@ -136,7 +159,7 @@ Upgrades need no additional data migration. The dashboard can normalize the ID d
 
 With a valid mode, a completed invocation writes exactly one UTF-8 JSON object and one terminating newline to stdout. This includes handled failures, which exit zero with `ok: false`. Missing or nonboolean `check` is rejected before provisioning, without a report.
 
-Every report supplies `schema_version`, `project_id`, `mode`, `ok`, `changed`, `changes_may_have_occurred`, `accounts`, and `errors`. `mode` is `"check"` or `"apply"`. `accounts` maps normalized emails to `booking.page_published` and `resources`. Resource names are `account`, `profile`, `branding`, `email_branding`, `smtp` and `calendars.<key>`. Statuses are `unchanged`, `would_create`, `would_update`, `created`, `updated`, `failed`, and `blocked`. Check results may add `"verification": "deferred"` to a prediction that needs a live provider. `booking.page_published` reflects the stored publication stamp and is nullable for a prospective account. A published link can still have no bookable slots.
+Every report supplies `schema_version`, `project_id`, `mode`, `ok`, `changed`, `changes_may_have_occurred`, `accounts`, and `errors`. `mode` is `"check"` or `"apply"`. `accounts` maps normalized emails to `booking.page_published` and `resources`. Resource names are `account`, `profile`, `availability`, `branding`, `email_branding`, `smtp` and `calendars.<key>`. Statuses are `unchanged`, `would_create`, `would_update`, `created`, `updated`, `failed`, and `blocked`. Check results may add `"verification": "deferred"` to a prediction that needs a live provider. `booking.page_published` reflects the stored publication stamp and is nullable for a prospective account. A published link can still have no bookable slots.
 
 The shared `email_branding` resource appears once for a nonempty email brand declaration. Check and preflight account refusals attach it to the first normalized email in lexical order. Apply uses the first successfully reconciled account in that order. If no account reconciles, the first declared account reports it as `blocked`. Invalid email brand fields or assets report a manifest-level `invalid_manifest` or `invalid_logo`.
 

@@ -9,6 +9,7 @@ defmodule Tymeslot.Provisioning.Manifest do
   """
 
   alias Jason.OrderedObject
+  alias Tymeslot.Provisioning.Availability
   alias Tymeslot.Security.FieldValidators.EmailValidator
   alias Tymeslot.ThemeCustomizations.Specs
   alias Tymeslot.Themes.Catalog
@@ -112,6 +113,7 @@ defmodule Tymeslot.Provisioning.Manifest do
     resources = %{
       "account" => @account,
       "profile" => @profile,
+      "availability" => Availability.manifest_fields(),
       "branding" => branding,
       "smtp" => @smtp,
       "calendars" => {:calendars, @calendar}

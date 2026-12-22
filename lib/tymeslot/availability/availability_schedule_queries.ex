@@ -61,6 +61,17 @@ defmodule Tymeslot.Availability.AvailabilityScheduleQueries do
     Repo.get_by(AvailabilityScheduleSchema, profile_id: profile_id, is_default: true)
   end
 
+  @doc "Locks the profile's default schedule until the caller's transaction ends."
+  @spec lock_default(integer()) :: AvailabilityScheduleSchema.t() | nil
+  def lock_default(profile_id) do
+    Repo.one(
+      from(schedule in AvailabilityScheduleSchema,
+        where: schedule.profile_id == ^profile_id and schedule.is_default,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
   @doc "Inserts a schedule."
   @spec insert(map()) ::
           {:ok, AvailabilityScheduleSchema.t()} | {:error, Ecto.Changeset.t()}
