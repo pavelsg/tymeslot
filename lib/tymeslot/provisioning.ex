@@ -5,6 +5,7 @@ defmodule Tymeslot.Provisioning do
 
   alias Tymeslot.Provisioning.{
     AccountLifecycle,
+    Availability,
     BrandingLifecycle,
     CalendarLifecycle,
     EmailBranding,
@@ -113,12 +114,21 @@ defmodule Tymeslot.Provisioning do
 
     result =
       result
+      |> reconcile_availability(owner, snapshot.availability, mode, phase)
       |> reconcile_branding(owner, snapshot.brand, mode, phase, path)
       |> reconcile_smtp(owner, snapshot.smtp, mode, phase)
       |> reconcile_calendars(owner, snapshot.calendars, mode, phase)
 
     {result, user_id}
   end
+
+  defp reconcile_availability(result, owner, plan, mode, phase)
+       when is_map(plan) and phase in [:branding, :smtp, :calendars] do
+    outcome = Availability.reconcile(owner, plan, mode)
+    put_in(result.resources["availability"], outcome)
+  end
+
+  defp reconcile_availability(result, _owner, _plan, _mode, _phase), do: result
 
   defp reconcile_email_brand(results, project, owner, plan, mode, phase)
        when is_map(plan) and phase in [:branding, :smtp, :calendars] do

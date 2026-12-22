@@ -105,11 +105,13 @@ defmodule Tymeslot.Availability.WeeklyAvailabilityQueries do
   As `get_day_availability_with_breaks/2`, locking the day's row
   (`FOR UPDATE`) until the caller's transaction ends. The lock also holds off
   a break being added to that day meanwhile: its insert waits on the row.
+  Existing breaks are locked too so a replacement and a deletion serialize.
   """
   @spec lock_day_availability_with_breaks(integer(), integer()) ::
           WeeklyAvailabilitySchema.t() | nil
   def lock_day_availability_with_breaks(schedule_id, day_of_week) do
-    breaks_query = from(b in AvailabilityBreakSchema, order_by: b.sort_order)
+    breaks_query =
+      from(b in AvailabilityBreakSchema, order_by: [b.sort_order, b.id], lock: "FOR UPDATE")
 
     WeeklyAvailabilitySchema
     |> where([wa], wa.schedule_id == ^schedule_id and wa.day_of_week == ^day_of_week)
@@ -124,32 +126,15 @@ defmodule Tymeslot.Availability.WeeklyAvailabilityQueries do
   def create_default_weekly_days(schedule_id) do
     now = DateTime.truncate(Clock.utc_now(), :second)
 
-    # Build all entries at once
-    # Monday to Friday (1-5)
-    # Saturday and Sunday (6-7)
     entries =
-      Enum.map(1..5, fn day ->
-        %{
+      for day <- 1..7 do
+        Map.merge(default_day_attrs(day), %{
           schedule_id: schedule_id,
           day_of_week: day,
-          is_available: true,
-          start_time: @default_start_time,
-          end_time: @default_end_time,
           inserted_at: now,
           updated_at: now
-        }
-      end) ++
-        Enum.map(6..7, fn day ->
-          %{
-            schedule_id: schedule_id,
-            day_of_week: day,
-            is_available: false,
-            start_time: nil,
-            end_time: nil,
-            inserted_at: now,
-            updated_at: now
-          }
-        end)
+        })
+      end
 
     # Bulk insert all 7 days at once. on_conflict: :nothing ensures that a
     # pre-existing row for the same (schedule_id, day_of_week) silently skips
@@ -162,6 +147,24 @@ defmodule Tymeslot.Availability.WeeklyAvailabilityQueries do
       {_count, _value} -> {:error, :failed_to_create_schedule}
     end
   end
+
+  @doc "The hours seeded by native profile creation, expressed as local wall time."
+  @spec default_day_attrs(1..7) :: %{
+          is_available: boolean(),
+          start_time: Time.t() | nil,
+          end_time: Time.t() | nil,
+          ends_next_day: false
+        }
+  def default_day_attrs(day) when day in 1..5,
+    do: %{
+      is_available: true,
+      start_time: @default_start_time,
+      end_time: @default_end_time,
+      ends_next_day: false
+    }
+
+  def default_day_attrs(day) when day in 6..7,
+    do: %{is_available: false, start_time: nil, end_time: nil, ends_next_day: false}
 
   @doc """
   Clears all breaks for a specific day's availability.
